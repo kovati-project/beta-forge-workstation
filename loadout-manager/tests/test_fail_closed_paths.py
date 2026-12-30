@@ -84,9 +84,9 @@ def test_llm_endpoint_stays_closed_to_the_lan_when_env_cannot_be_read(access, ma
     _raise(httpx.ConnectError("refused at internal-authentik-7c1e")),
 ], ids=["http-403", "unreachable"])
 def test_auth_status_is_not_running_unless_authentik_answers_200(lm, monkeypatch, answer):
-    from api import auth
+    from api import authentik_probe
     real = httpx.AsyncClient
-    monkeypatch.setattr(auth.httpx, "AsyncClient",
+    monkeypatch.setattr(authentik_probe.httpx, "AsyncClient",
                         lambda *a, **k: real(transport=httpx.MockTransport(answer)))
     r = lm.client.get("/api/auth/status")
     assert r.status_code == 200 and r.json()["running"] is False

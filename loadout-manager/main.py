@@ -50,7 +50,7 @@ from api import models as models_api
 from api import optional_services
 from api import state_files
 from api import schedule_missed
-from api import yaml_load
+from api import profiles_file
 from api import runtime
 from api import restart_busy
 from api.log_limit import warn_occasionally
@@ -395,7 +395,7 @@ def _running_containers() -> Optional[set]:
     None when docker cannot say. Blocking."""
     try:
         out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
-                             capture_output=True, text=True, timeout=15)
+                             capture_output=True, text=True, timeout=runtime.READ_TIMEOUT_S)
     except Exception as e:
         logger.warning(f"docker ps failed: {e}")
         return None
@@ -477,7 +477,10 @@ def reconcile_state() -> None:
     running = _running_containers()
     if running is None:
         return
-    profiles = load_profiles()
+    try:
+        profiles = load_profiles()
+    except profiles_file.ProfilesUnreadable:
+        return          # logged by the loader; startup goes on
     managed = {s for p in profiles.values() for s in p.get("services") or []}
     live = running & managed
     if not live:
@@ -515,6 +518,23 @@ def reconcile_state() -> None:
                     f"{sorted(candidates) or 'no profile'}; not adopting")
         return
     name = widest[0]
+    if custom_loadouts.unusable():
+        # An entry that was left out may be the loadout that runs: adopt only if
+        # that leaves no running GPU service over.
+        try:
+            catalog = custom_loadouts.compose_catalog(secrets_api.COMPOSE_DIR,
+                                                      switch_steps.MANAGED_COMPOSE_FILES)
+        except Exception as e:
+            logger.warning(f"reconcile: not adopting {name}, cannot read the compose files "
+                           f"({type(e).__name__})")
+            return
+        over = sorted(s for s, e in catalog.items()
+                      if e["gpus"] and e["container_name"] in running
+                      and s not in profiles[name]["services"])
+        if over:
+            logger.warning(f"reconcile: not adopting {name}: {over} run(s) too, and the "
+                           f"loadout may be an unusable entry of profiles.yaml")
+            return
     state["active_profile"] = name
     services = profiles[name]["services"]
     state["running_services"] = [s for s in services if s in live]
@@ -524,15 +544,17 @@ def reconcile_state() -> None:
     logger.info(f"reconcile: adopted already-running profile {name}")
 
 def load_builtin_profiles() -> Dict:
-    """The built-in loadouts in profiles.yaml (read-only, shipped with the repo)."""
-    profiles = yaml_load.load(CONFIG_PATH)["profiles"]
+    """The built-in loadouts in profiles.yaml (read-only, shipped with the repo),
+    without the unusable entries (api/profiles_file.py). Raises
+    ProfilesUnreadable (503) when the file as a whole cannot be used."""
+    profiles = profiles_file.read(CONFIG_PATH)
     # Normalise each profile's `environment:` (unquoted 4 -> "4").
     #
     # One bad profile must not take every other profile (and the startup
     # reconcile) down with it. It is logged, left as written, and refused when
     # someone tries to activate it (validate_activation, and do_switch again).
     for name, profile in profiles.items():
-        if isinstance(profile, dict) and "environment" in profile:
+        if "environment" in profile:
             try:
                 profile["environment"] = validate_profile_env(name, profile["environment"])
             except ValueError as e:
@@ -558,7 +580,8 @@ def _load_profiles_uncached() -> Dict:
 
 def load_profiles() -> Dict:
     """Built-in loadouts plus the custom ones (api/custom_loadouts.py). A bad
-    custom file never hides the built-ins.
+    custom file never hides the built-ins. Unusable entries of either are left
+    out; an unreadable profiles.yaml raises ProfilesUnreadable.
 
     Re-parsed only when one of its files changes (api/filecache.py): /status,
     /loadouts and the gates call this on every request (#274). Returns a copy
@@ -669,7 +692,7 @@ def _annotate_gpus(gpus: List[Dict]) -> None:
     try:
         profiles = load_profiles()
     except Exception as e:
-        logger.warning(f"Could not load profiles for GPU annotation: {e}")
+        warn_occasionally(logger, "Could not load profiles for GPU annotation: %s", e)
         return
 
     bridges = _nvlink_bridge_labels(profiles)
@@ -867,7 +890,8 @@ def _supersede_pending_error() -> None:
     now = said.replace(_ROLLBACK_PENDING, "as a write of docker/.env was unfinished (resolved since)")
     for text in switch_steps._pending_said:
         now = now.replace(text, "a write of docker/.env was unfinished (resolved since)")
-    if now == said or switch_steps._env_write_pending_state() is not None:
+    if (now == said or switch_steps._env_write_unchecked()
+            or switch_steps._env_write_pending_state() is not None):
         return
     # /status runs this in a worker thread: a switch or stop may have set a new
     # value while docker/.env was read, and that one stays.
@@ -1289,6 +1313,9 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     profiles = load_profiles()
     
     if profile_name not in profiles:
+        why = custom_loadouts.unusable().get(profile_name)
+        if why:
+            raise HTTPException(409, f"Loadout '{profile_name}' cannot be activated: {why}")
         raise HTTPException(404, f"Profile '{profile_name}' not found")
     if state["switching"] or state["rotating"] or _maintenance:
         raise api_errors.busy(_busy_detail())
@@ -1306,9 +1333,11 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
     # The NVML read is the only await; the gate runs on its result and claims
-    # the slot with no await in between. A second request that got through the
-    # `switching` test during that read is still refused by _claim_switch().
+    # the slot with no await in between. What took the slot during that read is
+    # the reason to give, not a gate that sees the loadout it is stopping.
     telemetry = await _read_gpu_telemetry(profiles[profile_name])
+    if state["switching"] or state["rotating"] or _maintenance:
+        raise api_errors.busy(_busy_detail())
     reason = validate_activation(profile_name, profiles, telemetry)
     if reason:
         raise HTTPException(409, reason)
@@ -1416,7 +1445,8 @@ def _loadout_catalog() -> Dict[str, Dict]:
 def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
     """Create/update/delete a custom loadout. Raises HTTPException."""
     builtins = load_builtin_profiles()
-    if name in builtins:
+    # An unusable entry keeps its name; deleting a custom loadout of that name is allowed.
+    if name in builtins or (op != "delete" and name in builtins.unusable):
         raise HTTPException(403, f"'{name}' is a built-in loadout (profiles.yaml) and is "
                                  f"read-only; create a custom loadout under a new name")
     if op != "create" and (state["switching"] or name == state["active_profile"]):
@@ -1440,6 +1470,9 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
+    except custom_loadouts.Unreadable as e:
+        logger.exception(f"Custom loadout {op} '{name}' failed")
+        raise HTTPException(503, str(e))
     except Exception as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
         raise HTTPException(500, api_errors.DISK_FULL_MESSAGE if api_errors.disk_full(e)
@@ -1456,13 +1489,16 @@ def loadout_catalog():
     load_profiles()          # refreshes custom_loadouts.skipped()
     return {
         "services": {n: {"compose_file": e["compose_file"], "gpus": e["gpus"]}
-                     for n, e in catalog.items()},
+                     for n, e in catalog.items() if "unusable" not in e},
         "gpu_count": custom_loadouts.GPU_COUNT,
         "card_vram_gb": custom_loadouts.CARD_VRAM_GB,
         "accents": sorted(custom_loadouts.ACCENTS),
         # Stored custom loadouts that no longer validate (e.g. a compose service
-        # was renamed). They are left out of /loadouts; this says why.
-        "skipped": custom_loadouts.skipped(),
+        # was renamed) and unusable entries of profiles.yaml, which are left out
+        # of /loadouts, and compose services left out of `services`: why.
+        "skipped": {**custom_loadouts.skipped(),
+                    **{f"service {n}": e["unusable"]
+                       for n, e in catalog.items() if "unusable" in e}},
     }
 
 
@@ -1557,7 +1593,9 @@ class _AssistantOps:
             raise assistant_api.ToolRefused("name is required")
         profiles = load_profiles()
         if name not in profiles:
-            raise assistant_api.ToolRefused(f"No loadout named '{name}'")
+            why = custom_loadouts.unusable().get(name)
+            raise assistant_api.ToolRefused(f"'{name}' cannot be activated: {why}" if why
+                                            else f"No loadout named '{name}'")
         if state["switching"] or state["rotating"] or _maintenance:
             raise assistant_api.ToolRefused(_busy_detail())
         # Same gates as confirming will run; refusing now saves the user a click.
@@ -1817,6 +1855,9 @@ def expected_services() -> List[str]:
     except Exception as e:
         logger.warning(f"/metrics: cannot read profiles: {e}")
         return []
+    if profile is None and active in custom_loadouts.unusable():
+        # its entry cannot say: keep watching what was recorded as started
+        return list(state["running_services"])
     services = list((profile or {}).get("services") or [])
     left = left_out_now(services)
     return [s for s in services if s not in left]
@@ -2212,6 +2253,15 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+def _skip_busy_entry(entry: Dict) -> None:
+    """Record that a due entry did not run because the switch slot is taken."""
+    # A Stop holds `switching` too, and cannot be told from a switch here.
+    why = ("another loadout switch or a Stop is in progress" if state["switching"]
+           else _busy_detail())
+    logger.warning(f"Schedule {entry['id']}: skipping {entry.get('profile')}: {why}")
+    _record_result(entry, "failed", f"refused: {why}")
+
+
 async def _run_due_entry(entry: Dict) -> None:
     """Start the switch of an entry that is due, or record why not."""
     profile = entry.get("profile")
@@ -2222,15 +2272,18 @@ async def _run_due_entry(entry: Dict) -> None:
         return
     # Same gates as POST /activate; no await between this and the claim.
     telemetry = await _read_gpu_telemetry(profiles[profile])
+    # Before the gates: during a Stop they would refuse because of a loadout
+    # that is on its way out.
+    if state["switching"] or state["rotating"] or _maintenance:
+        _skip_busy_entry(entry)
+        return
     reason = validate_activation(profile, profiles, telemetry)
     if reason:
         logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
         _record_result(entry, "failed", f"refused: {reason}")
         return
     if not _claim_switch():
-        logger.warning(f"Schedule {entry['id']}: switch already in "
-                       f"progress, skipping {profile}")
-        _record_result(entry, "failed", "refused: switch already in progress")
+        _skip_busy_entry(entry)
         return
     try:
         logger.info(f"Schedule {entry['id']} firing: activating {profile}")

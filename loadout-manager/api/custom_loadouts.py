@@ -61,8 +61,10 @@ RETIRED = {"dual-stack"}
 MAX_SERVICES = 8
 MAX_DESCRIPTION = 200
 
-# Custom loadouts the last merge() left out, name -> why (for the UI / assistant).
+# Loadouts the last merge() left out, name -> why (for the UI / assistant).
 _skipped: Dict[str, str] = {}
+# Of those, the built-in ones (api/profiles_file.py).
+_unusable: Dict[str, str] = {}
 
 # Reasons merge() gives when the cause is not the stored spec; the detail is logged.
 UNREADABLE_FILE = "the custom loadouts file cannot be read; see the loadout-manager log"
@@ -72,6 +74,18 @@ INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log
 
 def skipped() -> Dict[str, str]:
     return dict(_skipped)
+
+
+def unusable() -> Dict[str, str]:
+    """The entries of profiles.yaml the last merge() could not use, name -> why.
+    One of them may be the active loadout: what it holds is then unknown."""
+    return dict(_unusable)
+
+
+def _with_unusable(builtins: Dict) -> Dict:
+    """``builtins``, plus the names of its unusable entries, so that a custom
+    loadout cannot take one and may go on listing it in incompatible_with."""
+    return {**dict.fromkeys(getattr(builtins, "unusable", {}), {}), **builtins}
 
 
 # One writer at a time; reads go through the atomic replace and need no lock.
@@ -102,16 +116,28 @@ def _gpu_count(value) -> Optional[int]:
     return value if type(value) is int and value >= 0 else None
 
 
+def _part(node: Dict, key: str, kind: type):
+    """``node[key]``, empty when absent or blank; TypeError for another type."""
+    value = node.get(key)
+    if value is None:
+        return kind()
+    if not isinstance(value, kind):
+        raise TypeError(f"'{key}' is not a {kind.__name__}")
+    return value
+
+
 def _service_gpus(svc: Dict) -> Tuple[List[str], bool]:
     """(GPU indices a compose service reserves, whether it reserves some number of
-    them instead of naming them in device_ids)."""
-    devices = (((svc.get("deploy") or {}).get("resources") or {})
-               .get("reservations") or {}).get("devices") or []
+    them instead of naming them in device_ids). Raises for what cannot be read:
+    that must not come out as "no GPU"."""
+    devices = _part(_part(_part(svc, "deploy", dict), "resources", dict),
+                    "reservations", dict)
     every = {str(i) for i in range(GPU_COUNT)}
     gpus: Set[str] = set()
-    counted = False
-    for dev in devices:
+    counted = unread = False
+    for dev in _part(devices, "devices", list):
         if not isinstance(dev, dict):
+            unread = True
             continue
         caps = {c for group in dev.get("capabilities") or []
                 for c in (group if isinstance(group, list) else [group])}
@@ -129,6 +155,8 @@ def _service_gpus(svc: Dict) -> Tuple[List[str], bool]:
             # compose file does not promise that: see _conflict_gpus.
             gpus.update(str(i) for i in range(count))
             counted = True
+    if unread and not gpus:
+        raise TypeError("a device is not a mapping")
     return sorted(gpus, key=int), counted
 
 
@@ -150,10 +178,31 @@ def _host_ports(svc: Dict) -> List[int]:
     return out
 
 
+def _catalog_entry(name, svc, compose_file: str) -> Dict:
+    """The catalog entry of one service. One whose definition cannot be read has
+    ``unusable`` (why) and counts as using every GPU; what can still be read of
+    its name and ports is kept, for the assistant to recognise itself by."""
+    entry = {"compose_file": compose_file, "gpus": [str(i) for i in range(GPU_COUNT)],
+             "counted": False, "host_ports": [], "container_name": name}
+    try:
+        svc = {} if svc is None else svc        # a blank definition is an empty one
+        if not isinstance(svc, dict):
+            raise TypeError("it is not a mapping")
+        entry["container_name"] = _part(svc, "container_name", str) or name
+        entry["host_ports"] = _host_ports(svc)
+        entry["gpus"], entry["counted"] = _service_gpus(svc)
+    except Exception as e:
+        # the type only: the text of the error can quote the file
+        warn_occasionally(logger, "The definition of service %s in %s cannot be read (%s): no "
+                          "custom loadout can use it", name, compose_file, type(e).__name__)
+        entry["unusable"] = f"its definition in {compose_file} cannot be read"
+    return entry
+
+
 def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
     """service -> {compose_file, gpus, counted, host_ports, container_name} over the
-    managed compose files. Cached on the files' mtimes. Raises if a file is
-    missing or unparsable: callers fail closed."""
+    managed compose files (and ``unusable``, see _catalog_entry). Cached on the
+    files' mtimes. Raises if a file is missing or unparsable: callers fail closed."""
     paths = [Path(compose_dir) / f for f in files]
     key = tuple((str(p), p.stat().st_mtime_ns) for p in paths)
     cached = _catalog_cache.get(key)
@@ -163,15 +212,8 @@ def compose_catalog(compose_dir: Path, files: Sequence[str]) -> Dict[str, Dict]:
     for f, path in zip(files, paths):
         doc = yaml_load.load(path) or {}
         for name, svc in (doc.get("services") or {}).items():
-            svc = svc or {}
-            gpus, counted = _service_gpus(svc)
-            catalog.setdefault(name, {
-                "compose_file": f,
-                "gpus": gpus,
-                "counted": counted,
-                "host_ports": _host_ports(svc),
-                "container_name": svc.get("container_name") or name,
-            })
+            name = _label(name)     # a name that is not text would break sorting
+            catalog.setdefault(name, _catalog_entry(name, svc, f))
     _catalog_cache.clear()
     _catalog_cache[key] = catalog
     return catalog
@@ -290,8 +332,13 @@ def normalize(name: str, spec: Dict, builtins: Dict, catalog: Dict[str, Dict],
             errors.append("services contains duplicates")
         missing = [s for s in services if s not in catalog]
         if missing:
+            usable = sorted(n for n, e in catalog.items() if "unusable" not in e)
             errors.append(f"service(s) {missing} are not defined in the managed compose "
-                          f"files; available: {sorted(catalog)}")
+                          f"files; available: {usable}")
+        broken = [f"service '{s}' cannot be used: {catalog[s]['unusable']}"
+                  for s in dict.fromkeys(services) if "unusable" in catalog.get(s, {})]
+        if broken:      # nothing below can be judged: what it reserves is not known
+            raise LoadoutError(errors + broken)
 
     known = [s for s in dict.fromkeys(services) if s in catalog]
     union = _gpu_union(known, catalog)
@@ -454,21 +501,24 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
 
 def merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
           path: Optional[Path] = None) -> Dict:
-    """builtins plus every stored custom loadout that still validates.
+    """builtins plus every stored custom loadout that still validates. What is
+    left out, the unusable built-ins included, is in skipped().
 
     Never raises: a missing/corrupt custom file or a loadout whose services
     left compose is logged and skipped, so the built-ins always load. A
     skipped loadout that is active is then "not defined in profiles.yaml" to
     the gates, which refuse to switch past it until it is stopped."""
-    global _skipped
+    global _skipped, _unusable
     # Built locally and published in one assignment: merge() runs in several
     # request threads at once, and clearing and refilling the shared dict let
     # one request read another's half-built result (#289).
     skipped_now: Dict[str, str] = {}
+    unusable_now = dict(getattr(builtins, "unusable", {}))
     try:
         merged = _merge(builtins, compose_dir, files, path, skipped_now)
     finally:
-        _skipped = skipped_now
+        skipped_now.update(unusable_now)
+        _skipped, _unusable = skipped_now, unusable_now
     return merged
 
 
@@ -501,10 +551,11 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         skipped["(custom loadouts)"] = (f"cannot read the compose files: {e}" if _safe(e)
                                         else UNREADABLE_COMPOSE)
         return merged
-    others = _others(specs, catalog, builtins)
+    known = _with_unusable(builtins)
+    others = _others(specs, catalog, known)
     for name, spec in specs.items():
         try:
-            merged[name], _ = normalize(name, spec, builtins, catalog, others)
+            merged[name], _ = normalize(name, spec, known, catalog, others)
         except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
             skipped[_label(name)] = _label(e)
@@ -525,16 +576,28 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
                   if n != name and name in _listed(sp, "incompatible_with"))
 
 
+class Unreadable(Exception):
+    """What a change needs cannot be read, so nothing was written. str() is served."""
+
+
+def _needed(read, unreadable: str):
+    try:
+        return read()
+    except Exception as e:
+        raise Unreadable(f"Nothing was changed: {e if _safe(e) else unreadable}") from e
+
+
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
           compose_dir: Path, files: Sequence[str],
           path: Optional[Path] = None) -> Tuple[Optional[Dict], List[str]]:
     """op = create | update | delete. Returns (normalized profile or None, warnings).
 
-    Raises LoadoutError (invalid spec), KeyError (no such custom loadout) or
-    FileExistsError (create over an existing name)."""
+    Raises LoadoutError (invalid spec), KeyError (no such custom loadout),
+    FileExistsError (create over an existing name) or Unreadable."""
     path = path or CUSTOM_PATH
+    builtins = _with_unusable(builtins)
     with _write_lock:
-        specs = load_specs(path)
+        specs = _needed(lambda: load_specs(path), UNREADABLE_FILE)
         if op == "delete":
             if name not in specs:
                 raise KeyError(name)
@@ -545,7 +608,7 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             raise FileExistsError(name)
         if op == "update" and name not in specs:
             raise KeyError(name)
-        catalog = compose_catalog(compose_dir, files)
+        catalog = _needed(lambda: compose_catalog(compose_dir, files), UNREADABLE_COMPOSE)
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])
         clean = {k: copy.deepcopy(v) for k, v in (spec or {}).items() if v is not None}

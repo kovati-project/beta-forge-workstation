@@ -973,6 +973,42 @@ for n in audio unsloth openhands-workspace; do
 done
 check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
 
+echo "backup.sh: models that are not archived are listed, the LoRAs are not"
+new_env
+make_repo
+mkdir -p "$DATA/models/comfyui/loras" "$DATA/models/comfyui/checkpoints" "$DATA/models/vllm" "$DATA/models/invokeai"
+echo x > "$DATA/models/comfyui/loras/mine.safetensors"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "archives the LoRAs" [ -f "$RUN/lora-adapters.tar.gz" ]
+check "no line when there are only LoRAs" bash -c '! grep -qE "^SKIPPED (comfyui|invokeai|vllm)-models:" "$1"' _ "$RUN/MANIFEST.txt"
+echo x > "$DATA/models/comfyui/checkpoints/merged.safetensors"
+echo x > "$DATA/models/invokeai/mine.safetensors"
+ln -s mine "$DATA/models/vllm/current"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "manifest line for ComfyUI names the exception" \
+    grep -q "^SKIPPED comfyui-models: $DATA/models/comfyui is not part of the backup, except its loras folder (in modes 'all' and 'configs')" "$RUN/MANIFEST.txt"
+check "manifest line for InvokeAI" grep -q "^SKIPPED invokeai-models: $DATA/models/invokeai is not part" "$RUN/MANIFEST.txt"
+check "manifest line for vLLM names the mode" grep -q "^SKIPPED vllm-models: .*backup.sh models" "$RUN/MANIFEST.txt"
+check "manifest has no FAILED section" bash -c '! grep -q "## FAILED" "$1"' _ "$RUN/MANIFEST.txt"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="" run_backup models
+check "mode models: exits 0" [ "$RC" -eq 0 ]
+check "mode models archives vLLM" [ -f "$RUN/vllm-models.tar.gz" ]
+check "mode models still lists ComfyUI, and not vLLM" \
+    bash -c 'grep -q "^SKIPPED comfyui-models:" "$1" && ! grep -q "^SKIPPED vllm-models:" "$1"' _ "$RUN/MANIFEST.txt"
+new_env
+DATA="$DATA/a[1]"
+mkdir -p "$DATA/models/comfyui/loras" "$DATA/models/vllm" "$DATA/models/invokeai"
+echo x > "$DATA/models/comfyui/loras/mine.safetensors"
+echo x > "$DATA/models/vllm/mine.safetensors"
+echo x > "$DATA/models/invokeai/mine.safetensors"
+stamp
+STUB_VOLUMES="" run_backup models
+check "a data path with [ ]: InvokeAI is listed" grep -q "^SKIPPED invokeai-models:" "$RUN/MANIFEST.txt"
+check "a data path with [ ]: only LoRAs, no line" bash -c '! grep -q "^SKIPPED comfyui-models:" "$1"' _ "$RUN/MANIFEST.txt"
+
 if [ "$(id -u)" -ne 0 ]; then
     echo "backup.sh: a folder that cannot be read is listed too, not a failure"
     new_env
@@ -984,6 +1020,41 @@ if [ "$(id -u)" -ne 0 ]; then
     check "exits 0" [ "$RC" -eq 0 ]
     check "manifest SKIPPED line for documents" grep -q "^SKIPPED documents:" "$RUN/MANIFEST.txt"
 fi
+
+echo "backup.sh: a source that is a symlink is archived, not just the link"
+new_env
+mkdir -p "$DATA/models/comfyui" "$DATA/big/loras/style" "$DATA/big/runs/run1"
+echo lora > "$DATA/big/loras/style/mine.safetensors"
+ln -s ./style/mine.safetensors "$DATA/big/loras/best.safetensors"
+echo step > "$DATA/big/runs/run1/step.pt"
+ln -s "$DATA/big/loras" "$DATA/models/comfyui/loras"
+ln -s "$DATA/big/runs" "$DATA/checkpoints"
+make_repo
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+mkdir -p "$DATA/out"
+mv "$DATA/big/loras" "$DATA/big/loras.away"     # so that a restored link shows nothing
+tar xzf "$RUN/lora-adapters.tar.gz" -C "$DATA/out"
+check "the LoRAs restore as a folder with the same name" [ ! -L "$DATA/out/loras" ]
+check "with their files" [ "$(cat "$DATA/out/loras/style/mine.safetensors" 2>/dev/null)" = lora ]
+check "a link inside keeps its target" [ "$(readlink "$DATA/out/loras/best.safetensors")" = ./style/mine.safetensors ]
+check "nothing is beside it" [ "$(ls -A "$DATA/out")" = loras ]
+check "recent checkpoints behind a link are archived" \
+    bash -c 'tar tzf "$1" | grep -q "checkpoints/run1/step.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+check "and not called unmodified" bash -c '! grep -q "^SKIPPED recent-checkpoints" "$1"' _ "$RUN/MANIFEST.txt"
+echo damaged > "$DATA/big/runs/run1/step.pt"
+STEP=$(grep '^tar .*recent-checkpoints.tar.gz -C /$' "$RUN/MANIFEST.txt")
+(cd "$RUN" && eval "$STEP")
+check "the manifest's step restores them through the link" [ "$(cat "$DATA/big/runs/run1/step.pt")" = step ]
+check "and keeps the link" [ -L "$DATA/checkpoints" ]
+
+echo "backup.sh: a source that is a link to nowhere is a failure"
+rm -r "$DATA/big"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+check "exits 1" [ "$RC" -eq 1 ]
+check "says where it leads" grep -q "checkpoints is a symlink to $DATA/big/runs, which is not there" <<<"$OUT"
+check "manifest FAILED lists both" [ "$(manifest_failed | grep -cxE 'lora-adapters|recent-checkpoints')" -eq 2 ]
 
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env

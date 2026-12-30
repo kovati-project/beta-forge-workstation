@@ -9,12 +9,13 @@ import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
 import { errorNotice } from '../utils/apiErrors';
 import { startDeadline } from '../utils/poll';
+import { SCAN_TIMEOUT_MS } from '../utils/readLimit';
 import { StaleList } from './StaleList';
 import './VectorsTab.css';
 
 // The API asks Qdrant about each collection (8 at a time, up to 5 s each), so with
-// many of them the list takes long, and a read of it has no time limit. After a
-// delete that got no answer it has one, so that Refresh cannot stay busy for ever.
+// many of them the list takes long: a read of it has the limit of a scan. After a
+// delete that got no answer it has a shorter one, as Refresh is busy until then.
 const UNREAD_LIST_TIMEOUT_MS = 60000;
 
 export function VectorsTab() {
@@ -43,7 +44,7 @@ export function VectorsTab() {
     reading.current?.abort();
     const request = new AbortController();
     reading.current = request;
-    const callOff = unread.current ? startDeadline(request, UNREAD_LIST_TIMEOUT_MS) : null;
+    const callOff = startDeadline(request, unread.current ? UNREAD_LIST_TIMEOUT_MS : SCAN_TIMEOUT_MS);
     let data = null;
     let error = null;
     try {
@@ -51,7 +52,7 @@ export function VectorsTab() {
     } catch (err) {
       error = err;
     } finally {
-      callOff?.();
+      callOff();
     }
     if (!isCurrent()) return;
     setLoading(false);

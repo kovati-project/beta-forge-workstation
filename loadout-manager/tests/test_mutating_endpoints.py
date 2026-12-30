@@ -617,9 +617,15 @@ def test_alertmanager_sees_the_renamed_file():
 
 # ── GET /api/admin/status ───────────────────────────────────────────────────
 
+# What Authentik sends at /api/v3/root/config/ (the parts the check reads), with 200.
+AUTHENTIK_CONFIG = {"error_reporting": {"enabled": False}, "capabilities": [],
+                    "cache_timeout_flows": 300, "cache_timeout_policies": 300}
+
+
 class FakeHealth:
     def __init__(self):
-        self.status = 204
+        self.status = 200
+        self.body = {"json": AUTHENTIK_CONFIG}
         self.error = None
         self.calls = []
 
@@ -627,16 +633,16 @@ class FakeHealth:
         self.calls.append(request.url.path)
         if self.error:
             raise self.error
-        return httpx.Response(self.status)
+        return httpx.Response(self.status, **self.body)
 
 
 @pytest.fixture
 def adm(lm, monkeypatch, tmp_path):
-    from api import admin
+    from api import admin, authentik_probe
     fake = FakeHealth()
     transport = httpx.MockTransport(fake.handler)
     real_client = httpx.AsyncClient
-    monkeypatch.setattr(admin, "httpx", SimpleNamespace(
+    monkeypatch.setattr(authentik_probe, "httpx", SimpleNamespace(
         AsyncClient=lambda *a, **kw: real_client(*a, transport=transport, **kw)))
     monkeypatch.setattr(admin, "AUTHENTIK_URL", "http://authentik.test")
     monkeypatch.setattr(admin, "AUTHENTIK_TOKEN", "test-token")
@@ -648,7 +654,7 @@ def test_status_ready_when_authentik_is_live_and_a_token_is_set(adm):
     r = adm.client.get("/api/admin/status")
     assert r.status_code == 200
     assert r.json() == {"authentik": "ready", "url": "http://authentik.test", "token_configured": True}
-    assert adm.fake.calls == ["/-/health/live/"]
+    assert adm.fake.calls == ["/api/v3/root/config/"]
 
 
 def test_missing_token_is_reported_as_such_not_as_authentik_down(adm, monkeypatch):
@@ -683,6 +689,15 @@ def test_unready_authentik_is_503_with_its_status(adm):
     assert r.status_code == 503
     d = r.json()["detail"]
     assert d["authentik"] == "not_ready" and "502" in d["message"]
+
+
+def test_a_proxy_s_200_page_is_not_a_ready_authentik(adm):
+    adm.fake.body = {"text": "<html>Sign in</html>"}
+    r = adm.client.get("/api/admin/status")
+    assert r.status_code == 503
+    d = r.json()["detail"]
+    assert d["authentik"] == "not_ready" and d["url"] == "http://authentik.test"
+    assert "AUTHENTIK_URL" in d["message"] and "authentik.test" not in d["message"]
 
 
 def test_down_is_reported_ahead_of_a_missing_token(adm, monkeypatch):

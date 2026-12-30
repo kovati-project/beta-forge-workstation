@@ -265,6 +265,24 @@ async def test_network_failure_reasons(env, caplog):
         _clean(line)
 
 
+@pytest.mark.anyio
+async def test_a_hung_network_read_ends_before_the_page_gives_up(env, monkeypatch):
+    """The Expose page waits 45 seconds for the container state and both commands."""
+    from api import network
+    limits = []
+
+    async def hung(argv, stdin=None, env=None, timeout=None):
+        limits.append(timeout)
+        return 124, "timed out"
+    monkeypatch.setattr(network.secrets_api, "_run", hung)
+    wg = await network._get_wireguard_status()
+    routes = await network._caddy_routes(
+        {"running": True, "status": "running", "reason": None})
+    assert limits == [10, 10]
+    for reason in (wg["reason"], routes["reason"]):
+        assert "timed out after 10s" in reason
+
+
 # ── the helper ───────────────────────────────────────────────────────────────
 
 def test_a_numeric_secret_does_not_damage_timestamps(env):

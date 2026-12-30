@@ -7,30 +7,31 @@ used for a second user list were removed (#288).
 """
 
 from typing import Dict
-import httpx
+
 from fastapi import APIRouter
 
 try:
     from config import AUTHENTIK_URL, PORT_MAP
 except ImportError:
     from ..config import AUTHENTIK_URL, PORT_MAP
+try:
+    from api import authentik_probe
+except ImportError:
+    from . import authentik_probe
 
 router = APIRouter()
 
 
 @router.get("/auth/status")
 async def get_auth_status() -> Dict:
-    """Authentik reachability, from its version endpoint.
+    """Whether Authentik answers, as itself.
 
-    ``port`` is the host port compose publishes (PORT_MAP). The services behind
-    forward auth are not reported: that is Caddyfile configuration this API
-    cannot see.
+    ``running`` is true only for Authentik's own public configuration; otherwise
+    ``reason`` says what was wrong, without the internal address. ``port`` is the
+    host port compose publishes (PORT_MAP). The services behind forward auth are
+    not reported: that is Caddyfile configuration this API cannot see.
     """
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{AUTHENTIK_URL}/api/v3/admin/version/")
-            if response.status_code == 200:
-                return {"running": True, "port": PORT_MAP["authentik"]}
-    except Exception:
-        pass
-    return {"running": False, "port": PORT_MAP["authentik"]}
+    reason, _ = await authentik_probe.check(AUTHENTIK_URL)
+    if reason is None:
+        return {"running": True, "port": PORT_MAP["authentik"]}
+    return {"running": False, "port": PORT_MAP["authentik"], "reason": reason}

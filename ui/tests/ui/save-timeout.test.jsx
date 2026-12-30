@@ -4,6 +4,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buttonState, fakePollTimers, renderPage, settle } from './helpers.jsx';
+import { SCAN_TIMEOUT_MS } from '../../src/utils/readLimit';
 import { notices } from './dialogHelpers.jsx';
 import { createMockApi, error } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
@@ -630,21 +631,24 @@ describe('vector collections after a delete that got no answer', () => {
     expect(buttonState(refresh('vector collections'))).toBe('ready');
   });
 
-  it('does not cut off an ordinary read, however long it takes', async () => {
+  // Qdrant is asked about each collection: an ordinary read has the limit of a scan.
+  it('gives an ordinary read five minutes', async () => {
     const { api, waiting } = hangingApi(LIST);
     fakePollTimers();
     await renderPage('/resources?tab=vectors', { api });
-    await advance(30 * 60 * 1000);
+    await advance(SCAN_TIMEOUT_MS - 5000);
     expect(document.querySelector('.vectors-tab').textContent).toContain('Loading collections');
     expect(waiting(LIST).at(-1).signal.aborted).toBe(false);
+    await advance(6000);
+    expect(document.querySelector('.vectors-tab').textContent).toContain('no answer within 300 seconds');
   });
 
-  it('puts no limit on a read again once one has succeeded', async () => {
+  it('gives a read five minutes again once one has succeeded', async () => {
     const { api, hang } = await unconfirmedDelete();
     expect(await cancelAndCount(api)).toBe(1);
     hang(LIST);
     await click(refresh('vector collections'));
-    await advance(30 * 60 * 1000);
+    await advance(SCAN_TIMEOUT_MS - 5000);
     expect(buttonState(refresh('vector collections'))).toBe('busy');
     expect(stale()).toBeNull();
   });

@@ -67,7 +67,8 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
   const deleting = useInFlight();        // by loadout name
   // null = closed, {} = new loadout, profile = editing that custom loadout
   const [editing, setEditing] = useState(null);
-  // Stored custom loadouts the server left out because they no longer validate.
+  // What the server left out: stored loadouts that no longer validate, entries
+  // of profiles.yaml it cannot use and compose services it cannot read.
   const [skipped, setSkipped] = useState({});
   const loadoutCount = profiles?.length ?? 0;
   // Set when the Retry of a failed first load had the focus as the list arrived:
@@ -208,7 +209,7 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
     {Object.keys(skipped).length > 0 && (
       <div className="profile-grid-error">
         <div className="error-message">
-          ⚠ Hidden custom loadout(s) no longer valid:{' '}
+          ⚠ Left out, cannot be used:{' '}
           {Object.entries(skipped).map(([n, why]) => `${n} (${why})`).join('; ')}
         </div>
       </div>

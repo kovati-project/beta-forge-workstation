@@ -34,6 +34,7 @@ except ImportError:
     from ..config import SERVICE_MAP, LOG_ONLY_SERVICES
 
 from . import backup as backup_api
+from . import custom_loadouts
 from . import db_gate
 from . import limits
 from . import progress
@@ -290,7 +291,10 @@ async def _restart_request(body: Optional[RestartRequest], service: Optional[str
         loadouts = [n for n, p in profiles.items()
                     if names & set(p.get("gpu_assignment") or {})]
         active = host.state["active_profile"]
-        if active in loadouts:
+        broken = custom_loadouts.unusable().get(active) if active else None
+        if broken:
+            hint = f"The active loadout {active} cannot be checked, as {broken}: stop it first."
+        elif active in loadouts:
             # the UI's Activate button is disabled for the active loadout
             hint = f"The loadout {active} is active: stop it and activate it again."
         elif loadouts:
@@ -487,6 +491,7 @@ def build_runbook() -> List[Dict]:
         vram = p.get("vram_required_gb")
         vram_text = f", needs {vram} GiB free VRAM" if vram else ""
         loadout_lines.append(f"{name}: {p.get('description', '')} ({services}; {gpu_text}{vram_text})")
+    loadout_lines += [f"{name}: {why}" for name, why in getattr(profiles, "unusable", {}).items()]
 
     by_file: Dict[str, List[str]] = {}
     for s in catalog:
@@ -672,6 +677,24 @@ def _read_failure(e: Exception) -> str:
     return type(e).__name__ + yaml_load.position(e)
 
 
+# What open() raises when there is no such file. os.path.exists() is also False for a
+# folder this API may not enter, and that is not "not found".
+_NO_FILE = (FileNotFoundError, NotADirectoryError)
+
+
+def _routing_missing() -> HTTPException:
+    logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
+    return HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
+
+
+def _routing_unread(e: Exception, which: str) -> HTTPException:
+    """500 for a config that is there but could not be read."""
+    # any: a ValueError's traceback would quote the value
+    logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
+    why = ": no permission to read the file or its folder" if isinstance(e, PermissionError) else ""
+    return HTTPException(status_code=500, detail=f"Failed to read the {which}{why}; see the loadout-manager log")
+
+
 class AlertRoutingUpdate(BaseModel):
     route: Optional[Dict[str, Any]] = None
     receivers: Optional[list] = None
@@ -824,10 +847,8 @@ ROUTING_READ_TIMEOUT_S = 5.0    # as for the reload
 _routing_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-routing")
 
 
-def _read_routing() -> Optional[Dict]:
-    """The body of GET /operations/alert-routing, None when there is no config file."""
-    if not os.path.exists(ALERTMANAGER_CONFIG):
-        return None
+def _read_routing() -> Dict:
+    """The body of GET /operations/alert-routing."""
     with open(ALERTMANAGER_CONFIG, "r") as f:
         config = receiver_mask.load_config(f) or {}
     view = {**_routing_view(config), "config_path": ALERTMANAGER_CONFIG}
@@ -853,7 +874,7 @@ async def get_alert_routing():
     if not _YAML_AVAILABLE:
         raise HTTPException(status_code=501, detail="PyYAML not installed — run: pip install pyyaml")
     try:
-        view = await asyncio.wait_for(
+        return await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(_routing_reads, _read_routing),
             ROUTING_READ_TIMEOUT_S)
     except asyncio.TimeoutError:
@@ -862,13 +883,10 @@ async def get_alert_routing():
         raise unavailable("Reading the Alertmanager config timed out; see the loadout-manager log")
     except HTTPException:
         raise
+    except _NO_FILE:
+        raise _routing_missing()
     except Exception as e:
-        logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
-        raise HTTPException(status_code=500, detail="Failed to read the Alertmanager config; see the loadout-manager log")
-    if view is None:
-        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
-        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
-    return view
+        raise _routing_unread(e, "Alertmanager config")
 
 
 def _validate_alertmanager_config(config: Any) -> List[str]:
@@ -973,19 +991,16 @@ async def update_alert_routing(payload: AlertRoutingUpdate):
         raise HTTPException(status_code=413, detail=(
             f"Alert routing config is too large (limit {limits.MAX_ALERT_ROUTING_CHARS} "
             "characters as JSON); nothing was written"))
-    if not os.path.exists(ALERTMANAGER_CONFIG):
-        logger.warning("AlertManager config not found at %s", ALERTMANAGER_CONFIG)
-        raise HTTPException(status_code=404, detail="AlertManager config not found; see the loadout-manager log")
-
     async with _alert_routing_lock:
         try:
             with open(ALERTMANAGER_CONFIG, "r") as f:
                 original = f.read()
             config = receiver_mask.load_config(original) or {}
             stored = receiver_mask.load_config(original) or {}      # as it was, for the scrub
-        except Exception as e:      # any: a ValueError's traceback would quote the value
-            logger.error("Failed to read the Alertmanager config: %s", _read_failure(e))
-            raise HTTPException(status_code=500, detail="Failed to read the current Alertmanager config; see the loadout-manager log")
+        except _NO_FILE:
+            raise _routing_missing()
+        except Exception as e:
+            raise _routing_unread(e, "current Alertmanager config")
         if not isinstance(config, dict):
             raise HTTPException(status_code=500, detail="Current config is not a YAML mapping")
 

@@ -31,8 +31,10 @@ def _depends_on(compose_dir: Path, compose_file: str, service: str) -> Dict:
     # loaded on its own, so it cannot import that one).
     except Exception:
         return {}
-    spec = (doc.get("services") or {}).get(service) or {}
-    deps = spec.get("depends_on") or {}
+    try:
+        deps = doc["services"][service].get("depends_on") or {}
+    except (KeyError, TypeError, AttributeError):     # not there, or not a mapping
+        return {}
     if isinstance(deps, list):                  # short form: no condition, so not an init
         return {d: {} for d in deps}
     return deps if isinstance(deps, dict) else {}

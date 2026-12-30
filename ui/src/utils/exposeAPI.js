@@ -1,5 +1,6 @@
 // Expose API utilities
 import { apiError, formatDetail } from './apiErrors.js';
+import { NETWORK_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 import { withSaveLimit } from './saveLimit.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
@@ -72,9 +73,11 @@ export async function testMCP(name) {
 // routes_available is false, with routes_reason, when that could not be read.
 export async function getNetworkRoutes() {
   try {
-    const response = await fetch('/api/network');
-    if (response.ok) return await response.json();
-    return { routes: [], routes_available: false, routes_reason: `GET /api/network: HTTP ${response.status}` };
+    return await withReadLimit(async (signal) => {
+      const response = await fetch('/api/network', { signal });
+      if (response.ok) return response.json();
+      return { routes: [], routes_available: false, routes_reason: `GET /api/network: HTTP ${response.status}` };
+    }, NETWORK_READ_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to fetch network routes:', error);
     return { routes: [], routes_available: false, routes_reason: error.message };

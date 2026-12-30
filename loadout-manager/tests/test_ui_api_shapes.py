@@ -164,6 +164,17 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     (vllm / "run").symlink_to(checkpoints / "run", target_is_directory=True)
     for link in models.VLLM_SLOTS.values():
         (vllm / link).symlink_to(vllm / "model-a", target_is_directory=True)
+    # skipped: a broken link in the vLLM folder, a folder the scan cannot list
+    (vllm / "gone").symlink_to(tmp_path / "nowhere", target_is_directory=True)
+    locked = checkpoints / "locked"
+    locked.mkdir()
+    real_iterdir = Path.iterdir
+
+    def iterdir(self):
+        if self == locked:
+            raise PermissionError(13, "denied")
+        return real_iterdir(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
     monkeypatch.setattr(models, "VLLM_MODEL_DIR", vllm)
     monkeypatch.setattr(models, "MODELS_ROOT", tmp_path / "models")
     monkeypatch.setattr(models, "CHECKPOINTS_ROOT", checkpoints)

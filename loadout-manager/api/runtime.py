@@ -9,6 +9,8 @@ status strings (#124): /api/operations/{services,logs,diagnostics,runbook},
 * Container state comes from the Docker SDK (the socket loadout-manager already
   mounts). When Docker cannot be reached that is an error to report
   (``DockerUnavailable``), never a guess.
+* Clients are made when needed, never at import, and a read waits
+  READ_TIMEOUT_S for the daemon, not docker-py's 60 s.
 * A compose file or profiles.yaml that cannot be read is logged, and a name
   that is then not found is not called unknown (``CatalogIncomplete``).
 """
@@ -17,14 +19,18 @@ import asyncio
 import copy
 import logging
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
 import docker
 import yaml
-from docker.errors import NotFound as _NotFound     # bound here: tests replace `docker`
+# bound here: tests replace `docker`
+from docker.errors import DockerException as _DockerException, NotFound as _NotFound
 from fastapi import HTTPException
 
+from . import profiles_file
 from . import secrets as secrets_api  # owns COMPOSE_DIR
 from .filecache import FileCache
 
@@ -35,6 +41,23 @@ logger = logging.getLogger(__name__)
 NOT_DEPLOYED = "not_deployed"
 
 CATALOG_UNREADABLE = "Could not read the compose files; see the loadout-manager log"
+
+# How long the daemon may take to answer one request that only reads.
+READ_TIMEOUT_S = 10
+# For what changes a container (stop, start, restart, remove): docker-py's own
+# default. A stop or restart adds the container's grace period to it.
+ACTION_TIMEOUT_S = 60
+# After a failed attempt to connect, the next one is at least this much later.
+CONNECT_RETRY_S = 2
+# How long the others wait for the outcome of the attempt under way after that.
+RETRY_WAIT_S = 1.5
+
+_shared_client = None                                   # see shared_client()
+_shared_lock = threading.Lock()
+# The last attempt to connect, if it failed: (when, what was said, _failure_kind).
+# Words only: an exception would keep its half-built client alive (_new_client).
+_connect_failed: Optional[Tuple[float, str, str]] = None
+_retry_lock = threading.Lock()
 
 _VAR = re.compile(r"\$\{[^}]*\}")
 _catalog_cache: Dict = {"value": None}     # (key, services, unreadable file names)
@@ -54,6 +77,9 @@ class DockerUnavailable(Exception):
 def _failure_kind(error: Optional[BaseException]) -> str:
     """How a Docker call failed, in fixed words. docker-py wraps what requests
     and the socket raised, so the whole chain is looked at."""
+    kind = getattr(error, "failure_kind", None)     # said before (_connect_error)
+    if kind:
+        return kind
     chain: List[BaseException] = []
     while error is not None and error not in chain:
         chain.append(error)
@@ -242,9 +268,109 @@ def is_gpu_service(service: Dict) -> bool:
     return any(names & set(p.get("gpu_assignment") or {}) for p in load_profiles().values())
 
 
-def _client(**options):
+def _connect_error(message: str, kind: str):
+    """The DockerException of a failed attempt to connect; ``kind``: what
+    _failure_kind said of the original."""
+    error = _DockerException(message)
+    error.failure_kind = kind
+    return error
+
+
+def _new_client(**options):
+    """docker.from_env(). A failure is raised as a new error that has the words of
+    the original and nothing else: the original's traceback holds the half-built
+    client, and with it an open socket, for as long as anything holds it."""
     try:
         return docker.from_env(**options)
+    except Exception as e:
+        message, kind = str(e) or type(e).__name__, _failure_kind(e)
+    raise _connect_error(message, kind)     # out here, so that it is not chained to e
+
+
+def _attempt():
+    """_new_client() with the reads' limit, its outcome noted for the next caller."""
+    global _connect_failed
+    try:
+        client = _new_client(timeout=READ_TIMEOUT_S)
+    except _DockerException as e:
+        _connect_failed = (time.monotonic(), str(e), e.failure_kind)
+        raise
+    _connect_failed = None
+    return client
+
+
+def _connect():
+    """A client whose requests each have READ_TIMEOUT_S, also the one docker-py
+    makes here (the API version). Raises docker's DockerException. Blocking.
+
+    While the daemon did not answer the last attempt, one caller at a time tries
+    again, CONNECT_RETRY_S after it at the soonest. The others wait RETRY_WAIT_S
+    at most for what it finds: a hung daemon would otherwise hold a worker thread
+    for READ_TIMEOUT_S for every request."""
+    if _connect_failed is not None:
+        mine = _retry_lock.acquire(timeout=RETRY_WAIT_S)
+        try:
+            failed = _connect_failed        # None: it answered while we waited
+            if failed is not None:
+                if mine and time.monotonic() - failed[0] >= CONNECT_RETRY_S:
+                    return _attempt()
+                raise _connect_error(*failed[1:])
+        finally:
+            if mine:
+                _retry_lock.release()
+    return _attempt()       # it answers, or was never asked: each its own client
+
+
+def _prepare_shared(client) -> None:
+    """Give what changes something (POST, DELETE) ACTION_TIMEOUT_S and leave
+    reads (GET) at READ_TIMEOUT_S. On the one client, not a second one: the
+    containers it hands out are both read and stopped. An answer on it also ends
+    what an earlier failed attempt to connect left (_connect)."""
+    api = client.api            # a requests.Session
+    request = api.request
+
+    def limited(method, url, **kwargs):
+        global _connect_failed
+        if method == "GET" and kwargs.get("timeout") is not None:   # None: a stream
+            kwargs["timeout"] = READ_TIMEOUT_S
+        response = request(method, url, **kwargs)
+        if response.status_code < 500:
+            _connect_failed = None
+        return response
+
+    api.request = limited
+    api.timeout = ACTION_TIMEOUT_S
+
+
+def shared_client():
+    """The client of the service and stack endpoints (services.get_client), made
+    on first use and kept. While Docker does not answer there is none, and a
+    later call tries again. Raises docker's DockerException. Blocking."""
+    global _shared_client
+    if _shared_client is None:
+        # One attempt for all who arrive. Before Docker has answered or failed
+        # there is nothing to tell them, so they wait it out; after a failure,
+        # RETRY_WAIT_S at most.
+        mine = _shared_lock.acquire(timeout=-1 if _connect_failed is None else RETRY_WAIT_S)
+        try:
+            if _shared_client is None:
+                failed = _connect_failed
+                if not mine and failed is not None:
+                    raise _connect_error(*failed[1:])
+                client = _connect()
+                _prepare_shared(client)
+                _shared_client = client
+        finally:
+            if mine:
+                _shared_lock.release()
+    return _shared_client
+
+
+def _client(**options):
+    """A client of the caller's own, to close after use. With ``options``, for
+    the callers that poll at their own pace and set their own limit."""
+    try:
+        return _new_client(**options) if options else _connect()
     except Exception as e:
         raise _unavailable("cannot connect to Docker", e)
 
@@ -441,13 +567,14 @@ def _read_profiles() -> Dict[str, Dict]:
         profiles = _mapping(data.get("profiles"))
     except (OSError, ValueError, TypeError, KeyError, yaml.YAMLError) as e:
         _warn_unreadable(PROFILES_PATH, "no loadouts are read from it", e)
-        return {}
+        return profiles_file.Builtins()
     _warned.pop(str(PROFILES_PATH), None)
-    return profiles
+    return profiles_file.check(profiles)
 
 
 def load_profiles() -> Dict[str, Dict]:
-    """The loadouts defined in profiles.yaml; {} if the file cannot be read.
+    """The usable loadouts of profiles.yaml (``.unusable`` names the others);
+    none if the file cannot be read.
 
     Parsed again only when the file changes: is_gpu_service() calls this once
     per catalog entry (#274). Returns a copy the caller may modify."""

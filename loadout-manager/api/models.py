@@ -23,6 +23,7 @@ from . import limits
 from . import services as services_api
 from .activity import log_event
 from .envfile import read_env
+from .errors import unavailable
 from .log_limit import warn_env_unreadable, warn_occasionally
 
 try:
@@ -51,6 +52,19 @@ SLOT_TO_SERVICE = {
     "pair-b": "vllm-pair-b",
     "4gpu": "vllm-4gpu",
 }
+
+# Fixed texts for what cannot be read: the path and the OS error go to the log
+# only (#364).
+VLLM_DIR_UNREADABLE = ("The vLLM model folder cannot be read, so its models cannot be listed "
+                       "or changed. Check the folder's permissions on the workstation; the "
+                       "details are in the loadout-manager log")
+MODEL_FOLDER_UNREADABLE = ("This model folder, or a folder above it, cannot be read. Check its "
+                           "permissions on the workstation; the details are in the "
+                           "loadout-manager log")
+# Why an entry is left out of a model list (``skipped``), said after its name.
+SKIP_LOOP = "is a link that leads to itself or round in a loop"
+SKIP_BROKEN = "is a link to something that does not exist"
+SKIP_UNREADABLE = "cannot be read; check its permissions on the workstation"
 
 _download_state: dict = {}
 # Guards _download_state (the worker thread updates it per chunk) and
@@ -208,11 +222,24 @@ def _dir_size_gb(d: Path) -> float:
     return round(total / 1e9, 1)
 
 
-def discover_local_models(roots: List[Path]) -> List[Dict]:
+def _shown_name(d: Path, root: Path) -> str:
+    """``d`` as the root's last component and the path below it (models/extra):
+    enough to find it, without the full path."""
+    rel = d.relative_to(root).as_posix()
+    return root.name if rel == "." else f"{root.name}/{rel}"
+
+
+def discover_local_models(roots: List[Path], skipped: Optional[List[Dict]] = None) -> List[Dict]:
     """Model directories under ``roots``. A directory that qualifies is not
     descended into, so the checkpoint-N subdirs of a training run do not each
-    show up next to the run."""
+    show up next to the run. A directory that cannot be listed is logged and,
+    when ``skipped`` is given, added to it as ``{"name", "reason"}``."""
     found = []
+
+    def not_scanned(d: Path, root: Path, error: OSError) -> None:
+        _warn_not_scanned(d, error)
+        if skipped is not None and not isinstance(error, FileNotFoundError):
+            skipped.append({"name": _shown_name(d, root), "reason": SKIP_UNREADABLE})
 
     def walk(d: Path, root: Path, depth: int):
         fmt = _model_format(d) if d != root else None
@@ -231,7 +258,7 @@ def discover_local_models(roots: List[Path]) -> List[Dict]:
         try:
             children = sorted(c for c in d.iterdir() if c.is_dir() and not c.is_symlink())
         except OSError as e:
-            _warn_not_scanned(d, e)
+            not_scanned(d, root, e)
             return
         for c in children:
             if c.name.startswith("."):
@@ -241,31 +268,64 @@ def discover_local_models(roots: List[Path]) -> List[Dict]:
             walk(c, root, depth + 1)
 
     for root in roots:
-        if root.is_dir():
-            walk(root, root, 0)
+        try:
+            if not root.is_dir():
+                continue
+        except OSError as e:        # a folder above it cannot be read
+            not_scanned(root, root, e)
+            continue
+        walk(root, root, 0)
     return found
 
 
+def _vllm_dir_unavailable(error: OSError) -> HTTPException:
+    logger.warning("Cannot read the vLLM model folder %s (%s: %s)",
+                   VLLM_MODEL_DIR, type(error).__name__, error)
+    return unavailable(VLLM_DIR_UNREADABLE)
+
+
+def _check_vllm_dir() -> None:
+    """503 ``VLLM_DIR_UNREADABLE`` when VLLM_MODEL_DIR is there but cannot be
+    listed (read permission) or its entries cannot be reached (search
+    permission). A folder that does not exist passes: the routes say that."""
+    try:
+        next(VLLM_MODEL_DIR.iterdir(), None)
+        os.lstat(VLLM_MODEL_DIR / VLLM_SLOTS["pair-a"])
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise _vllm_dir_unavailable(e)
+
+
 def _registered_targets() -> Dict[str, str]:
-    """{target path: entry name} for models registered into VLLM_MODEL_DIR."""
+    """{target path: entry name} for models registered into VLLM_MODEL_DIR.
+    An entry that cannot be followed (a loop, an unreadable folder on the way)
+    is left out; GET /models/vllm/local lists it under ``skipped``."""
+    _check_vllm_dir()
     out = {}
     if VLLM_MODEL_DIR.is_dir():
         skip = set(VLLM_SLOTS.values())
         for e in VLLM_MODEL_DIR.iterdir():
-            if e.is_symlink() and e.name not in skip:
-                out[str(e.resolve())] = e.name
+            try:
+                if e.is_symlink() and e.name not in skip:
+                    out[str(e.resolve())] = e.name
+            except (OSError, RuntimeError) as error:   # RuntimeError: a loop (Python < 3.13)
+                warn_occasionally(logger, "Cannot follow the vLLM model entry %s (%s)",
+                                  e.name, type(error).__name__)
     return out
 
 
 def _scan_local_models() -> Dict:
     registered = _registered_targets()
-    models = discover_local_models([MODELS_ROOT, CHECKPOINTS_ROOT])
+    skipped: List[Dict] = []
+    models = discover_local_models([MODELS_ROOT, CHECKPOINTS_ROOT], skipped)
     for m in models:
         path = Path(m["path"]).resolve()
         m["registered_as"] = registered.get(str(path))
         unseen = m["registerable"] and not path.is_relative_to(VLLM_MODEL_DIR.resolve())
         m["warning"] = _not_mounted_message(path) if unseen else None
-    return {"roots": [str(MODELS_ROOT), str(CHECKPOINTS_ROOT)], "models": models}
+    return {"roots": [str(MODELS_ROOT), str(CHECKPOINTS_ROOT)], "models": models,
+            "skipped": skipped}
 
 
 @router.get("/models/local")
@@ -276,6 +336,11 @@ async def list_local_models() -> Dict:
     without restarting anything. POST /models/local/register only links an
     HF-format one into VLLM_MODEL_DIR: the vLLM containers cannot load a model
     from outside that directory, so it has to be moved under it first.
+
+    ``skipped`` lists folders that could not be read (``name``: the root's
+    last component and the path below it, ``reason``: fixed text); the rest is
+    listed. 503 ``VLLM_DIR_UNREADABLE`` when the vLLM model folder cannot be
+    read, as which models are registered is then unknown.
 
     The scan sizes every model directory with an rglob, which on a large model
     store takes long enough to stall the event loop, so it runs in a thread.
@@ -321,18 +386,35 @@ async def register_local_model(req: RegisterRequest) -> Dict:
 
     try:
         src = Path(req.path).resolve(strict=True)
-    except (OSError, RuntimeError):
+    except (FileNotFoundError, NotADirectoryError):
         raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
+    except RuntimeError:            # a loop of links (Python < 3.13)
+        raise HTTPException(status_code=400, detail=f"The path {SKIP_LOOP}")
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise HTTPException(status_code=400, detail=f"The path {SKIP_LOOP}")
+        if e.errno == errno.ENAMETOOLONG:   # no such path can exist
+            raise HTTPException(status_code=404, detail=f"Not found: {req.path}")
+        logger.warning("Register: cannot read %s (%s: %s)", req.path, type(e).__name__, e)
+        raise unavailable(MODEL_FOLDER_UNREADABLE)
     roots = [r.resolve() for r in (MODELS_ROOT, CHECKPOINTS_ROOT) if r.exists()]
     if not any(src.is_relative_to(r) and src != r for r in roots):
         raise HTTPException(status_code=400,
                             detail="Path must be under the models or checkpoints root")
     if VLLM_MODEL_DIR.exists() and src.is_relative_to(VLLM_MODEL_DIR.resolve()):
         raise HTTPException(status_code=400, detail="Already in the vLLM model directory")
+    if src.is_dir():
+        # A folder that cannot be listed is not "not a model": say why.
+        try:
+            next(src.iterdir(), None)
+        except OSError as e:
+            logger.warning("Register: cannot list %s (%s: %s)", src, type(e).__name__, e)
+            raise unavailable(MODEL_FOLDER_UNREADABLE)
     if not src.is_dir() or _model_format(src) != "hf":
         raise HTTPException(status_code=400,
                             detail="Not an HF-format model directory (no config.json)")
 
+    _check_vllm_dir()
     link = VLLM_MODEL_DIR / name
     if link.exists() or link.is_symlink():
         logger.info("Register refused: %s already exists", link)
@@ -568,39 +650,86 @@ NO_WEIGHTS = ("No model weights that vLLM can load are in this folder (GGUF file
               "under this name, or remove the folder on the workstation")
 
 
+def _entry_problem(entry: Path) -> Optional[str]:
+    """Why an entry of VLLM_MODEL_DIR cannot be listed (a SKIP_* text), or None.
+    None too for one that is not a folder, or is gone: those are not listed and
+    not reported."""
+    try:
+        found = os.stat(entry)
+    except FileNotFoundError:
+        return SKIP_BROKEN if entry.is_symlink() else None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            return SKIP_LOOP
+        if e.errno == errno.ENOTDIR:        # a link through a file
+            return SKIP_BROKEN
+        warn_occasionally(logger, "The vLLM model list leaves out %s, it cannot be read (%s)",
+                          entry.name, type(e).__name__)
+        return SKIP_UNREADABLE
+    if not stat.S_ISDIR(found.st_mode):
+        return None
+    try:
+        next(entry.iterdir(), None)                     # read permission
+        os.lstat(entry / DOWNLOADING_MARKER)            # search permission
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        warn_occasionally(logger, "The vLLM model list leaves out %s, it cannot be read (%s)",
+                          entry.name, type(e).__name__)
+        return SKIP_UNREADABLE
+    return None
+
+
+def _vllm_entry(entry: Path) -> Optional[tuple]:
+    """(list name, row) for an entry of VLLM_MODEL_DIR, list name being models,
+    not_ready, incomplete or skipped; None for one that is not listed."""
+    problem = _entry_problem(entry)
+    if problem:
+        return "skipped", {"name": entry.name, "reason": problem}
+    if not entry.is_dir():
+        return None
+    if not entry.is_symlink() and _is_partial(entry):
+        return "incomplete", {"name": entry.name, "repo_id": _marker_repo_id(entry),
+                              "size_gb": _dir_size_gb(entry)}
+    # A symlink here is a model registered from elsewhere on disk
+    # (POST /models/local/register); size it at its target.
+    registered = entry.is_symlink()
+    target = entry.resolve() if registered else entry
+    if not registered and _lacks_weights(entry):
+        return "not_ready", {"name": entry.name, "size_gb": _dir_size_gb(entry),
+                             "reason": NO_WEIGHTS}
+    return "models", {
+        "name": entry.name,
+        "size_gb": _dir_size_gb(target),
+        "registered_from": str(target) if registered else None,
+        "warning": _not_mounted_message(entry) if _leaves_model_dir(entry) else None,
+    }
+
+
 def _scan_vllm_local() -> Dict:
     skip = set(VLLM_SLOTS.values())  # {"current", "current-b", "large"}
-    models = []
-    not_ready = []
-    incomplete = []
-    incomplete_downloads = []
+    lists: Dict[str, List[Dict]] = {"models": [], "not_ready": [], "incomplete": [],
+                                    "skipped": []}
 
-    if VLLM_MODEL_DIR.exists():
-        for entry in sorted(VLLM_MODEL_DIR.iterdir()):
-            if entry.name in skip or entry.name.startswith(".") or not entry.is_dir():
-                continue
-            if not entry.is_symlink() and _is_partial(entry):
-                incomplete.append(entry.name)
-                incomplete_downloads.append({
-                    "name": entry.name,
-                    "repo_id": _marker_repo_id(entry),
-                    "size_gb": _dir_size_gb(entry),
-                })
-                continue
-            # A symlink here is a model registered from elsewhere on disk
-            # (POST /models/local/register); size it at its target.
-            registered = entry.is_symlink()
-            target = entry.resolve() if registered else entry
-            if not registered and _lacks_weights(entry):
-                not_ready.append({"name": entry.name, "size_gb": _dir_size_gb(entry),
-                                  "reason": NO_WEIGHTS})
-                continue
-            models.append({
-                "name": entry.name,
-                "size_gb": _dir_size_gb(target),
-                "registered_from": str(target) if registered else None,
-                "warning": _not_mounted_message(entry) if _leaves_model_dir(entry) else None,
-            })
+    _check_vllm_dir()
+    try:
+        entries = sorted(VLLM_MODEL_DIR.iterdir()) if VLLM_MODEL_DIR.exists() else []
+    except OSError as e:
+        raise _vllm_dir_unavailable(e)
+    for entry in entries:
+        if entry.name in skip or entry.name.startswith("."):
+            continue
+        try:
+            listed = _vllm_entry(entry)
+        except (OSError, RuntimeError) as e:     # RuntimeError: a loop (Python < 3.13)
+            warn_occasionally(logger, "The vLLM model list leaves out %s (%s)",
+                              entry.name, type(e).__name__)
+            listed = "skipped", {"name": entry.name, "reason": SKIP_UNREADABLE}
+        if listed:
+            lists[listed[0]].append(listed[1])
+    models, not_ready = lists["models"], lists["not_ready"]
+    incomplete_downloads = lists["incomplete"]
+    incomplete = [d["name"] for d in incomplete_downloads]
 
     slots = {}
     for slot, link_name in VLLM_SLOTS.items():
@@ -614,14 +743,17 @@ def _scan_vllm_local() -> Dict:
             slots[slot] = None
 
     return {"models": models, "not_ready": not_ready, "slots": slots, "incomplete": incomplete,
-            "incomplete_downloads": incomplete_downloads}
+            "incomplete_downloads": incomplete_downloads, "skipped": lists["skipped"]}
 
 
 @router.get("/models/vllm/local")
 async def list_vllm_local() -> Dict:
     """List model directories in /data/models/vllm and current slot assignments.
     ``models`` are the ones to load; ``not_ready`` are folders without weights and
-    ``incomplete`` the unfinished downloads.
+    ``incomplete`` the unfinished downloads. ``skipped`` are entries that cannot
+    be listed (``name`` and a fixed ``reason``: a link loop, a broken link, an
+    unreadable folder); the cause is in the log. 503 ``VLLM_DIR_UNREADABLE``
+    when the folder itself cannot be read.
 
     Sized with an rglob per model, so the scan runs in a thread (see
     list_local_models)."""
@@ -638,9 +770,11 @@ async def activate_vllm_model(req: ActivateRequest) -> Dict:
     """Point a vLLM slot symlink at a model directory in VLLM_MODEL_DIR.
 
     409 for an entry that leads out of it (a registered model): the vLLM
-    container would find nothing there, so the slot is left as it is."""
+    container would find nothing there, so the slot is left as it is. 503 when
+    the vLLM model folder cannot be read."""
     if req.slot not in VLLM_SLOTS:
         raise HTTPException(status_code=400, detail=f"Unknown slot: {req.slot}")
+    _check_vllm_dir()
 
     target = VLLM_MODEL_DIR / req.model
     if (not _valid_local_name(req.model) or req.model in VLLM_SLOTS.values()
@@ -689,9 +823,7 @@ def _container_serving(name: str) -> Optional[str]:
     """Name of a running container whose command serves /models/<name> (the
     huihui vLLM services name a model directory instead of a slot link), or None.
     Raises when Docker cannot be asked."""
-    client = services_api.docker_client
-    if client is None:  # unreachable when the manager started: unknown, not "nothing"
-        raise RuntimeError("Docker client not available")
+    client = services_api.get_client()
     path = f"/models/{name}"
     for c in client.containers.list():           # running only
         for arg in (c.attrs or {}).get("Args") or []:
@@ -720,7 +852,8 @@ async def delete_incomplete_download(name: str) -> Dict:
     """Delete a partial download from the vLLM model directory (#398). Only a
     directory with the .downloading marker: finished and registered models are
     never removed here. 409 while it is being downloaded or a slot or a running
-    server uses it."""
+    server uses it. 503 when the vLLM model folder cannot be read."""
+    _check_vllm_dir()
     d = VLLM_MODEL_DIR / name
     if (not _valid_local_name(name) or name in VLLM_SLOTS.values()
             or d.is_symlink() or not d.is_dir()):
@@ -886,6 +1019,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     if not _valid_local_name(local_name) or local_name in VLLM_SLOTS.values():
         raise HTTPException(status_code=400, detail="Invalid local_name")
     dest = VLLM_MODEL_DIR / local_name
+    _check_vllm_dir()
     _refuse_unusable_target(dest, local_name, repo_id, req.overwrite)
 
     # Claimed before the first await: no second download, and no delete of
@@ -941,6 +1075,8 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                 refusal, _ = _space_verdict(repo_id, files, dest)
                 if refusal:
                     raise hf_download.DownloadError(refusal["message"])
+            if not files:
+                raise NoFiles(repo_id)
             if cancel.is_set():
                 raise hf_download.Cancelled()
             if _is_partial(dest):
@@ -981,7 +1117,15 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             logger.exception("Download of %s failed", repo_id)
             if created and not listed and not dest.is_symlink():
                 # Nothing was fetched: no empty "incomplete" entry for a typo.
-                shutil.rmtree(dest, ignore_errors=True)
+                # Only while it holds nothing but the download's own files.
+                try:
+                    if _holds_nothing(dest):
+                        _delete_partial(dest)
+                except FileNotFoundError:
+                    pass                # never made (mkdir failed), or gone already
+                except OSError as error:
+                    logger.warning("Download of %s failed, and the empty folder %s could "
+                                   "not be removed: %s", repo_id, dest, error)
             message = hf_download.describe_error(e)
             _finish("error", error=message)
             log_event("model", f"download of {repo_id} failed: {message}")
@@ -989,6 +1133,17 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     threading.Thread(target=_run, daemon=True).start()
     return {"status": "started", "repo_id": repo_id, "local_name": local_name,
             "new_folder": created, "warnings": list(warnings)}
+
+
+class NoFiles(hf_download.DownloadError):
+    """The Hub listed no file to download: an empty repo, or an answer without
+    a file list (``{}``). Ending "done" would leave an empty model folder."""
+
+    def __init__(self, repo_id: str):
+        super().__init__(
+            f"Hugging Face listed no files to download for {repo_id}: the repo has no "
+            "files, or the Hub's answer had no file list. Check the repo id on "
+            "huggingface.co and try again")
 
 
 # How long the start waits for the Hub's file list before it starts without
@@ -1021,8 +1176,8 @@ def _space_verdict(repo_id: str, files, dest: Path):
 
 
 async def _check_space_before_start(repo_id: str, dest: Path):
-    """List the repo and refuse it when it has no model to download (400) or its
-    files do not fit on the disk (507).
+    """List the repo and refuse it when it has no model to download, or no file
+    at all (400), or its files do not fit on the disk (507).
     Returns (files, warnings); files is None when the list could not be had in
     time, and the download then starts unchecked (it lists the repo itself and
     reports any error with the status, as before)."""
@@ -1037,6 +1192,10 @@ async def _check_space_before_start(repo_id: str, dest: Path):
         logger.warning("Cannot list %s before the download (%s); free space not checked",
                        repo_id, type(e).__name__)
         return None, [SPACE_UNKNOWN]
+    if not files:
+        message = str(NoFiles(repo_id))
+        log_event("model", f"download of {repo_id} refused: {message}")
+        raise HTTPException(status_code=400, detail=message)
     refusal, warning = await asyncio.to_thread(_space_verdict, repo_id, files, dest)
     if refusal:
         log_event("model", f"download of {repo_id} refused: {refusal['message']}")

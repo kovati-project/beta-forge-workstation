@@ -323,7 +323,7 @@ const ROUTES = [
       image: image.image, image_id: image.previous_digest, verified: true,
     };
   })()],
-  ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100 })],
+  ['GET', '/api/auth/status', () => d.authStatus(), () => ({ running: false, port: 9100, reason: 'Authentik did not answer; check that it is running' })],
 
   // admin
   ['GET', '/api/admin/status', () => d.adminStatus(),

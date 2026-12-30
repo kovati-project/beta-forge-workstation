@@ -17,7 +17,7 @@ from . import errors as api_errors
 from . import secrets as secrets_api
 from . import services as services_api
 from . import yaml_load
-from .envfile import EnvPendingError
+from .envfile import EnvPendingError, EnvUncheckedError
 
 try:
     import config
@@ -244,15 +244,32 @@ def _env_pending_refusal(profile: Dict) -> Optional[EnvPendingError]:
 
 
 def _env_write_pending_state() -> Optional[Dict]:
-    """For /status: the unfinished docker/.env write the UI warns about."""
+    """For /status: the unfinished docker/.env write the UI warns about. None
+    also when that cannot be told (logged): starting and applying are refused."""
     try:
         secrets_api.refuse_if_env_pending()
     except EnvPendingError as e:
         return api_errors.env_pending_state(e)
+    except EnvUncheckedError:
+        pass
     return None
 
 
+def _env_write_unchecked() -> bool:
+    """True when it cannot be told whether a write of docker/.env is unfinished."""
+    try:
+        secrets_api.refuse_if_env_pending()
+    except EnvUncheckedError:
+        return True
+    except EnvPendingError:
+        pass
+    return False
+
+
 def _abort_if_env_pending(profile_name: str, profile: Dict) -> None:
-    pending = _env_pending_refusal(profile)
+    try:
+        pending = _env_pending_refusal(profile)
+    except EnvUncheckedError as e:
+        raise _SwitchAborted(f"Not switching to '{profile_name}': {e}")
     if pending:
         raise _SwitchAborted(f"Not switching to '{profile_name}': {_pending_text(pending)}")

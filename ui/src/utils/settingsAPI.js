@@ -50,7 +50,8 @@ export async function getNetwork({ signal } = {}) {
   }
 }
 
-// {running, port, ...}, or {unavailable: reason} when it cannot be read (not "stopped").
+// {running, port, reason (only when not running)}, or {unavailable: reason} when it cannot be
+// read (not "stopped").
 export async function getAuthStatus() {
   try {
     return await withReadLimit(async (signal) => {

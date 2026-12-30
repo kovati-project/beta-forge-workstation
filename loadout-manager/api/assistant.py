@@ -1140,7 +1140,7 @@ def _system_prompt(catalog: Dict[str, Dict], self_info: Dict, refusal: Optional[
                    gpu_count: int, card_gb: float) -> str:
     services = "\n".join(
         f"  - {n}: GPUs {e['gpus'] or 'none'} ({e['compose_file']})"
-        for n, e in sorted(catalog.items()))
+        for n, e in sorted(catalog.items()) if "unusable" not in e)
     if refusal:
         switching = (f"You CANNOT activate or stop loadouts right now: you are served by "
                      f"'{self_info['service']}', and every switch stops all managed "

@@ -38,6 +38,12 @@
   color: var(--text2);
 }
 
+.auth-reason {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--text2);
+}
+
 .open-link {
   color: var(--cyan);
   text-decoration: none;

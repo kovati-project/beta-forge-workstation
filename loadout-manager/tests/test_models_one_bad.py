@@ -1,0 +1,388 @@
+"""
+api-models-one-bad, api-hf-empty-answer: one bad entry does not take a model
+list down, a folder that cannot be read says so, and a Hub answer without
+files does not end as a finished download.
+
+* A link loop, a broken link or an unreadable folder in models/vllm is left out
+  of the lists and named under ``skipped``; the rest is listed (200).
+* models/vllm that cannot be read: every route that reads it answers 503 with
+  a fixed message and no path.
+* models/extra that cannot be read: named under ``skipped`` in the local list,
+  and register says it cannot be read instead of 404.
+* The Hub answers ``{}`` or lists no files: the download fails with a message
+  and leaves no empty folder.
+
+"Cannot be read" is made two ways: Path.iterdir raising PermissionError
+(everywhere), and a real chmod 000 (POSIX, not as root, which reads anyway).
+"""
+
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+real_posix_permissions = pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs POSIX permissions that apply (not Windows, not root)")
+
+
+@pytest.fixture
+def m(api, monkeypatch, tmp_path):
+    from api import models
+    root = tmp_path / "data"
+    vllm = root / "models" / "vllm"
+    vllm.mkdir(parents=True)
+    monkeypatch.setattr(models, "MODELS_ROOT", root / "models")
+    monkeypatch.setattr(models, "CHECKPOINTS_ROOT", root / "checkpoints")
+    monkeypatch.setattr(models, "VLLM_MODEL_DIR", vllm)
+    monkeypatch.setattr(models, "ENV_FILE", api.env_file)
+    monkeypatch.setattr(models, "_download_state", {})
+    for k in ("HF_TOKEN", "HUGGINGFACE_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    started = []
+
+    class FakeThread:
+        def __init__(self, target=None, **kw):
+            self.target = target
+
+        def start(self):
+            started.append(self.target)
+
+    # Only models.py's view of threading: asyncio.to_thread needs the real one.
+    monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
+    real_list_files = models.hf_download.list_files
+    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [
+        models.hf_download.RemoteFile("config.json", 2, None, None)])
+    return types.SimpleNamespace(client=api.client, models=models, root=root,
+                                 models_root=root / "models", vllm=vllm, started=started,
+                                 tmp=tmp_path, real_list_files=real_list_files)
+
+
+def _model(d: Path) -> Path:
+    d.mkdir(parents=True)
+    (d / "config.json").write_text("{}")
+    (d / "model.safetensors").write_text("weights")
+    return d
+
+
+def _cannot_list(monkeypatch, *directories):
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self in directories:
+            raise PermissionError(13, "denied")
+        return real(self)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+@pytest.fixture
+def locked():
+    """chmod 000 for the test, then back, so that tmp_path can be removed."""
+    done = []
+
+    def lock(d: Path):
+        d.chmod(0)
+        done.append(d)
+    yield lock
+    for d in done:
+        d.chmod(0o755)
+
+
+# ── one bad entry in models/vllm ─────────────────────────────────────────────
+
+def _bad_entries(m, symlinks_ok):
+    _model(m.vllm / "qwen")
+    _model(m.vllm / "locked")
+    if symlinks_ok:
+        (m.vllm / "loop").symlink_to("loop", target_is_directory=True)
+        (m.vllm / "broken").symlink_to("gone", target_is_directory=True)
+
+
+def test_a_link_loop_and_a_broken_link_are_skipped_and_named(m, symlinks, monkeypatch):
+    _bad_entries(m, True)
+    _cannot_list(monkeypatch, m.vllm / "locked")
+    r = m.client.get("/api/models/vllm/local")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [x["name"] for x in body["models"]] == ["qwen"]
+    assert body["skipped"] == [
+        {"name": "broken", "reason": m.models.SKIP_BROKEN},
+        {"name": "locked", "reason": m.models.SKIP_UNREADABLE},
+        {"name": "loop", "reason": m.models.SKIP_LOOP},
+    ]
+    assert str(m.tmp) not in r.text
+
+
+def test_an_unreadable_entry_is_skipped_and_the_rest_listed(m, monkeypatch):
+    _bad_entries(m, False)
+    _cannot_list(monkeypatch, m.vllm / "locked")
+    r = m.client.get("/api/models/vllm/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["qwen"]
+    assert r.json()["skipped"] == [{"name": "locked", "reason": m.models.SKIP_UNREADABLE}]
+
+
+@real_posix_permissions
+def test_a_really_unreadable_entry_is_skipped(m, locked):
+    _bad_entries(m, False)
+    locked(m.vllm / "locked")
+    r = m.client.get("/api/models/vllm/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["qwen"]
+    assert r.json()["skipped"] == [{"name": "locked", "reason": m.models.SKIP_UNREADABLE}]
+
+
+def test_a_link_loop_in_models_vllm_does_not_break_the_local_list(m, symlinks):
+    """It was a bare 500: Path.resolve() raised RuntimeError."""
+    _bad_entries(m, True)
+    _model(m.models_root / "run1")
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == []
+
+
+# ── models/vllm cannot be read ───────────────────────────────────────────────
+
+def _routes(m):
+    _model(m.models_root / "run1")
+    return [
+        ("GET", "/api/models/local", None),
+        ("GET", "/api/models/vllm/local", None),
+        ("POST", "/api/models/vllm/download", {"repo_id": "Qwen/Qwen3-8B", "local_name": "q"}),
+        ("POST", "/api/models/vllm/activate", {"slot": "pair-a", "model": "qwen"}),
+        ("POST", "/api/models/local/register",
+         {"path": str(m.models_root / "run1"), "name": "run1"}),
+        ("DELETE", "/api/models/vllm/incomplete/qwen", None),
+    ]
+
+
+def _assert_unreadable_answers(m):
+    for method, url, body in _routes(m):
+        r = m.client.request(method, url, json=body)
+        assert r.status_code == 503, (url, r.text)
+        assert r.json() == {"detail": {"message": m.models.VLLM_DIR_UNREADABLE}}, url
+        assert str(m.tmp) not in r.text and "PermissionError" not in r.text
+    assert m.started == []
+
+
+def test_unreadable_models_vllm_is_a_clear_503_on_every_route(m, monkeypatch):
+    _cannot_list(monkeypatch, m.vllm)
+    _assert_unreadable_answers(m)
+
+
+@real_posix_permissions
+def test_really_unreadable_models_vllm_is_a_clear_503_on_every_route(m, locked):
+    locked(m.vllm)
+    _assert_unreadable_answers(m)
+
+
+# ── models/extra cannot be read ──────────────────────────────────────────────
+
+def test_unreadable_models_extra_is_named_and_the_rest_listed(m, monkeypatch):
+    _model(m.models_root / "run1")
+    _model(m.models_root / "extra" / "mine")
+    _cannot_list(monkeypatch, m.models_root / "extra")
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == [{"name": "models/extra",
+                                    "reason": m.models.SKIP_UNREADABLE}]
+    assert str(m.tmp) not in str(r.json()["skipped"])
+
+
+def test_register_of_a_folder_that_cannot_be_listed_says_so(m, monkeypatch):
+    d = _model(m.models_root / "extra" / "mine")
+    _cannot_list(monkeypatch, d)
+    r = m.client.post("/api/models/local/register", json={"path": str(d), "name": "mine"})
+    assert r.status_code == 503, r.text
+    assert r.json() == {"detail": {"message": m.models.MODEL_FOLDER_UNREADABLE}}
+
+
+@real_posix_permissions
+def test_really_unreadable_models_extra(m, locked):
+    _model(m.models_root / "run1")
+    d = _model(m.models_root / "extra" / "mine")
+    locked(m.models_root / "extra")
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == [{"name": "models/extra",
+                                    "reason": m.models.SKIP_UNREADABLE}]
+    # It said 404 "Not found".
+    r = m.client.post("/api/models/local/register", json={"path": str(d), "name": "mine"})
+    assert r.status_code == 503, r.text
+    assert r.json() == {"detail": {"message": m.models.MODEL_FOLDER_UNREADABLE}}
+
+
+def test_register_of_a_missing_path_is_still_404(m):
+    r = m.client.post("/api/models/local/register",
+                      json={"path": str(m.models_root / "nothing"), "name": "x"})
+    assert r.status_code == 404, r.text
+
+
+# ── the Hub lists no files ───────────────────────────────────────────────────
+
+def _fake_hub(monkeypatch, answer):
+    """huggingface_hub whose list_repo_tree iterates ``answer`` as the real one
+    iterates the JSON it gets: ``{}`` gives nothing."""
+    hub = types.ModuleType("huggingface_hub")
+
+    class HfApi:
+        def __init__(self, token=None):
+            pass
+
+        def list_repo_tree(self, repo_id, recursive, revision):
+            return iter(answer)
+    hub.HfApi = HfApi
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+
+
+def _status(m):
+    return m.client.get("/api/models/vllm/download/status").json()
+
+
+@pytest.mark.parametrize("answer", [{}, []], ids=["empty-object", "no-files"])
+def test_a_hub_answer_without_files_is_refused_at_the_start(m, monkeypatch, answer):
+    monkeypatch.setattr(m.models.hf_download, "list_files", m.real_list_files)
+    _fake_hub(monkeypatch, answer)
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"]["message"] == str(m.models.NoFiles("Qwen/Qwen3-8B"))
+    assert m.started == []
+    assert not (m.vllm / "qwen3").exists()
+
+
+def _listed_late(m, monkeypatch, answer):
+    """The start's listing times out; the worker then gets ``answer``."""
+    calls = []
+
+    def list_files(repo_id, token):
+        calls.append(repo_id)
+        if len(calls) == 1:
+            raise TimeoutError()
+        return answer
+    monkeypatch.setattr(m.models.hf_download, "list_files", list_files)
+
+
+def test_a_late_listing_without_files_fails_and_leaves_no_folder(m, monkeypatch):
+    _listed_late(m, monkeypatch, [])
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})
+    assert r.status_code == 200, r.text
+    m.started[-1]()
+    s = _status(m)
+    assert s["status"] == "error", s
+    assert s["error"] == str(m.models.NoFiles("Qwen/Qwen3-8B"))
+    assert s["percent"] != 100.0
+    assert not (m.vllm / "qwen3").exists()
+
+
+def test_a_late_listing_without_files_leaves_a_finished_model_as_it_was(m, monkeypatch):
+    d = _model(m.vllm / "qwen3")
+    _listed_late(m, monkeypatch, [])
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3",
+                            "overwrite": True})
+    assert r.status_code == 200, r.text
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert sorted(p.name for p in d.iterdir()) == ["config.json", "model.safetensors"]
+
+
+def test_a_failed_download_keeps_a_folder_it_made_that_is_not_empty(m, monkeypatch):
+    """The clean-up removes only what holds nothing but the download's own files."""
+    def list_files(repo_id, token):
+        if m.started:            # the worker: something else wrote into the folder
+            (m.vllm / "qwen3" / "copied-in.txt").write_text("not ours")
+            return []
+        raise TimeoutError()
+    monkeypatch.setattr(m.models.hf_download, "list_files", list_files)
+    assert m.client.post("/api/models/vllm/download",
+                         json={"repo_id": "Qwen/Qwen3-8B",
+                               "local_name": "qwen3"}).status_code == 200
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert (m.vllm / "qwen3" / "copied-in.txt").exists()
+
+
+# ── a failed download keeps what was there before (review of #997) ───────────
+
+def _fails_late(m, monkeypatch, how):
+    """The start's listing times out; in the worker the download then fails:
+    ``empty`` lists no files, ``error`` cannot list the repo."""
+    def list_files(repo_id, token):
+        if m.started and how == "empty":
+            return []
+        if m.started:
+            raise OSError("the Hub could not be reached")
+        raise TimeoutError()
+    monkeypatch.setattr(m.models.hf_download, "list_files", list_files)
+
+
+@pytest.mark.parametrize("how", ["empty", "error"])
+@pytest.mark.parametrize("before", [{}, {"notes.txt": "mine"},
+                                    {".downloading": "Qwen/Qwen3-8B\n"}],
+                         ids=["empty-folder", "user-file", "marker-only"])
+def test_a_failed_download_keeps_a_folder_that_was_there_before(m, monkeypatch, how, before):
+    d = m.vllm / "qwen3"
+    d.mkdir()
+    for name, text in before.items():
+        (d / name).write_text(text)
+    _fails_late(m, monkeypatch, how)
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3", "overwrite": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["new_folder"] is False
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert d.is_dir()
+    assert {p.name: p.read_text() for p in d.iterdir()} == before
+
+
+def test_a_download_that_fails_after_the_listing_keeps_its_folder_as_incomplete(m, monkeypatch):
+    """Once the repo is listed the folder is a partial download, kept so that
+    the same download carries on from it: only a failure before that removes it."""
+    def fetch_file(*args, **kwargs):
+        raise m.models.hf_download.DownloadError("the file could not be fetched")
+    monkeypatch.setattr(m.models.hf_download, "fetch_file", fetch_file)
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})
+    assert r.status_code == 200, r.text
+    m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert (m.vllm / "qwen3" / m.models.DOWNLOADING_MARKER).exists()
+    local = m.client.get("/api/models/vllm/local").json()
+    assert local["incomplete"] == ["qwen3"]
+
+
+def test_a_folder_that_could_not_be_made_is_not_logged_as_left_behind(m, monkeypatch, caplog):
+    real = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self == m.vllm / "qwen3":
+            raise PermissionError(13, "denied")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    assert m.client.post("/api/models/vllm/download",
+                         json={"repo_id": "Qwen/Qwen3-8B",
+                               "local_name": "qwen3"}).status_code == 200
+    with caplog.at_level("WARNING", logger="api.models"):
+        m.started[-1]()
+    assert _status(m)["status"] == "error"
+    assert not (m.vllm / "qwen3").exists()
+    assert "could not be removed" not in caplog.text
+
+
+def test_register_of_a_path_that_is_too_long_is_404(m, monkeypatch):
+    import errno
+
+    def resolve(self, strict=False):
+        raise OSError(errno.ENAMETOOLONG, "File name too long")
+    monkeypatch.setattr(Path, "resolve", resolve)
+    r = m.client.post("/api/models/local/register",
+                      json={"path": str(m.models_root / "x"), "name": "x"})
+    assert r.status_code == 404, r.text

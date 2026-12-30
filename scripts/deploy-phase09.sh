@@ -136,10 +136,11 @@ done
 # init.sql is rendered mode 600 (it holds passwords) but the postgres image reads it
 # as the in-container "postgres" user, which cannot open a 600 file owned by the
 # host user ("Permission denied" -> roles/databases silently never created). It is
-# only read when the data volume is first created, so open it for that window and
+# only read while the data volume holds no cluster yet, so open it for that window and
 # tighten it again once postgres is serving.
 # The EXIT trap puts it back to 600 however this script ends (#291).
 PG_INIT="configs/postgres/init.sql"
+PG_VOLUME="ai-storage_postgres-data"
 PG_FIRST_INIT=0
 # How long to wait for PostgreSQL, the database wait below included (DB_WAIT_TIMEOUT),
 # so in its range: a larger number is cut to the maximum. Leading zeros count as digits
@@ -161,11 +162,42 @@ restore_pg_init_mode() {
         chmod 600 "$PG_INIT" || phase_warning "WARNING: could not restore $PG_INIT to mode 600: chmod 600 $REPO_ROOT/$PG_INIT" >&2
     fi
 }
+# "The volume is there" is not "PostgreSQL is initialised": a first start can fail after the
+# volume was made (busy port, Ctrl-C). So look into it, from a throw-away container of the
+# postgres image (the volume's directory belongs to root). Prints
+#   initialised  PG_VERSION has content: the image never runs init.sql again
+#   new          nothing in it: a start that failed before initdb
+#   unusable     files, but no PG_VERSION with content: initdb refuses a directory that is
+#                not empty (lost+found counts), and it may be a database that lost the file
+# Anything else, nothing included (no answer in 60 s), is "cannot tell". Only for a volume
+# that exists: `run -v` makes one.
+pg_volume_state() {
+    local image
+    image=$(configured_image docker/compose.storage.yml postgres) || return 1
+    [ -n "$image" ] || return 1
+    timeout --foreground -k 5 60 docker run --rm --network none -v "$PG_VOLUME:/pgdata:ro" \
+        --entrypoint sh "$image" -c 'if [ -s /pgdata/PG_VERSION ]; then echo initialised; exit; fi
+            found=$(ls -A /pgdata) || exit 1
+            [ -n "$found" ] && echo unusable || echo new'
+}
 trap restore_pg_init_mode EXIT
-if ! docker volume inspect ai-storage_postgres-data > /dev/null 2>&1; then
+PG_VOLUME_WAS_THERE=1
+if ! docker volume inspect "$PG_VOLUME" > /dev/null 2>&1; then
+    PG_VOLUME_WAS_THERE=0
     PG_FIRST_INIT=1
-    chmod 644 "$PG_INIT"
+else
+    case "$(pg_volume_state)" in
+        new)
+            PG_FIRST_INIT=1
+            echo "The PostgreSQL volume is empty: it was never initialised (an earlier first start failed)." ;;
+        initialised) ;;
+        unusable)
+            phase_warning "WARNING: the PostgreSQL volume holds files but no usable PG_VERSION, so PostgreSQL cannot start from it. Nothing is removed and $PG_INIT stays as it is. See docs/troubleshooting-runbook.md, \"has no role langfuse\"" ;;
+        # not opened on a guess: it holds passwords. Missing roles are looked for below.
+        *) phase_warning "WARNING: could not look into the PostgreSQL volume; taking it as initialised, so $PG_INIT stays as it is" ;;
+    esac
 fi
+[ "$PG_FIRST_INIT" -eq 0 ] || chmod 644 "$PG_INIT"
 
 # MinIO no longer publishes images, so build ours from source (docker/minio/,
 # issue #92). The first build compiles minio + mc (a few minutes); later runs
@@ -206,9 +238,16 @@ if [ "$PG_FIRST_INIT" -eq 1 ]; then
         echo "✓ PostgreSQL initialised; $PG_INIT restored to mode 600"
     else
         echo "ERROR: PostgreSQL not ready after ${PG_TIMEOUT}s on its first start; $PG_INIT is back to mode 600."
-        echo "       Check: docker logs postgres. If init.sql was not applied (roles missing), remove the"
-        echo "       new volume and re-run: docker compose -f docker/compose.storage.yml rm -sf postgres;"
-        echo "       docker volume rm ai-storage_postgres-data; bash scripts/deploy-phase09.sh"
+        echo "       Check: docker logs postgres."
+        # removing is advised only for a volume this run made: an older one may hold data
+        if [ "$PG_VOLUME_WAS_THERE" -eq 0 ]; then
+            echo "       If init.sql was not applied (roles missing), remove the new volume and re-run:"
+            echo "       docker compose -f docker/compose.storage.yml rm -sf postgres;"
+            echo "       docker volume rm ai-storage_postgres-data; bash scripts/deploy-phase09.sh"
+        else
+            echo "       The volume was there before this run and may hold data: do not remove it on a guess."
+        fi
+        echo "       See docs/troubleshooting-runbook.md, \"has no role langfuse\"."
         exit 1
     fi
     echo ""
@@ -218,6 +257,10 @@ fi
 # the first-init wait above, which says how to recover a half-initialised PostgreSQL.
 if [ "${START_FAILED:-0}" -eq 1 ]; then
     echo "ERROR: a storage database is not healthy (see above); fix it and re-run this script"
+    if [[ " ${UNHEALTHY_DBS:-} " == *" postgres "* ]]; then
+        echo "       If its first start was cut short: no script repairs or deletes the volume, see"
+        echo "       docs/troubleshooting-runbook.md, \"has no role langfuse\"."
+    fi
     exit 1
 fi
 
@@ -278,12 +321,18 @@ else
     FAILED=1
 fi
 
-if service_disabled langfuse; then
-    echo "⊘ Langfuse is in DISABLED_SERVICES; not started"
-elif curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
-    echo "✓ Langfuse running on :3002"
-else
-    echo "⊘ Langfuse initializing..."
+# A first start cut short after initdb leaves the data directory without (some of) what
+# init.sql creates, and no later start runs it. Only said, not repaired. Not n8n or dify:
+# no service uses those shared roles, and an owner may have dropped them.
+PG_MISSING=""
+if [ "$PG_UP" -eq 1 ]; then
+    PG_MISSING=$(docker exec postgres psql -U admin -d postgres -tAc "SELECT string_agg(n, ' ')
+        FROM unnest(ARRAY['langfuse']) AS n
+        WHERE n NOT IN (SELECT rolname FROM pg_roles) OR n NOT IN (SELECT datname FROM pg_database)" \
+        2>/dev/null) || PG_MISSING=""
+fi
+if [ -n "$PG_MISSING" ]; then
+    phase_warning "WARNING: PostgreSQL lacks the role or database of: $PG_MISSING. See docs/troubleshooting-runbook.md, \"has no role langfuse\""
 fi
 
 if [ $FAILED -eq 1 ]; then
@@ -291,6 +340,17 @@ if [ $FAILED -eq 1 ]; then
     echo "ERROR: Some services failed to start"
     docker compose -f docker/compose.storage.yml logs
     exit 1
+fi
+
+# Langfuse migrates its database on its first start, so wait for it. A warning, not a
+# failure: nothing else in this phase needs it. (Held back for an unhealthy postgres, the
+# phase has already failed above.)
+if service_disabled langfuse; then
+    echo "⊘ Langfuse is in DISABLED_SERVICES; not started"
+elif wait_for_url http://localhost:3002 "$STORAGE_TIMEOUT" 2; then
+    echo "✓ Langfuse running on :3002"
+else
+    phase_warning "WARNING: Langfuse not answering on :3002 after ${STORAGE_TIMEOUT}s; check: docker logs langfuse (P1000 there: docs/troubleshooting-runbook.md)"
 fi
 
 # Buckets and the outputs lifecycle rule (idempotent; safe on every deploy)

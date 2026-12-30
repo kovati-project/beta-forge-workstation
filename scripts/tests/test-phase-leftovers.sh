@@ -2,6 +2,10 @@
 # Test harness for #455 and #469: deploy and validate leftovers.
 #   phase 09, 13  a database that is already there is never recreated (#233);
 #                 a missing one is created
+#   phase 09      a volume that was never initialised gets the first start again;
+#                 an initialised one is left alone; missing roles and a Langfuse
+#                 that never answers are said
+#   phase 08, 13  a container that is restarting after a crash is not running
 #   phase 08, 11  DISABLED_SERVICES is honoured by deploy and validate
 #   phase 13      the SSH rule check looks at the port sshd uses and at the rules,
 #                 not for "22" anywhere in the output, and says when it cannot
@@ -61,7 +65,9 @@ env_token tok-not-a-real-secret
 STUB="$WORK/bin"
 LOG="$WORK/calls.log"
 mkdir -p "$STUB"
-# docker: STUB_PS = the running containers
+# docker: STUB_PS = the running containers. Of those, STUB_RESTARTING are restarting after
+# a crash, STUB_BOUNCING have a new start time at every look, and STUB_SETTLES are
+# restarting at the first two looks only.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
@@ -69,9 +75,16 @@ case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   version) echo "${STUB_DOCKER_VERSION-29.10.2}" ;;
   inspect)
-    # only `.State.Running` is answered; no labels, so remove_orphan finds nothing
-    [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" ${!#} "* ]] || exit 1
-    echo true ;;
+    # only the state is answered; no labels, so remove_orphan finds nothing
+    n=${!#}
+    [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" $n "* ]] || exit 1
+    [[ "$*" == *State.Restarting* ]] || { echo true; exit 0; }
+    looks=$(grep -c "^docker inspect .*State.Restarting.* $n\$" "$LOG")
+    restarting=false started=t0
+    [[ " ${STUB_RESTARTING:-} " != *" $n "* ]] || restarting=true
+    [[ " ${STUB_BOUNCING:-} " != *" $n "* ]] || started=t$looks
+    [[ " ${STUB_SETTLES:-} " != *" $n "* ]] || (( looks > 2 )) || restarting=true
+    echo "none true $restarting $started" ;;
 esac
 exit 0
 STUBEOF
@@ -95,6 +108,7 @@ if [[ "$url" == */status ]]; then
 fi
 port=${url#*://*:}; port=${port%%/*}
 [[ " ${STUB_DOWN:-} " == *" $port "* ]] && exit 7
+[[ " ${STUB_LATE:-} " == *" $port "* ]] && (( $(grep -cxF "curl $url" "$LOG") < 3 )) && exit 7
 status=200
 [[ " ${STUB_404:-} " == *" $port "* ]] && status=404
 (( code )) && printf '%s' "$status"
@@ -121,7 +135,7 @@ cat > "$STUB/ip" <<'STUBEOF'
 #!/usr/bin/env bash
 printf '%b' "${STUB_IP:-1: lo    inet 127.0.0.1/8 scope host lo\n2: eno1    inet 192.168.1.103/24 brd 192.168.1.255 scope global eno1\n3: docker0    inet 172.17.0.1/16 scope global docker0\n}"
 STUBEOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+printf '#!/usr/bin/env bash\necho "sleep $*" >> "$LOG"\n' > "$STUB/sleep"
 chmod +x "$STUB"/*
 export LOG
 unset DISABLED_SERVICES JUPYTER_TOKEN
@@ -150,6 +164,24 @@ check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --bui
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
+# a crash loop: `docker ps` lists a container that is restarting
+MCP_ALL="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
+pauses() { [[ "$(grep -c '^sleep ' "$LOG")" -eq "$1" ]]; }
+run deploy-phase08.sh STUB_PS="$MCP_ALL"
+check "deploy: all servers stay up: exits 0"                rc_is 0
+check "deploy: ...after one 5 s look for all of them"       pauses 5
+run deploy-phase08.sh STUB_PS="$MCP_ALL" STUB_RESTARTING="mcp-fetch mcp-browser"
+check "deploy: restarting servers: fails"                   rc_is 1
+check "deploy: ...one is named"                             says '✗ mcp-fetch not running (or restarting)'
+check "deploy: ...and the other"                            says '✗ mcp-browser not running (or restarting)'
+check "deploy: ...the others still count"                   says '✓ n8n running'
+check "deploy: ...and the count says so"                    says '4/6 services running'
+check "deploy: ...10 s at most, not for each"               pauses 10
+run deploy-phase08.sh STUB_PS="$MCP_ALL" STUB_BOUNCING=mcp-relay
+check "deploy: a new start time at every look: fails"       rc_is 1
+check "deploy: ...and it is named"                          says '✗ mcp-relay not running (or restarting)'
+run deploy-phase08.sh STUB_PS="$MCP_ALL" STUB_SETTLES=mcp-fetch
+check "deploy: one restart, then steady: exits 0"           rc_is 0
 # mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68)
 for version in 27.5.1 ""; do
     run deploy-phase08.sh STUB_DOCKER_VERSION="$version" STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
@@ -357,6 +389,12 @@ chmod 600 "$REPO/configs/postgres/init.sql"
 env_token tok-not-a-real-secret
 # docker: STUB_HAVE = database containers that exist; STUB_STALE = those made from
 # an older image and definition; STUB_UNHEALTHY = those whose healthcheck fails.
+# STUB_RESTARTING = restarting after a crash. The postgres volume is there with
+# STUB_HAVE or STUB_VOLUME; its directory is STUB_PGDATA (default: one with a
+# PG_VERSION), and the script's look into it runs there. STUB_PROBE_FAIL=1: that
+# look fails; STUB_PROBE_HANG=1: it answers only after 5 s. STUB_PG_ABSENT: the
+# roles postgres lacks, of which it names those the query asks about.
+# The mode of init.sql at each `up` of postgres goes to the log.
 cat > "$WORK/dbbin/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
@@ -366,6 +404,8 @@ case "$1" in
   compose)
     file=""; prev=""
     for a in "$@"; do [[ "$prev" == -f ]] && file=$a; prev=$a; done
+    [[ " $* " != *" up "* || " $* " != *" postgres "* || "$file" != *storage* ]] \
+        || echo "init.sql at up: $(stat -c %a "$PG_INIT_FILE")" >> "$LOG"
     case " $* " in
       *" config --services "*)
         awk '/^services:/ {s=1; next} /^[a-z]/ {s=0}
@@ -373,13 +413,29 @@ case "$1" in
       *" config --hash "*) echo "$last newhash" ;;
       *" config "*) printf 'services:\n  %s:\n    image: stub/%s:new\n' "$last" "$last" ;;
     esac ;;
-  volume) [[ -n "${STUB_HAVE:-}" ]] || exit 1 ;;
-  exec) [[ -z "${STUB_PG_DOWN:-}" ]] || exit 1 ;;
+  volume) [[ -n "${STUB_HAVE:-}${STUB_VOLUME:-}" ]] || exit 1 ;;
+  exec) [[ -z "${STUB_PG_DOWN:-}" ]] || exit 1
+        if [[ "$*" == *psql* ]]; then
+          missing=""
+          for r in ${STUB_PG_ABSENT:-}; do [[ "$*" != *"'$r'"* ]] || missing="${missing:+$missing }$r"; done
+          echo "$missing"
+        fi ;;
+  run) if [[ "$*" == *PG_VERSION* ]]; then
+         [[ -z "${STUB_PROBE_FAIL:-}" ]] || exit 125
+         # output closed: a sleep left behind by a kill must not hold the script's pipe
+         [[ -z "${STUB_PROBE_HANG:-}" ]] || command -p sleep 5 > /dev/null 2>&1
+         script=$last
+         sh -c "${script//\/pgdata/${STUB_PGDATA:-$PGDATA_DEFAULT}}"
+       fi ;;
   image) echo sha:new ;;
   inspect)
     case "$*" in
       "inspect --type container "*) in_list "${STUB_HAVE:-}" "$last" || exit 1 ;;
-      *State.Health*) if in_list "${STUB_UNHEALTHY:-}" "$last"; then echo unhealthy; else echo healthy; fi ;;
+      *State.Health*)
+        health=healthy restarting=false
+        ! in_list "${STUB_UNHEALTHY:-}" "$last" || health=unhealthy
+        ! in_list "${STUB_RESTARTING:-}" "$last" || restarting=true
+        echo "$health true $restarting t0" ;;
       *config-hash*) if in_list "${STUB_STALE:-}" "$last"; then echo oldhash; else echo newhash; fi ;;
       *'{{.Image}}'*) if in_list "${STUB_STALE:-}" "$last"; then echo sha:old; else echo sha:new; fi ;;
       *Config.Image*) echo "stub/x:old" ;;
@@ -390,7 +446,21 @@ esac
 exit 0
 STUBEOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/dbbin/caddy"   # never the host's `caddy trust`
+# timeout: the real one, with the 60 s limit of a docker call cut to 1 s
+cat > "$WORK/dbbin/timeout" <<'STUBEOF'
+#!/usr/bin/env bash
+a=("$@")
+for i in "${!a[@]}"; do
+  [[ "${a[i]}" != 60 || "${a[i+1]:-}" != docker ]] || { echo "timeout $*" >> "$LOG"; a[i]=1; }
+done
+exec "$REAL_TIMEOUT" "${a[@]}"
+STUBEOF
+REAL_TIMEOUT=$(command -v timeout)
+export REAL_TIMEOUT
 chmod +x "$WORK"/dbbin/*
+export PG_INIT_FILE="$REPO/configs/postgres/init.sql" PGDATA_DEFAULT="$WORK/pgdata"
+mkdir -p "$PGDATA_DEFAULT"
+echo 16 > "$PGDATA_DEFAULT/PG_VERSION"
 db() { # db <script> [VAR=value ...]
     local script=$1
     shift
@@ -542,6 +612,115 @@ check "...and names it"                                     says 'ERROR: authent
 check "...authentik is not started"                         not_started auth authentik
 check "...nor its worker"                                   not_started auth authentik-worker
 check "...redis is not protected from a recreate"           has_up auth '-d --no-deps redis'
+
+# ── phase 09: the volume is there, is PostgreSQL initialised? ────────────────
+# init.sql is 600 and holds passwords: it is opened only for a first start.
+up_mode() { log_has "^init.sql at up: $1\$" && log_lacks "^init.sql at up: $2\$"; }
+FIRST_WAIT='First PostgreSQL initialisation'
+PROBE='^docker run .* -v ai-storage_postgres-data:/pgdata:ro '
+mkdir -p "$WORK/pg-empty" "$WORK/pg-lost/lost+found" "$WORK/pg-files/base" "$WORK/pg-cut/base" \
+    "$WORK/pg-dot"
+: > "$WORK/pg-cut/PG_VERSION"   # the image takes an empty one for none
+: > "$WORK/pg-dot/.hidden"      # initdb counts it
+
+db deploy-phase09.sh
+check "phase09, no volume yet: init.sql readable at up"     up_mode 644 600
+check "...600 again afterwards"                             init_mode
+check "...and no look into a volume, which would make it"   log_lacks "$PROBE"
+
+# the first start failed after the volume was made (a busy port, Ctrl-C)
+db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/pg-empty"
+check "phase09, never initialised volume: exits 0" rc_is 0
+check "...says so"                                      says 'never initialised'
+check "...init.sql is readable while postgres starts"   up_mode 644 600
+check "...the first start is waited for"                says "$FIRST_WAIT"
+check "...and init.sql is 600 again"                    init_mode
+check "...looked at read-only"                              log_has "$PROBE"
+
+# files, but no PG_VERSION with content: maybe a database that lost it. initdb refuses
+# a directory with lost+found too
+for dir in pg-lost pg-files pg-cut pg-dot; do
+    rm -f "$WORK/warnings09"
+    db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/$dir" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+    check "phase09, unusable volume ($dir): init.sql stays 600" up_mode 600 644
+    check "...no first start is waited for"                 lacks "$FIRST_WAIT"
+    check "...not called never initialised"                 lacks 'never initialised'
+    check "...the warning is collected"                     grep -q 'files but no usable PG_VERSION.*has no role langfuse' "$WORK/warnings09"
+    check "...and nothing is removed"                       log_lacks '^docker (volume rm|rm|.* down)'
+done
+
+# the look into the volume has a limit
+db deploy-phase09.sh STUB_HAVE=postgres STUB_PGDATA="$WORK/pg-empty" STUB_PROBE_HANG=1
+check "phase09, the look hangs: exits 0"                    rc_is 0
+check "...it has 60 s"                                      log_has '^timeout --foreground -k 5 60 docker run '
+check "...taken as cannot tell"                             says 'could not look into the PostgreSQL volume'
+check "...so init.sql is not opened"                        up_mode 600 644
+db deploy-phase09.sh STUB_VOLUME=1 STUB_PGDATA="$WORK/pg-empty" STUB_PG_DOWN=1
+check "phase09, never initialised, and it fails again: rc 1" rc_is 1
+check "...points to the runbook"                            says 'has no role langfuse'
+check "...the volume was there before: no rm is advised"    lacks 'volume rm'
+check "...and it is said why"                               says 'may hold data: do not remove it'
+check "...init.sql is 600 again"                            init_mode
+check "...and the volume is not removed"                    log_lacks '^docker (volume rm|.* down)'
+db deploy-phase09.sh STUB_PG_DOWN=1
+check "phase09, a new volume that never gets ready: rc 1"   rc_is 1
+check "...rm is advised for the volume this run made"       says 'docker volume rm ai-storage_postgres-data'
+
+# an install from before this check: no marker of any kind, left alone
+db deploy-phase09.sh STUB_HAVE="postgres qdrant"
+check "phase09, initialised install: exits 0"               rc_is 0
+check "...init.sql stays 600 while postgres starts"         up_mode 600 644
+check "...no first start is waited for"                     lacks "$FIRST_WAIT"
+check "...and nothing is warned about"                      lacks 'WARNING'
+
+rm -f "$WORK/warnings09"
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PROBE_FAIL=1 DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+check "phase09, the volume cannot be read: exits 0"         rc_is 0
+check "...init.sql is not opened"                           up_mode 600 644
+check "...no first start is waited for"                     lacks "$FIRST_WAIT"
+check "...and the warning is collected"                     grep -q 'could not look into the PostgreSQL volume' "$WORK/warnings09"
+
+# initdb done but init.sql not: nothing runs it again, so it is said
+rm -f "$WORK/warnings09"
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_ABSENT="langfuse n8n dify" DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+check "phase09, roles are missing: a warning, exit 0"       rc_is 0
+check "...which names them and the runbook"                 grep -q 'database of: langfuse\. See docs/troubleshooting-runbook.md' "$WORK/warnings09"
+check "...the runbook has that entry"                       grep -qF '"has no role langfuse"' "$ROOT/docs/troubleshooting-runbook.md"
+check "...and no volume is removed"                         log_lacks '^docker volume rm'
+db deploy-phase09.sh STUB_HAVE="postgres qdrant"
+check "phase09, all roles there: no warning"                lacks 'database of:'
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_PG_ABSENT=n8n
+check "phase09, no n8n role (n8n runs on SQLite): no warning" lacks 'database of:'
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
+check "phase09, unhealthy postgres: points to the runbook"  says 'has no role langfuse'
+db deploy-phase09.sh STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=qdrant DB_WAIT_TIMEOUT=4
+check "phase09, unhealthy qdrant: not about postgres"       lacks 'has no role langfuse'
+
+# ── phase 09 waits for Langfuse ──────────────────────────────────────────────
+asked() { test "$(grep -cxF 'curl http://localhost:3002' "$LOG")" "$1" "$2"; }
+db deploy-phase09.sh STUB_LATE=3002
+check "phase09, Langfuse answers late: exits 0"             rc_is 0
+check "...and is reported running"                          says '✓ Langfuse running on :3002'
+check "...without a warning"                                lacks 'Langfuse not answering'
+rm -f "$WORK/warnings09"
+db deploy-phase09.sh STUB_DOWN=3002 DEPLOY_WARNINGS_FILE="$WORK/warnings09"
+check "phase09, Langfuse never answers: still exits 0"      rc_is 0
+check "...waited for it"                                    asked -gt 1
+check "...not reported running"                             lacks '✓ Langfuse'
+check "...and the warning is collected"                     grep -q 'Langfuse not answering on :3002 after 4s; check: docker logs langfuse' "$WORK/warnings09"
+db deploy-phase09.sh STUB_DOWN=3002 DISABLED_SERVICES=langfuse
+check "phase09, Langfuse opted out: not asked for"          asked -eq 0
+check "...and not warned about"                             lacks 'Langfuse not answering'
+db deploy-phase09.sh STUB_DOWN=3002 STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=postgres DB_WAIT_TIMEOUT=4
+check "phase09, Langfuse held back: not waited for"         asked -eq 0
+db deploy-phase09.sh STUB_DOWN="3002 6333"
+check "phase09, already failing: not waited for"            eval 'rc_is 1 && asked -eq 0'
+
+# ── phase 13: a crash loop is not running ────────────────────────────────────
+db deploy-phase13.sh STUB_RESTARTING=authentik-worker
+check "phase13, restarting worker: fails"                   rc_is 1
+check "...it is named"                                      says '✗ authentik-worker not running (or restarting)'
+check "...the others are reported running"                  says '✓ authentik-redis running'
 
 # ── the depends_on reader behind that ────────────────────────────────────────
 echo "compose dependencies"
