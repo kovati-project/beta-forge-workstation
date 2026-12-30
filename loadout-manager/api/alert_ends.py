@@ -88,7 +88,10 @@ class _Prometheus:
         mine = _labels(rec)
         # An alert without an instance can come from any of the targets.
         seen = self.up.get(mine["instance"], False) if mine.get("instance") else self.all_up
-        # A record of an older version has only some of its labels: in doubt, it is shown.
+        if mine is not rec.get("labels"):
+            # A record of an older version has only some of its labels (in doubt, it is
+            # shown), and the severity not as the rule spells it ("crit" is "critical").
+            mine.pop("severity", None)
         return seen and not any(all(mine.get(k, v) == v for k, v in shown.items())
                                 for shown in self.alerts[rec["name"]])
 

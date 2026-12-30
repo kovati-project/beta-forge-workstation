@@ -188,6 +188,16 @@ async def test_a_record_without_its_gpu_is_kept_while_any_gpu_has_the_alert(w):
         "alertname": "GPUHot", "severity": "critical", "component": "gpu", "instance": "dcgm:9400"}
 
 
+async def test_a_record_without_labels_is_found_whatever_the_rules_spelling_of_the_severity(w):
+    _receive(w, _alert(severity="crit"))
+    [rec] = w.alerts._history.values()
+    assert rec["severity"] == "critical"
+    del rec["labels"]           # written by an older version
+    w.prom = [{"labels": _alert(severity="crit")["labels"]}]
+    await _checks(w, w.mod.CHECKS_MISSING)
+    assert (rec["status"], w.sent) == ("firing", [])
+
+
 async def test_an_alert_that_differs_in_any_label_is_another_one(w):
     _receive(w, _alert(gpu="", name="a"), _alert(gpu="", instance="", name="b"))
     w.prom = [{"labels": _alert(gpu="", name="c")["labels"]},
