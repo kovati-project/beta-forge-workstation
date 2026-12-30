@@ -161,7 +161,7 @@ covers every container name (`openhands`, `loadout-manager`, `qdrant`,
   server's venv, checks each TCP connection at connect time, on the address
   it is about to use, so redirect hops and DNS rebinding are covered. A refused
   URL comes back as a fetch error that says it is not a public address (or, when
-  only `mcp-egress` can tell, that the name does not exist or is not public).
+  only `mcp-egress` can tell, that the name cannot be looked up or is not public).
   `docker/mcp/fetch/fetch_limits.py` limits what one page can take: 5 MB (after
   decompression; 512 KB for `robots.txt`), 30 seconds for the answer and 25 seconds to
   turn HTML into text (enough for 1 to 2 MB of ordinary HTML). A page above that is a fetch error that says so. For a page

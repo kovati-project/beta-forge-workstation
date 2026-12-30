@@ -46,6 +46,7 @@ LARGE_BODY = 1024 * 1024          # an answer above this holds one of the LARGE_
 LARGE_BODIES = 3
 ROBOTS_SECONDS = 10
 JUDGE_SECONDS = 10                # to apply a long robots.txt, and as long to wait for a place
+EGRESS_TEXT_SECONDS = 2           # to see whether a 403 or 502 is our own proxy speaking
 PAGE_SECONDS = 30                 # redirects and their robots.txt included
 SIMPLIFY_SECONDS = 25             # waiting for a place not included
 SIMPLIFY_WAIT_SECONDS = 25
@@ -57,8 +58,8 @@ MAX_TEXT = 2 * MAX_BODY           # Markdown can be longer than its HTML, but no
 
 TOO_BIG, TOO_DEEP, TOO_LONG_TEXT = 3, 4, 5      # exit codes of the processes
 SIMPLIFIED_TO_NOTHING = "<error>Page failed to be simplified from HTML</error>"      # the package's words
-UNREACHABLE = "the site cannot be reached, or its answer is not valid HTTP"
-NOT_PUBLIC = "its name does not exist, or it is not a public internet address, and this server only fetches those"
+UNREACHABLE = "{host} cannot be reached, or its answer is not valid HTTP"
+NOT_PUBLIC = "the name {host} cannot be looked up, or it is not a public internet address, and this server only fetches those"
 RAW_HINT = "Fetch it with raw=true to get the HTML itself."
 
 # Text codecs that Python knows but no page is written in. punycode takes minutes for
@@ -174,14 +175,16 @@ def _is_about_tls(exc):
     return exc is not None
 
 
-async def _egress_refusal(response):
+async def _egress_refusal(httpx, response):
     """What is wrong when a 403 or 502 comes from the egress proxy itself, which it says in
     its text (message() and badGateway() in browser/egress-proxy.mjs). None for the site's own."""
     start = bytearray()
-    async for data in response.stream:
-        start += data
-        if len(start) > 100:
-            break
+    with contextlib.suppress(httpx.HTTPError, TimeoutError):        # the proxy's own text comes whole and at once
+        async with asyncio.timeout(EGRESS_TEXT_SECONDS):
+            async for data in response.stream:
+                start += data
+                if len(start) > 100:
+                    break
     if response.status_code == 502 and b" egress proxy: upstream unreachable" in start[:100]:
         return UNREACHABLE
     if response.status_code == 403 and start.startswith(b"Blocked by the ") and b" egress policy" in start[:100]:
@@ -199,15 +202,16 @@ def limited_transport(httpx, inner, proxy_url=None):
                 response = await inner.handle_async_request(request)
                 try:
                     if proxy_url and request.url.scheme == "http" and response.status_code in (403, 502):
-                        refusal = await _egress_refusal(response)
+                        refusal = await _egress_refusal(httpx, response)
                         if refusal:
-                            raise Refused(refusal)
+                            raise Refused(refusal.format(host=request.url.host))
                     unused = response.has_redirect_location or response.status_code >= 400
                     body = b"" if unused else await _read(response, call.max_body if call else MAX_BODY)
                 finally:
                     await response.aclose()
             except httpx.ProxyError as exc:                 # the proxy opens no tunnel to an https site
-                raise Refused({"502": UNREACHABLE, "403": NOT_PUBLIC}.get(str(exc)[:3], f"the egress proxy answered {exc}")) from None
+                refusal = {"502": UNREACHABLE, "403": NOT_PUBLIC}.get(str(exc)[:3])
+                raise Refused(refusal.format(host=request.url.host) if refusal else f"the egress proxy answered {exc}") from None
             except httpx.ConnectTimeout:
                 raise Refused("no connection in time") from None
             except httpx.TimeoutException:

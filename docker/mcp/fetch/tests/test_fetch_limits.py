@@ -44,7 +44,7 @@ MB = 1024 * 1024
 # ── reading an answer ──────────────────────────────────────────────────────────
 
 class Answer(httpx.AsyncBaseTransport):
-    """An inner transport that answers with these headers and chunks, or raises."""
+    """An inner transport that answers with these headers and chunks (or what chunks() yields), or raises."""
 
     def __init__(self, chunks=(), headers=(), error=None, status=200):
         self.chunks, self.headers, self.error, self.status, self.closed = chunks, headers, error, status, False
@@ -56,6 +56,10 @@ class Answer(httpx.AsyncBaseTransport):
 
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
+                if callable(answer.chunks):
+                    async for chunk in answer.chunks():
+                        yield chunk
+                    return
                 for chunk in answer.chunks:
                     yield chunk
 
@@ -180,13 +184,31 @@ def test_an_answer_of_the_egress_proxy_is_not_passed_off_as_the_site(status, bod
     inner = Answer([body[:20], body[20:]], status=status)
     with pytest.raises(fl.Refused) as refused:
         get(inner, proxy_url="http://proxy.test:3128")
-    assert str(refused.value) == said and inner.closed
+    assert str(refused.value) == said.format(host="site.test") and inner.closed
     assert get(Answer([body], status=status)).status_code == status                  # without a proxy it is the site
     for own in (b"", b"Forbidden", bytes(MB)):
         assert get(Answer([own], status=status), proxy_url="http://proxy.test:3128").status_code == status
     with pytest.raises(fl.Refused) as refused:                                      # an https site
         get(Answer(error=httpx.ProxyError(f"{status} Something")), proxy_url="http://proxy.test:3128")
-    assert str(refused.value) == said
+    assert str(refused.value) == said.format(host="site.test")
+    other = {502: 403, 403: 502}[status]                                            # the text belongs to the status
+    assert get(Answer([body], status=other), proxy_url="http://proxy.test:3128").status_code == other
+
+
+@pytest.mark.parametrize("status", [403, 502])
+@pytest.mark.parametrize("kind", ["endless", "slow", "cut off"])
+def test_an_odd_error_page_of_the_site_stays_an_error_of_the_site(monkeypatch, status, kind):
+    async def body():
+        yield b"no"
+        while kind == "endless":
+            await asyncio.sleep(0)
+            yield bytes(1000)
+        if kind == "slow":
+            await asyncio.sleep(60)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    monkeypatch.setattr(fl, "EGRESS_TEXT_SECONDS", 0.5)
+    assert get(Answer(body, status=status), proxy_url="http://proxy.test:3128").status_code == status
 
 
 def test_another_answer_to_a_tunnel_is_named():
@@ -266,6 +288,8 @@ def fake_server(**changes):
 def test_a_changed_package_stops_the_start():
     with pytest.raises(RuntimeError, match="does not fit"):
         fl.install(fake_server(fetch_url=None))
+    with pytest.raises(RuntimeError, match="does not fit"):
+        fl.install(fake_server(_refuse_private_destination=None))
     server = fake_server()
     del server.make_client
     with pytest.raises(AttributeError):
@@ -704,7 +728,7 @@ def test_the_real_egress_proxy_is_understood(site, tmp_path, policy, said):
                 async with client(site, [str(ENTRY), f"--proxy-url={address}"]) as fetch:
                     for scheme in ("http", "https"):
                         failed, text = await fetch(f"{scheme}://127.0.0.1:{unused.getsockname()[1]}/")
-                        assert failed and said in text, text
+                        assert failed and said.format(host="127.0.0.1") in text, text
                     if policy == "open":
                         assert not (await fetch("/"))[0]
             asyncio.run(run())
