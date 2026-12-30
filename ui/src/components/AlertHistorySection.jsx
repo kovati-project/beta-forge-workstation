@@ -20,7 +20,7 @@ const formatDuration = (seconds) => {
 };
 
 // GET /api/alerts/history: a firing alert has duration null, a resolved one the
-// seconds it lasted, which can be 0. One still firing has lasted from fired_at
+// seconds it lasted, which can be 0, or null when its end was not reported. One still firing has lasted from fired_at
 // until the list was read.
 const durationText = (alert, readAt) => {
   if (alert.status === 'firing') {

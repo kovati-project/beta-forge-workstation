@@ -24,6 +24,10 @@ alert's fingerprint and start, so the retry updates the same record, and the
 next write that succeeds saves it. A retried firing notification can so arrive
 after the alert's resolve; it does not reopen the ended alert unless Alertmanager
 holds it active (_fires_again).
+
+A resolved record without a duration is one whose end was not reported: the alert
+fired again since (close_replaced), or was no longer there (api/alert_ends.py).
+Its resolved_at is when that was noticed.
 """
 
 import asyncio
@@ -334,6 +338,34 @@ def _fires_again(alert: WebhookAlert) -> bool:
     return rec is not None and rec["status"] == "resolved"
 
 
+def fingerprint_of(rec: Dict) -> str:
+    fp = rec.get("fingerprint")
+    return fp if isinstance(fp, str) else rec["id"].split(":", 1)[0]
+
+
+def end_unreported(rec: Dict, when: datetime) -> None:
+    """The alert is over, by ``when`` at the latest."""
+    rec.update(status="resolved", resolved_at=_iso(when), duration=None)
+
+
+def close_replaced() -> None:
+    """End each firing record whose alert has a later occurrence. When an alert ends and
+    comes back between two messages, Alertmanager reports only the new start."""
+    newest: Dict[str, datetime] = {}
+    firing = []
+    for rec in _history.values():
+        started = _parse_ts(rec["fired_at"])
+        if started is None:
+            continue
+        fp = fingerprint_of(rec)
+        newest[fp] = max(started, newest.get(fp, started))
+        if rec["status"] == "firing":
+            firing.append((rec, fp, started))
+    for rec, fp, started in firing:
+        if started < newest[fp]:
+            end_unreported(rec, newest[fp])
+
+
 def _record(alert: WebhookAlert, receiver: str, now: datetime, late: bool = False) -> None:
     """Record one alert. ``late``: a _fires_again delivery that Alertmanager does
     not hold active, which leaves the resolved record as it is (its end,
@@ -373,6 +405,7 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime, late: bool = Fals
         severity=notify.severity_of(alert.labels),
         component=alert.labels.get("component", ""),
         instance=alert.labels.get("instance", ""),
+        gpu=alert.labels.get("gpu", ""),
         summary=alert.annotations.get("summary", ""),
         description=_describe(alert.labels, alert.annotations),
         receiver=receiver,
@@ -404,6 +437,7 @@ def record_webhook(payload: WebhookPayload, late: frozenset = frozenset()) -> in
     now = datetime.now(timezone.utc)
     for alert in payload.alerts:
         _record(alert, payload.receiver, now, late=_key(alert) in late)
+    close_replaced()
     _prune(now)
     _write()
     return len(payload.alerts)
@@ -444,12 +478,15 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
     return None
 
 
-async def _active_fingerprints() -> Optional[frozenset]:
+async def _active_fingerprints(
+        otherwise: str = "an alert recorded as resolved is taken as firing again",
+) -> Optional[frozenset]:
     """The fingerprints of the alerts Alertmanager holds active (silenced and
     inhibited ones included: they still fire). None when it does not answer in
     ACTIVE_CHECK_SECONDS in all, or answers with something other than a list (an
     empty object is no "none active"). Each alert is also known by the label hash
-    that _fingerprint uses for a notification without a fingerprint."""
+    that _fingerprint uses for a notification without a fingerprint. ``otherwise``:
+    what the caller does without an answer, for the log."""
     try:
         async with httpx.AsyncClient(timeout=ACTIVE_CHECK_SECONDS) as client:
             # httpx's timeout is per read: an answer that trickles in would
@@ -475,8 +512,8 @@ async def _active_fingerprints() -> Optional[frozenset]:
             reason = f"HTTP {r.status_code}"
     except Exception as e:
         reason = type(e).__name__
-    warn_occasionally(logger, "Alertmanager could not say whether a resolved alert fires again "
-                      "(%s); it is taken as firing", reason)
+    warn_occasionally(logger, "Alertmanager could not say which alerts are active (%s); %s",
+                      reason, otherwise)
     return None
 
 

@@ -37,6 +37,14 @@ it is saved or Alertmanager gives up. The alert is still shown in the history
 until a restart, and the enabled channels get it on the first try, not again
 for each retry. A retry does not add a second record.
 
+Sometimes an alert ends and Alertmanager never says so, above all when the whole server
+restarts while the alert is on. So every minute loadout-manager asks Alertmanager and
+Prometheus about the alerts it has as firing (`loadout-manager/api/alert_ends.py`). One that
+neither of them has any more, in ten checks in a row, is recorded as resolved with no
+duration ("—" in the history), and the channels get a "resolved" message that says "Its end
+was not reported". While one of the two doesn't answer, no alert is ended this way. With a
+`group_interval` longer than 10 minutes, this message can come before Alertmanager's own.
+
 Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
 Alertmanager cannot read environment variables, and templating its config at
 container start would conflict with `PATCH /api/operations/alert-routing`

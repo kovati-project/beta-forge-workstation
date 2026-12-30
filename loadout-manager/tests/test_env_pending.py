@@ -880,6 +880,8 @@ LAUNCHES = {
     ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),
     ("main.py", "", "uvicorn.run"): (1, "serves this API"),
     ("main.py", "_start_alert_queue", "notify.start"): (1, "tasks in this process that send alert messages"),
+    ("main.py", "_start_alert_ends", "alert_ends.start"):
+        (1, "a polling task in this process; it only asks Alertmanager and Prometheus"),
     ("api/notify.py", "_send_email_blocking",
      "threading.Thread(target=_cut_off, args=(smtp, ended, cut), daemon=True, name='alert-mail-limit').start"):
         (1, "a thread in this process that closes a mail connection after a time limit"),
