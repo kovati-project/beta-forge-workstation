@@ -35,9 +35,39 @@ def test_collections(api, monkeypatch, answer):
     _says(api.client.get("/api/vectors/collections"), 502, INVALID)
 
 
-def test_collections_without_a_list(api, monkeypatch):
-    _qdrant(monkeypatch, lambda request: httpx.Response(200, json={"result": {"collections": None}}))
+@pytest.mark.parametrize("listed", [None, ["x"], [{"id": 1}]], ids=["none", "texts", "no names"])
+def test_collections_without_names(api, monkeypatch, listed):
+    from api import storage
+    monkeypatch.setattr(storage, "_minio", lambda: None)
+    monkeypatch.setattr(storage, "_have_psycopg2", False)
+    _qdrant(monkeypatch, lambda request: httpx.Response(200, json={"result": {"collections": listed}}))
     _says(api.client.get("/api/vectors/collections"), 502, INVALID)
+    assert api.client.get("/api/storage/summary").json()["errors"]["qdrant"] == INVALID
+
+
+@pytest.mark.parametrize("answer", [{"text": "<html>secret-page</html>"}, {"json": {"error": "secret-page"}}],
+                         ids=["a page", "other json"])
+def test_a_404_that_is_not_qdrants_is_not_a_missing_collection(api, monkeypatch, answer):
+    _qdrant(monkeypatch, lambda request: httpx.Response(404, **answer))
+    _says(api.client.delete("/api/vectors/collections/docs"), 502, INVALID + "; reload the list")
+    _says(api.client.post("/api/vectors/search", params={"collection": "docs"}, json=[0.1]), 502, INVALID)
+    _says(api.client.get("/api/storage/detail", params={"type": "qdrant", "name": "docs"}), 502, INVALID)
+
+
+def test_qdrants_own_404_is_a_missing_collection(api, monkeypatch):
+    _qdrant(monkeypatch, lambda request: httpx.Response(404, json={"status": {"error": "Not found"}, "time": 0}))
+    _says(api.client.delete("/api/vectors/collections/docs"), 404, "Collection docs not found")
+    _says(api.client.post("/api/vectors/search", params={"collection": "docs"}, json=[0.1]), 404,
+          "Collection docs not found")
+    _says(api.client.get("/api/storage/detail", params={"type": "qdrant", "name": "docs"}), 404,
+          "Collection not found: docs")
+
+
+@pytest.mark.parametrize("info", [{}, {"points_count": "many"}], ids=["empty", "text"])
+def test_an_unknown_number_of_points_is_not_zero(api, monkeypatch, info):
+    _qdrant(monkeypatch, lambda request: httpx.Response(200, json={"result": info}))
+    r = api.client.get("/api/storage/detail", params={"type": "qdrant", "name": "docs"})
+    assert r.status_code == 200 and r.json()["meta"]["points_count"] is None
 
 
 @odd
@@ -80,8 +110,9 @@ def test_storage_summary_names_qdrant(api, monkeypatch, answer):
     assert body["errors"]["qdrant"] == INVALID
 
 
-@pytest.mark.parametrize("info", [["x"], {"config": ["x"]}, {"config": {"params": ["x"]}}],
-                         ids=["info", "config", "params"])
+@pytest.mark.parametrize("info", [["x"], {"config": ["x"]}, {"config": {"params": ["x"]}},
+                                  {"config": {"params": {"vectors": {"a": {"size": [1]}}}}}],
+                         ids=["info", "config", "params", "size"])
 def test_one_odd_collection_does_not_fail_the_lists(api, monkeypatch, info):
     from api import storage
     monkeypatch.setattr(storage, "_minio", lambda: None)

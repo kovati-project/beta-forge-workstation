@@ -49,7 +49,28 @@ def collection_names(response: httpx.Response) -> List[str]:
     listed = result_of(response, dict).get("collections")
     if not isinstance(listed, list):
         raise ValueError("Qdrant's answer has no list of collections")
-    return [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+    names = [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+    if listed and not names:
+        raise ValueError("Qdrant's list of collections has no names")
+    return names
+
+
+def says_not_found(response: httpx.Response) -> bool:
+    """Qdrant's own 404 ({"status": {"error": ...}}): no such collection. The 404 page
+    of another server at Qdrant's address says nothing about the collection."""
+    if response.status_code != 404:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and isinstance(body.get("status"), dict) and "error" in body["status"]
+
+
+def point_count(info: Dict):
+    """The number of points in a collection's info; None when it does not say."""
+    count = info.get("points_count")
+    return count if isinstance(count, int) else None
 
 
 def collection_params(info: Dict) -> Dict:
@@ -71,9 +92,10 @@ def _vector_size(vectors):
     if "size" in vectors:
         size = vectors["size"]
         return size if isinstance(size, int) else None
-    sizes = {v.get("size") for v in vectors.values() if isinstance(v, dict)}
-    only = next(iter(sizes)) if len(sizes) == 1 else None
-    return only if isinstance(only, int) else None
+    sizes = [v.get("size") for v in vectors.values() if isinstance(v, dict)]
+    if not sizes or not isinstance(sizes[0], int):
+        return None
+    return sizes[0] if all(size == sizes[0] for size in sizes) else None
 
 
 async def _collection_summary(client: httpx.AsyncClient, name: str) -> Dict:
@@ -88,8 +110,7 @@ async def _collection_summary(client: httpx.AsyncClient, name: str) -> Dict:
         info = result_of(response, dict)
     except (httpx.HTTPError, ValueError):
         return summary
-    count = info.get("points_count")
-    summary["count"] = count if isinstance(count, int) else None
+    summary["count"] = point_count(info)
     summary["dimension"] = _vector_size(collection_params(info).get("vectors"))
     return summary
 
@@ -143,9 +164,9 @@ async def delete_collection(name: str) -> Dict:
             # Sent, but no answer came: Qdrant may have deleted it.
             log_event("vector", "delete of a collection may have failed: no answer from Qdrant")
         raise HTTPException(status_code=503, detail="Qdrant unavailable")
-    if response.status_code == 404:
+    if says_not_found(response):
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
-    if response.status_code >= 400:
+    if response.status_code >= 400 and response.status_code != 404:
         # Qdrant's text is its own (it can name storage paths): log it (#364).
         logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
                      name, response.status_code, response.text[:200])
@@ -161,6 +182,8 @@ async def delete_collection(name: str) -> Dict:
                             detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
                                    "see the loadout-manager log")
     try:
+        if response.status_code == 404:
+            raise ValueError("HTTP 404 that is not Qdrant's")
         deleted = result_of(response, bool)
     except ValueError as e:
         # Not Qdrant's answer, so nothing says the collection is gone.
@@ -197,8 +220,11 @@ async def search_vectors(collection: str, query: List[float],
     except httpx.HTTPError as e:
         logger.error("Qdrant search failed for collection %s: %s", collection, e)
         raise HTTPException(status_code=502, detail="Qdrant unreachable")
-    if response.status_code == 404:
+    if says_not_found(response):
         raise HTTPException(status_code=404, detail=f"Collection {collection} not found")
+    if response.status_code == 404:
+        logger.error("Qdrant search for collection %s: HTTP 404 that is not Qdrant's", collection)
+        raise HTTPException(status_code=502, detail=INVALID_ANSWER)
     if response.status_code >= 400:
         logger.error("Qdrant search for collection %s returned HTTP %s: %s",
                      collection, response.status_code, response.text[:200])
