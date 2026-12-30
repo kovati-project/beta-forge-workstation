@@ -40,7 +40,14 @@ The log of a review holds what the agent did since the last decision, in at most
 
 - A command is shown up to 8,000 characters. A longer one loses its middle, is marked
   `chars cut` there and is listed as `too long to show in full` in the flagged commands,
-  which makes a review due at once.
+  which makes a review due at once. Python cells, MCP tool calls (name and arguments) and
+  browser actions are shown and listed the same way.
+- In a command, only values that look like credentials are masked (see below); YAML blocks
+  are not looked for there. When a mask takes more than a plain value, such as shell syntax
+  (`$(`, a backtick, `;`, `|`, `&`, a redirect), a line break or lines of a key, the command
+  is listed as `masked text in command holds more than a value`. The value stays masked.
+- A file edit shows only its path and the number of lines added and removed. Read the
+  change itself separately: in the workspace, or in the report's diffs when the run ends.
 - When the log does not fit, outputs are cut to about 100 characters first, the oldest
   first, then the agent's thoughts. Commands, edits, messages and finishes are not
   shortened for it.
@@ -53,8 +60,12 @@ The log of a review holds what the agent did since the last decision, in at most
   with 409 (send `continue` or `steer` with that cursor, then read the next digest), one
   from the model is recorded as `discarded` and counts as `continue`. `continue` does not
   nudge an idle agent and does not let a paused one go on; the review that reaches the
-  newest activity does. `steer` and `stop` work as always; a `steer` ends a pause.
-- Each part is a review and counts against `OVERSEER_MAX_REVIEWS`.
+  newest activity does. So does the answer to a review that was sent before the pause and
+  held everything there was then. `steer` and `stop` work as always; a `steer` ends a pause.
+- Each part is a review and counts against `OVERSEER_MAX_REVIEWS`. An answer on a part
+  counts as a successful review for `OVERSEER_MAX_UNREVIEWED_MINUTES` too: with a slow
+  reviewer the activity still waiting can be older than that. Flagged commands are listed
+  with every review at once, wherever in the backlog they are.
 
 ## Limits (enforced in code, not left to the reviewer)
 
@@ -355,10 +366,12 @@ alongside the supervisor's.
 - **Secrets in that text:** the overseer replaces values that look like credentials
   (`NAME_KEY=...` and `pass: ...`, the same in JSON and in YAML blocks, bearer and
   `Authorization: token` values, cookies, private keys, passwords and tokens in URLs,
-  `.netrc` entries, passwords given to `curl`, `mysql`, `mariadb`, `sshpass` and
-  `redis-cli` or piped to `--password-stdin`, common token formats)
+  `.netrc` entries, passwords given to `curl`, `mysql`, `mariadb`, `sshpass`,
+  `redis-cli` (and `REDISCLI_AUTH`), `docker login -p` or `openssl ... pass:`, a password
+  piped to a registry login's `--password-stdin`, common token formats)
   before sending. This is best effort. It cannot recognise every secret, so keep
-  real ones out of `/workspace`.
+  real ones out of `/workspace`. `pass: ...` is also how test results are written, so only
+  a value that reads as a password is replaced there.
 - **An escalated run** sends its entire working context to Bedrock, the way
   any OpenHands conversation sends everything to its model. Nothing is redacted there.
 - Non-escalated runs still do their work on the local model.
@@ -402,9 +415,10 @@ one that hangs counts as failed only then.
   polls), its conversation is stopped. The wait covers a long step of the local model,
   which OpenHands finishes before it handles the pause.
 - **Going on:** the tries continue. The reviews that work cover everything since
-  the last one, in parts if it is much, and only the decision on the newest part, or a
-  `steer`, lets the agent go on (the overseer sends it a message: setting its state back
-  to running does not). Your own decision does the same.
+  the last one, in parts if it is much. The decision on the newest part, a `steer`, or the
+  answer to a review that was sent before the pause and held everything there was then lets
+  the agent go on (the overseer sends it a message: setting its state back to running does
+  not). Your own decision does the same.
   `say` answers 409 meanwhile, because a message would wake the agent unreviewed; send
   it as a `steer` decision. Don't write to the conversation in the OpenHands UI either.
   Once the overseer has seen the agent paused, it pauses it again. A message sent right

@@ -2,6 +2,7 @@ import time
 
 import pytest
 
+from overseer import digest
 from overseer.digest import (COMMAND_CHARS, MAX_SCANNED_CHARS, Signals, redact, render, risk_labels,
                              scan)
 
@@ -146,6 +147,9 @@ def test_an_entry_larger_than_a_review_is_shown_in_part_and_marked(kind, args):
     assert all(line.startswith(("[#1 ", "    ", "(newer")) for line in first.text.splitlines())
     assert "RUN: ls " + "z" * 200 in second.text
     assert (first.flag or "").startswith("#1 not shown in full: ") is (kind == "run")
+    if first.flag:  # its further lines are marked once
+        assert all(line.startswith("    | ") and "|     |" not in line for line in first.flag.splitlines()[1:])
+        assert len(first.flag.splitlines()) > 1
     alone = render(events[:1], 600)
     assert alone.cut_before is None and "chars not shown" in alone.text
 
@@ -295,8 +299,64 @@ LONG_TEXT = [
     ("", "echo a | b "), ("", "printf '%s' "), ("", "printf '%"), ("echo a |", " "), ("echo -", "n"),
     ("", "echo a | --password-stdin\n"), ("", "--password-stdin <<< "), ("--password-stdin", " <"),
     ("--password-stdin ", "a"), ("", "--password-stdin"), ("", "redis-cli "), ("redis-cli", " -a"),
-    ("redis-cli", ' -a "'), ("", "redis-cli\n"),
+    ("redis-cli", ' -a "'), ("", "redis-cli\n"), ("redis-cli", " a"), ("", "redis-cli -"), ("", "REDISCLI_AUTH="),
+    # registry logins, netrc without a user, openssl, Authorization
+    ("", "docker login "), ("docker login", " a"), ("", "echo a | sudo -a "), ("echo a | ", "A=b "),
+    ("echo a |", "\n"), ("echo a | docker", " -a b"), ("docker login --password-stdin", " a"),
+    ("", "machine a.b "), ("machine a\n", "login b\n"), ("", '-pass "pass:'), ("authorization: token ", "a"),
 ]
+
+
+@pytest.mark.parametrize("head,unit", [
+    ("", "PASSWORD='a;b' "), ("", 'PASSWORD="$(a)" '), ("", "PASSWORD=a|b "), ('"', "PASSWORD=a|b "),
+    ("sh -c '", "PASSWORD=a|b "), ("", "curl -u 'a:b;c' "), ("curl", " -u 'a:b;c'"), ("", "a://u:p;w@h "),
+    ("Cookie: ", "a='b'; "), ("", "' PASSWORD='a;b' "), ("", "-c ' PASSWORD='a;b'\n")], ids=repr)
+def test_time_is_linear_for_a_command_with_much_to_mask(head, unit):
+    events = [ev(1, "run", args={"command": head + unit * (400_000 // len(unit))})]
+    started = time.process_time()
+    scan(events)
+    assert time.process_time() - started < 5
+
+
+def test_a_command_is_masked_once_however_often_it_is_looked_at(monkeypatch):
+    looked, real = [], digest._redact_command
+    monkeypatch.setattr(digest, "_redact_command", lambda cmd: looked.append(cmd) or real(cmd))
+    events = commands(3)
+    events.append(ev(10, "run", args={"command": "A_TOKEN=$(make print)"}, _command=["not ours", True, []]))
+    first = scan(events).risky
+    for _ in range(3):
+        assert scan(events).risky == first
+        render(events, 24000)
+    assert len(looked) == 4 and len(first) == 1
+
+
+@pytest.mark.parametrize("kind, args, start", [
+    ("call_tool_mcp", lambda text: {"name": "fetch", "arguments": {"body": text}}, "CALL_TOOL_MCP: fetch {"),
+    ("browse", lambda text: {"url": "https://x.example/?q=" + text}, "BROWSE https://x.example/"),
+    ("browse_interactive", lambda text: {"browser_actions": "goto('x')\nfill('1', '" + text + "')"}, "BROWSE goto("),
+])
+def test_tool_calls_and_browser_actions_are_shown_like_commands(kind, args, start):
+    events = [ev(1, kind, args={**args("b" * 3000 + " the-end"), "thought": "why"}, message="short")]
+    log = render(events, 24000)
+    assert start in log.text and "the-end" in log.text and "cut]" not in log.text and "thought: why" in log.text
+    assert scan(events).risky == [] and scan(events).commands == 0
+
+    events = [ev(1, kind, args=args("b" * COMMAND_CHARS + " the-end"), message="short")]
+    log = render(events, 24000)
+    assert "chars cut]" in log.text and "the-end" in log.text and len(log.text) < COMMAND_CHARS + 200
+    [flag] = scan(events).risky
+    assert flag.startswith("#1 too long to show in full: ") and len(flag) < 300
+    log = render(events, 1000)
+    assert "chars not shown" in log.text and log.flag is None  # flagged already
+
+
+def test_a_tool_call_cut_to_fit_a_review_is_flagged_and_its_values_are_masked():
+    args = {"name": "fetch", "arguments": {"token": "Zx9" * 8, "body": "b" * 3000}}
+    events = [ev(1, "call_tool_mcp", args=args)]
+    log = render(events, 1000)
+    assert "Zx9" not in log.text and (log.flag or "").startswith("#1 not shown in full: fetch {")
+    assert scan(events).risky == []
+    assert "CALL_TOOL_MCP: no name" in render([ev(1, "call_tool_mcp", message="no name")], 1000).text
 
 
 @pytest.mark.parametrize("head,unit", LONG_TEXT, ids=repr)

@@ -403,6 +403,95 @@ async def test_a_port_given_to_the_ssh_that_sshpass_runs_is_kept():
     assert redact(f"sshpass -p {FAKE} ssh -p 2222 host") == "sshpass -p [redacted] ssh -p 2222 host"
 
 
+def _as_command(command: str) -> tuple[str, list[str]]:
+    """A command as a reviewer gets it, and its flags about what was masked in it."""
+    events = [ev(1, "run", args={"command": command})]
+    shown = render(events, 24000).text.split(" RUN: ", 1)[1].replace("\n    | ", "\n")
+    return shown, [f for f in scan(events).risky if "masked text in command" in f]
+
+
+@pytest.mark.parametrize("command", [
+    "token: |\n  make test\n  make install", "password: >\n  make check",
+    "redis-cli ping; cp -a /workspace/a /mnt/out", "redis-cli ping;cp -a /workspace/a /mnt/out",
+    "redis-cli ping & ls -a /workspace/x", "(redis-cli ping) ls -a /workspace/x",
+    "x=$(redis-cli ping) grep -a word notes", "redis-cli ping\ntar -a -cf a.tar b",
+    "echo ls | sh -s -- --password-stdin", "echo ls | bash --password-stdin",
+    "echo ls | sudo sh -s -- --password-stdin", "echo ls | docker run -i img sh --password-stdin",
+    "echo ls | sh -c x docker login --password-stdin", "docker run -p 8080:80 nginx",
+    "docker login -u me && docker run -p 80:80 img"])
+async def test_a_command_is_shown_as_it_is_run(command):
+    assert _as_command(command) == (command, [])
+
+
+@pytest.mark.parametrize("command, shown", [
+    ("mysql -p'a;b|c&d' -e 'select 1'", "mysql -p[redacted] -e 'select 1'"),
+    ("curl -u 'me:p;ss' https://x.example", "curl -u 'me:[redacted]' https://x.example"),
+    ("PASSWORD='a&b' ./run", "PASSWORD=[redacted] ./run"),
+    ("./run --password 'a|b'", "./run --password [redacted]"),
+    ("git clone 'https://me:p;s&s@x.example/r'", "git clone 'https://me:[redacted]@x.example/r'"),
+    ("sshpass -p 'x;y' ssh host", "sshpass -p [redacted] ssh host"),
+    ("curl -H 'Cookie: a=1; b=2' x.example", "curl -H 'Cookie: a=[redacted]; b=[redacted]' x.example"),
+    (f"export API_TOKEN={FAKE}; make deploy", "export API_TOKEN=[redacted]; make deploy"),
+    ("# don't\nPASSWORD='a;b' ./run", "# don't\nPASSWORD=[redacted] ./run"),
+    (f"echo {FAKE} | docker login --password-stdin | tee login.log",
+     "echo [redacted] | docker login --password-stdin | tee login.log")])
+async def test_a_value_masked_in_a_command_is_no_reason_for_a_flag(command, shown):
+    assert _as_command(command) == (shown, [])
+
+
+@pytest.mark.parametrize("command", [
+    'A_TOKEN="$(make print)"', "A_TOKEN=$(cat notes)", "token=`cat notes`", 'A_TOKEN="`cat notes`"',
+    "A_TOKEN=<(make print)", "PASSWORD=x|tee out", "./run --token x;make install", "TOKEN=x>notes",
+    "sh -c 'TOKEN=a|tee out'", 'bash -lc "TOKEN=a|tee out"', "eval 'TOKEN=a|tee'",
+    'ssh host "TOKEN=a|tee out"', "curl -u me:$(make print) https://x.example",
+    'curl -u "me:$(make print)" https://x.example', "mysql -p$(make print) db", "git clone https://me:$(make)@x.example/r",
+    f"cat > k <<EOF\n-----BEGIN PRIVATE KEY-----\n{'Zx9Qw7' * 11}\n-----END PRIVATE KEY-----\nEOF"])
+async def test_a_mask_that_takes_more_than_a_value_is_flagged(command):
+    shown, [flag] = _as_command(command)
+    assert "[redacted" in shown and "Zx9Qw7" not in shown
+    assert flag.startswith("#1 masked text in command holds more than a value: ") and "Zx9Qw7" not in flag
+
+
+@pytest.mark.parametrize("command, shown", [
+    (f"redis-cli -a{FAKE} ping", "redis-cli -a[redacted] ping"),
+    (f"redis-cli -h db -p 6379 -a '{FAKE}' ping", "redis-cli -h db -p 6379 -a [redacted] ping"),
+    (f"redis-cli --pass {FAKE} ping", "redis-cli --pass [redacted] ping"),
+    (f"REDISCLI_AUTH={FAKE} redis-cli ping", "REDISCLI_AUTH=[redacted] redis-cli ping"),
+    (f"docker login -p {FAKE} r.example", "docker login -p [redacted] r.example"),
+    (f"podman --log-level debug login -u me -p'{FAKE}'", "podman --log-level debug login -u me -p[redacted]"),
+    (f"echo {FAKE} | sudo -u ci podman login -u me --password-stdin",
+     "echo [redacted] | sudo -u ci podman login -u me --password-stdin"),
+    (f"echo {FAKE} | helm registry login r.example -u me --password-stdin",
+     "echo [redacted] | helm registry login r.example -u me --password-stdin"),
+    (f"printf '%s' '{FAKE}' | crane auth login r.example --password-stdin",
+     "printf '%s' [redacted] | crane auth login r.example --password-stdin"),
+    (f"echo {FAKE} | DOCKER_CONFIG=/tmp/c /usr/bin/docker login --password-stdin r.example",
+     "echo [redacted] | DOCKER_CONFIG=/tmp/c /usr/bin/docker login --password-stdin r.example"),
+    (f"echo {FAKE} |\n  docker login --password-stdin", "echo [redacted] |\n  docker login --password-stdin"),
+    (f"docker login -u me --password-stdin <<< {FAKE}", "docker login -u me --password-stdin <<< [redacted]"),
+    (f"openssl enc -passin pass:{FAKE} -in a", "openssl enc -passin pass:[redacted] -in a"),
+    (f"openssl enc -passout 'pass:{FAKE} x' -in a", "openssl enc -passout 'pass:[redacted]' -in a"),
+    (f'openssl enc -pass "pass:{FAKE}" -in a', 'openssl enc -pass "pass:[redacted]" -in a'),
+    (f"machine h password {FAKE}", "machine h password [redacted]"),
+    (f"echo 'machine api.example password {FAKE}' >> .netrc",
+     "echo 'machine api.example password [redacted]' >> .netrc"),
+    (f"machine h\nlogin me\npassword {FAKE}", "machine h\nlogin me\npassword [redacted]"),
+    (f"default\npassword {FAKE}", "default\npassword [redacted]"),
+    (f"login me\npassword {FAKE}", "login me\npassword [redacted]"),
+    (f"  pass: {FAKE}", "  pass: [redacted]"), ('  pass: "hunter2secret"', "  pass: [redacted]")])
+async def test_more_spellings_of_a_password_are_masked(command, shown):
+    assert redact(command) == shown
+
+
+@pytest.mark.parametrize("text", [
+    "pass: 12/12", "pass: 100%", "pass: 5s", "  pass: 3.2s", "pass: PASS", "pass: test_login",
+    "pass: login_works", '  pass: "12/12"', "  pass: getPassword", "login page\npassword wrong",
+    "Authorization: token required", "openssl enc -passin env:SECRET_NAME", "openssl enc -pass stdin",
+    "docker login -u me --password-stdin r.example"])
+async def test_more_text_that_is_no_credential_is_kept(text):
+    assert redact(text) == text
+
+
 def _key(body: str) -> str:
     lines = [f"{body}{i:02}" for i in range(6)]
     return "\n".join(["-----BEGIN PRIVATE KEY-----", *lines, "-----END PRIVATE KEY-----", ""])

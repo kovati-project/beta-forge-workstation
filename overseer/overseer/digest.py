@@ -1,6 +1,7 @@
 """Turn OpenHands events into a compact log for the supervisor, plus the
 signals the loop uses to decide when a review is due."""
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import NamedTuple
@@ -292,22 +293,126 @@ _ARGUMENT = rf"(?:{_QUOTED}|{_ESCAPED}|[^\s\"']++)"
 # What may stand before the text of a line of a file: a line number, indentation, a diff sign
 _LINE_LEAD = r"(?:[ \t]*+\d{1,7}+[\t:|])?+[ \t+\-]{0,32}+"
 
+# Words of one command of a shell line: no ; & | ( ) < > outside quotes, and no ; & |
+# inside them either. $(...) counts as part of a word.
+_WORD = (r"(?:\"[^\"\n;&|]{0,200}+\"|'[^'\n;&|]{0,200}+'|\$\([^()\n;&|]{0,200}+\)|\\[^\n]"
+         r"|[^\s;&|()<>`\"'\\])++")
+_GAP = r"(?:[ \t]|\\\r?\n)++"  # between two words of one command
+# The value of an option of such a command: quoted, or as far as the shell reads one word
+_OPTION_VALUE = rf"(?:{_QUOTED}|{_ESCAPED}|(?:\\[^\n]|[^\s\"';&|()<>`\\])++)"
+# A program that reads a password from --password-stdin, perhaps through sudo, up to `login`
+_REGISTRY_LOGIN = (
+    r"(?:sudo(?:[ \t]++-[A-Za-z-]++(?:[ \t]++(?!docker|podman|nerdctl|buildah|skopeo|oras|helm|crane)"
+    r"[\w.-]++)?+){0,4}+[ \t]++)?+(?:\w{1,64}+=[^\s;&|()]{0,200}+[ \t]++){0,4}+(?:[\w.-]{0,40}+/){0,6}+"
+    rf"(?:(?:docker|podman|nerdctl|buildah|skopeo|oras)(?:{_GAP}-[\w-]++(?:(?:=|[ \t]++)"
+    rf"(?![-]|login(?![\w-])){_WORD})?){{0,4}}{_GAP}login"
+    rf"|helm{_GAP}registry{_GAP}login|crane{_GAP}auth{_GAP}login)(?![\w-])")
+
 _COOKIE = r"[^\s=;,\"'\\]{1,200}+=(?:\"[^\"\n]*+\"|[^\s;\"'\\]*+)"
 _COOKIE_VALUE = re.compile(r"=(?:\"[^\"\n]++\"|[^\s;\"]++)")
 
+# Shell syntax in a replaced part of a command: it was more than a value
+_SYNTAX = re.compile(r"\$\(|`|[;&|<>\n]")
+_PARTS = re.compile(r"\\[\s\S]|'[^'\n]*+'|\"(?:\\[^\n]|[^\"\\\n])*+\"|\$\(|`|[;&|<>\n]")
+_RUNS_IN_QUOTES = re.compile(r"(?<!\\)(?:\$\(|`)")
+_QUOTE_MARK = re.compile(r"\\[\s\S]|[\"'\n]")
+# A quoted string without a blank: a password, user:password or a URL rather than code...
+_ONE_WORD = re.compile(r"'[^'\s]*+'|\"(?:\\[^\n]|[^\"\\\s])*+\"")
+_CODE_STRING = re.compile(r"(?:(?<!\S)-[A-Za-z]{0,8}c|\beval)[ \t]++$")  # ... unless behind these
 
-def _mask_cookies(m: re.Match) -> str:
+
+class _Quoting:
+    """Whether a place in `text` is within a quoted word, asked for from left to right.
+    Quotes are counted within a line: an apostrophe in a comment then says nothing about
+    the lines below."""
+
+    def __init__(self, text: str):
+        self.text, self.pos, self.quote, self.word = text, 0, "", False
+
+    def quoted(self, pos: int) -> bool:
+        for m in _QUOTE_MARK.finditer(self.text, self.pos, pos):
+            c = m[0]
+            if c[0] == "\\":  # no escape within single quotes
+                c = c[1] if self.quote == "'" and c[1] in "'\n" else ""
+            if c == "\n":
+                self.quote = ""
+            elif c and not self.quote:
+                self.quote = c
+                opening = m.end() - 1
+                self.word = bool(_ONE_WORD.match(self.text, opening)
+                                 and not _CODE_STRING.search(self.text, max(opening - 12, 0), opening))
+            elif c == self.quote:
+                self.quote = ""
+        self.pos = max(self.pos, pos)
+        return bool(self.quote) and self.word
+
+
+class _Masked:
+    """What was replaced in a command: `more` once any of it was more than a value."""
+    more = False
+
+    def check(self, quoting: _Quoting, start: int, end: int) -> None:
+        text = quoting.text
+        if self.more:
+            return
+        if text.startswith("$(", end - 1):  # the value ends where a substitution begins
+            self.more = True
+            return
+        if not _SYNTAX.search(text, start, end):
+            return
+        for m in _PARTS.finditer(text, start, end):
+            part = m[0]
+            if part[0] in "'\\" and len(part) > 1:
+                continue
+            if part[0] == '"':
+                found = bool(_RUNS_IN_QUOTES.search(part))
+            elif part in (";", "&", "|", "<", ">"):  # ordinary characters of a quoted password
+                found = not quoting.quoted(start)
+            else:
+                found = part in ("$(", "`", "\n")
+            if found:
+                self.more = True
+                return
+
+
+# `note`, given by _sub for a command, is told what a replacement takes out
+def _mask_cookies(m: re.Match, note=None) -> str:
+    def value(v: re.Match) -> str:
+        if note:
+            note(m.start(3) + v.start() + 1, m.start(3) + v.end())
+        return "=[redacted]"
+
     # behind Set-Cookie only the first pair is a cookie, the rest are its attributes
-    return m[1] + _COOKIE_VALUE.sub("=[redacted]", m[3], count=1 if m[2] else 0)
+    return m[1] + _COOKIE_VALUE.sub(value, m[3], count=1 if m[2] else 0)
 
 
-def _mask_user(m: re.Match) -> str:
+def _mask_user(m: re.Match, note=None) -> str:
     """A user name alone in a URL can be a token. Short names such as git or oauth2 stay.
     Long ones, and mixtures of letters and digits from 8 characters on, are masked:
     masking a name too many costs a reviewer little."""
     name = m[2]
-    like_a_token = len(name) >= 16 or (any(c.isdigit() for c in name) and any(c.isalpha() for c in name))
-    return m[1] + "[redacted]" if like_a_token else m[0]
+    if not (len(name) >= 16 or (any(c.isdigit() for c in name) and any(c.isalpha() for c in name))):
+        return m[0]
+    if note:
+        note(m.start(2), m.end(2))
+    return m[1] + "[redacted]"
+
+
+def _mask_pass(m: re.Match, note=None) -> str:
+    """`pass: value` is also how test results are written, so only a value that reads as a
+    password is masked, and in doubt it stays."""
+    value = m[2]
+    if value[0] in "\"'":
+        value = value[1:-1]
+        likely = len(value) >= 4 and not any(c.isspace() for c in value) and any(c.isalpha() for c in value)
+    else:  # not a count, a time, a name or a path
+        likely = (len(value) >= 8 and not value[0].isdigit() and not any(c in "_./:" for c in value)
+                  and any(c.isalpha() for c in value) and any(c.isdigit() or c in "!@#$%^&*+=?~" for c in value))
+    if not likely or value.lower().startswith("test") or value.upper() in ("PASS", "PASSED", "FAIL", "FAILED"):
+        return m[0]
+    if note:
+        note(m.start(2), m.end(2))
+    return m[1] + "[redacted]"
 
 
 _REDACT = [
@@ -319,9 +424,11 @@ _REDACT = [
     (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}+"
                 r"(?:@[^\s@/?#\"'<>`]{0,200}+(?=@)){0,8}(?=@)", re.I), r"\1[redacted]"),
     (re.compile(r"\b((?:bearer|basic)[ \t]++)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
-    # Authorization: token X. "token" is too common a word to be read this way elsewhere
+    # Authorization: token X. "token" is too common a word to be read this way elsewhere,
+    # and a short word behind it ("token required") is none
     (re.compile(r"(\bauthorization\\{0,3}+[\"']?+[ \t]{0,3}+[:=][ \t]{0,3}+(?:\\{0,3}+[\"'])?+"
-                r"(?:token|apikey|api-key)[ \t]++)[A-Za-z0-9._~+/=-]{8,}+", re.I), r"\1[redacted]"),
+                r"(?:token|apikey|api-key)[ \t]++)(?![A-Za-z]{1,19}+(?![A-Za-z0-9_~+/=-]))"
+                r"[A-Za-z0-9._~+/=-]{8,}+", re.I), r"\1[redacted]"),
     # Cookie: a=1; b=2 and Set-Cookie: a=1; Path=/ (the names stay)
     (re.compile(rf"(\b(set-)?+cookie\\{{0,3}}+[\"']?+[ \t]{{0,3}}+:[ \t]{{0,3}}+(?:\\{{0,3}}+[\"'])?+)"
                 rf"((?:{_COOKIE}(?:;[ \t]{{0,3}}+)?+)++)", re.I), _mask_cookies),
@@ -329,19 +436,44 @@ _REDACT = [
     (re.compile(r"((?<![\w-])(?:machine[ \t]++[^\s\"']{1,255}+|default)"
                 r"(?:[ \t]++(?:login|account|port)[ \t]++[^\s\"']{1,255}+){1,3}+[ \t]++password[ \t]++)"
                 + _ARGUMENT), r"\1[redacted]"),
-    # ... or with the password on a line of its own, below a line of the same file
-    (re.compile(rf"(^{_LINE_LEAD}(?:machine|login|account)[ \t]++[^\s\"']{{1,255}}+"
+    # ... without a user: a host name with a dot, or these four words as a whole line
+    (re.compile(r"((?<![\w-])machine[ \t]++(?=[^\s\"']{0,255}?\.\w)[^\s\"']{1,255}+[ \t]++password[ \t]++)"
+                + _ARGUMENT), r"\1[redacted]"),
+    (re.compile(rf"(^{_LINE_LEAD}machine[ \t]++[^\s\"']{{1,255}}+[ \t]++password[ \t]++){_ARGUMENT}"
+                r"(?=[ \t]*+\r?$)", re.M), r"\1[redacted]"),
+    # ... or with the password on a line of its own, below the machine's
+    (re.compile(rf"(^{_LINE_LEAD}(?:machine[ \t]++[^\s\"']{{1,255}}+|default)"
                 rf"(?:[ \t]++(?:login|account|port)[ \t]++[^\s\"']{{1,255}}+){{0,3}}+[ \t]*+\r?\n"
+                rf"(?:{_LINE_LEAD}(?:login|account)[ \t]++[^\s\"']{{1,255}}+[ \t]*+\r?\n){{0,2}}+"
                 rf"{_LINE_LEAD}password[ \t]++){_ARGUMENT}(?=[ \t]*+\r?$)", re.M), r"\1[redacted]"),
-    # echo X | docker login --password-stdin, and any other program that reads a password so
+    # ... or below a login alone, if it is not a plain word ("password wrong")
+    (re.compile(rf"(^{_LINE_LEAD}(?:login|account)[ \t]++[^\s\"']{{1,255}}+[ \t]*+\r?\n"
+                rf"{_LINE_LEAD}password[ \t]++)(?![a-z]++[ \t]*+\r?$){_ARGUMENT}(?=[ \t]*+\r?$)", re.M),
+     r"\1[redacted]"),
+    # echo X | docker login --password-stdin, where a registry login is what reads it
     (re.compile(r"(\b(?:echo|printf)(?:[ \t]++-[a-zA-Z]{1,3}+){0,3}+[ \t]++"
                 # printf's format, which is one only if the value follows it
                 r"(?:(?:'[^'\n%]{0,40}+%[^'\n]{0,40}+'|\"[^\"\n%]{0,40}+%[^\"\n]{0,40}+\"|%s(?:\\n)?+)"
                 r"[ \t]++(?![|\s]))?+)"
                 r"(?:\"(?:[^\"\\\n]|\\[^\n]){1,1000}+\"|'[^'\n]{1,1000}+'|[^\s\"'|;&<>]{1,1000}+)"
-                r"(?=[ \t]{0,8}+\|(?!\|)(?:[ \t]*+\\\r?\n)?+[^\n|]{0,300}?--password-stdin(?![\w-]))"),
+                r"(?=[ \t]{0,8}+\|(?!\|)&?+[ \t]{0,8}+(?:\\?+\r?\n[ \t]{0,32}+)?+"
+                rf"{_REGISTRY_LOGIN}(?:{_GAP}(?!--password-stdin){_WORD}){{0,16}}+{_GAP}--password-stdin(?![\w-]))"),
      r"\1[redacted]"),
-    (re.compile(r"(--password-stdin(?![\w-])[^\n|;&<]{0,300}+<<<[ \t]{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
+    # docker login --password-stdin <<< X
+    (re.compile(rf"((?<![^\s;&|(]){_REGISTRY_LOGIN}(?:{_GAP}(?!--password-stdin){_WORD}){{0,16}}+{_GAP}--password-stdin"
+                rf"(?![\w-])(?:{_GAP}{_WORD}){{0,8}}+[ \t]*+<<<[ \t]{{0,3}}+){_OPTION_VALUE}"), r"\1[redacted]"),
+    # docker login -p X: only the login's own -p
+    (re.compile(rf"(\b(?:docker|podman)(?:{_GAP}-[\w-]++(?:(?:=|[ \t]++)(?![-]|login(?![\w-])){_WORD})?){{0,4}}"
+                rf"{_GAP}login(?![\w-])(?:{_GAP}(?!-p){_WORD}){{0,16}}+{_GAP}-p(?:[ \t]*+|=)){_OPTION_VALUE}"),
+     r"\1[redacted]"),
+    # redis-cli -a X and -aX: only within redis-cli's own command
+    (re.compile(rf"(\bredis-(?:cli|benchmark)(?![\w.-])(?:{_GAP}(?!-a|--pass[ \t=]){_WORD}){{0,32}}+{_GAP}"
+                rf"(?:-a[ \t]*+|--pass(?:[ \t]++|=))){_OPTION_VALUE}"), r"\1[redacted]"),
+    (re.compile(rf"(\bREDISCLI_AUTH=){_OPTION_VALUE}"), r"\1[redacted]"),
+    # openssl -passin pass:X
+    (re.compile(r"(-pass(?:in|out)?+[ \t]++\"pass:)[^\"\n]++"), r"\1[redacted]"),
+    (re.compile(r"(-pass(?:in|out)?+[ \t]++'pass:)[^'\n]++"), r"\1[redacted]"),
+    (re.compile(rf"(-pass(?:in|out)?+[ \t]++pass:){_OPTION_VALUE}"), r"\1[redacted]"),
     # A JSON web token. Tried only at the start of a stretch of [\w-] that has a long
     # enough second part behind it, then at the eyJ within; what precedes eyJ is kept.
     (re.compile(r"(?<![\w-])(?=[\w-]*+\.[\w-]{8,}+\.)([\w-]*?)\beyJ[\w-]{8,}+\.[\w-]{8,}+\.[\w-]*+"),
@@ -359,22 +491,19 @@ _REDACT = [
                 r"(?!(?:\d{1,4}+|true|false|none|null)(?![^\s\"',;&)}\]])"
                 r"|[\"']?+\$(?:\(\(|\?)|[\w.]{1,64}+\()" + _VALUE, re.I),
      r"\1[redacted]"),
-    # pass: value as a key of a YAML file: at the start of a line with the value ending it,
-    # and not a count, a word of a test result, a test file or a call
+    # pass: value as a key of a YAML file: at the start of a line with the value ending it
     (re.compile(rf"(^{_LINE_LEAD}pass[ \t]{{0,3}}+:[ \t]++)"
-                r"(?!(?:\d{1,12}+|true|false|null|none|yes|no|ok|~)[ \t]*+(?:#|\r?$))"
-                r"(?:(?:\"[^\"\n]++\"|'[^'\n]++')(?=,?+[ \t]*+(?:#|\r?$))"
-                r"|(?![\w.]{0,64}+\()(?![^\s]{0,200}?(?:::|\.(?:py|sh|[cm]?[jt]sx?|go|rs|rb)(?!\w)))"
-                r"[^\s\"'|>\[{(][^\s\"',]*+(?=[ \t]*+(?:#|\r?$)))", re.M), r"\1[redacted]"),
+                r"(\"[^\"\n]++\"(?=,?+[ \t]*+(?:#|\r?$))|'[^'\n]++'(?=,?+[ \t]*+(?:#|\r?$))"
+                r"|[^\s\"'|>\[{(][^\s\"',]*+(?=[ \t]*+(?:#|\r?$)))", re.M), _mask_pass),
     # sshpass -p: only sshpass's own -p, not the port of the ssh it runs
     (re.compile(r"(\bsshpass[ \t]{1,3}+(?:(?:-[vh]|-P[ \t]{0,3}+(?:\"[^\"\n]{0,100}+\"|'[^'\n]{0,100}+'"
                 r"|[^\s\"']{1,100}+))[ \t]{1,3}+){0,3}-p[ \t]{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
-    # --name value, --name "two words"
-    (re.compile(rf"(\s--?{_SECRET_NAME}[ \t]++)(?:{_QUOTED}|{_ESCAPED}"
+    # --name value, --name "two words". A ...-stdin option takes no value
+    (re.compile(rf"(\s--?{_SECRET_NAME}(?<!-stdin)[ \t]++)(?:{_QUOTED}|{_ESCAPED}"
                 r"|(?![\"'\\](?:\s|$))[^\s-]\S*+)", re.I), r"\1[redacted]"),
 ]
 
-# curl -u, mysql -p and redis-cli -a. Other programs have these options too (docker -u, ssh -p), so they
+# curl -u and mysql -p. Other programs have these options too (docker -u, ssh -p), so they
 # count only behind the program's name, within one piece of the text: up to the end of a
 # line, or a |, || or && between spaces. Not inside a quoted argument (a quote behind a
 # blank or =), and not at the end of a line continued with \.
@@ -394,8 +523,6 @@ _OPTIONS = [
                 r"(?:mysql(?:dump|admin|import|show|check|slap|binlog|pump|_upgrade)?+"
                 r"|mariadb(?:-(?:dump|admin|import|show|check|slap|binlog|backup))?+|mariabackup)(?![\w./-])"),
      re.compile(r"(\s-p)(?!\d{1,5}+:\d|\d{1,3}+\.\d|(?:rint[0f]?+|rune|erm|ath)(?![^\s\"']))" + _ARGUMENT)),
-    (re.compile(r"\bredis-(?:cli|benchmark)\b"),
-     re.compile(r"(\s(?:-a|--pass)(?:[ \t]++|=))" + _ARGUMENT)),
 ]
 
 # A YAML value written as a block below its key (password: | or >). The key ends in the
@@ -441,24 +568,60 @@ def _pieces(text: str) -> list[str]:
     return [*pieces, text[last:]]
 
 
-def _redact_options(text: str) -> str:
+def _sub(rx: re.Pattern, to, text: str, seen: _Masked | None, before: str = "") -> str:
+    """rx.sub(to, text). With `seen`, each replaced part is checked; `before` is what
+    precedes `text` on its line."""
+    if seen is None:
+        return rx.sub(to, text)
+    quoting, offset = _Quoting(before + text), len(before)
+
+    def note(start: int, end: int) -> None:
+        seen.check(quoting, offset + start, offset + end)
+
+    def replace(m: re.Match) -> str:
+        if callable(to):
+            return to(m, note)
+        note(m.end(1) if to.startswith("\\1") else m.start(), m.end())
+        return m.expand(to)
+
+    return rx.sub(replace, text)
+
+
+def _redact_options(text: str, seen: _Masked | None) -> str:
     if not any(program.search(text) for program, _ in _OPTIONS):
         return text
     pieces = _pieces(text)
     for i in range(0, len(pieces), 2):
         for program, option in _OPTIONS:
             if found := program.search(pieces[i]):
-                pieces[i] = pieces[i][:found.end()] + option.sub(r"\1[redacted]", pieces[i][found.end():])
+                before = pieces[i][:found.end()]
+                pieces[i] = before + _sub(option, r"\1[redacted]", pieces[i][found.end():], seen, before)
     return "".join(pieces)
 
 
-def redact(text) -> str:
-    text = "" if text is None else str(text)
-    text = _mask_keys(text, lambda _: "[redacted private key]")
-    text = _mask_blocks(text)  # before the patterns, which would take the | for the value
+def _redact(text: str, seen: _Masked | None) -> str:
+    def key(_: str) -> str:
+        if seen is not None:  # key material in a command: lines of it, or what reads like them
+            seen.more = True
+        return "[redacted private key]"
+
+    text = _mask_keys(text, key)
+    if seen is None:  # a command is code that is run: no YAML blocks are looked for in it
+        text = _mask_blocks(text)  # before the patterns, which would take the | for the value
     for rx, to in _REDACT:
-        text = rx.sub(to, text)
-    return _redact_options(text)
+        text = _sub(rx, to, text, seen)
+    return _redact_options(text, seen)
+
+
+def redact(text) -> str:
+    return _redact("" if text is None else str(text), None)
+
+
+def _redact_command(cmd: str) -> tuple[str, bool]:
+    """A command with its secrets masked, and whether a mask took more than a value:
+    shell syntax, a line break, or lines of a key."""
+    seen = _Masked()
+    return _redact(cmd, seen), seen.more
 
 
 def mask_private_keys(original: str, modified: str) -> tuple[str, str]:
@@ -482,11 +645,7 @@ CONTINUED = "\n    | "
 
 
 def _clip(text, n: int) -> str:
-    text = redact(text)  # first: a cut could hide what makes a value recognisable
-    text = text.strip()
-    if len(text) > n:
-        text = text[: n // 2] + f" …[{len(text) - n} chars cut]… " + text[-n // 2:]
-    return CONTINUED.join(text.splitlines())
+    return _short(redact(text), n)  # redacted first: a cut could hide what makes a value recognisable
 
 
 def one_line(text: str) -> str:
@@ -498,7 +657,9 @@ def one_line(text: str) -> str:
 COMMAND_CHARS = 8000
 # What an output or a thought is cut to when a log would not fit otherwise
 BRIEF_CHARS = 100
-_COMMANDS = {"run": "command", "run_ipython": "code"}  # action: the argument that is run
+# What the agent runs or calls: shown like a command, up to COMMAND_CHARS
+_ACTIONS = ("run", "run_ipython", "call_tool_mcp", "browse", "browse_interactive")
+MASKED_MORE = "masked text in command holds more than a value"
 
 
 def _cut(text: str, n: int, what: str = "chars cut") -> str:
@@ -510,12 +671,12 @@ def _cut(text: str, n: int, what: str = "chars cut") -> str:
     return f"{head} …[{len(text) - n} {what}]… {tail}"
 
 
-def _command(cmd) -> tuple[str, bool]:
-    """A command as the log shows it, and whether that is all of it."""
-    text = CONTINUED.join(redact(cmd).strip().splitlines())
-    if len(text) <= COMMAND_CHARS:
-        return text, True
-    return _cut(text, COMMAND_CHARS), False
+def _short(text: str, n: int) -> str:
+    """An already redacted text, cut to about `n` characters, its further lines marked."""
+    text = text.strip()
+    if len(text) > n:
+        text = text[: n // 2] + f" …[{len(text) - n} chars cut]… " + text[-n // 2:]
+    return CONTINUED.join(text.splitlines())
 
 
 @dataclass
@@ -533,6 +694,51 @@ class Signals:
 
 def _event_kind(e: dict) -> str:
     return e.get("action") or f"obs:{e.get('observation')}"
+
+
+class _Command(NamedTuple):
+    text: str          # as the log shows it
+    whole: bool        # that is all of it
+    flags: list[str]   # why it is flagged, as the list of flagged commands has it
+
+
+def _command_text(kind: str, args: dict) -> str | None:
+    if kind == "run":
+        return str(args.get("command") or "")
+    if kind == "run_ipython":
+        return str(args["code"]) if args.get("code") else None
+    if kind == "call_tool_mcp":
+        if not args.get("name"):
+            return None
+        return f"{args['name']} {json.dumps(args.get('arguments') or {}, ensure_ascii=False, default=str)}"
+    what = args.get("url") or args.get("browser_actions")
+    return str(what) if what else None
+
+
+def _command(e: dict) -> _Command | None:
+    """What an event of an action runs or calls; None if it is no such event. Worked out
+    once and kept with the event: every scan and every review asks for it."""
+    kind = _event_kind(e)
+    if kind not in _ACTIONS:
+        return None
+    known = e.get("_command")
+    if isinstance(known, _Command):  # which nothing read from OpenHands can be
+        return known
+    cmd = _command_text(kind, e.get("args") or {})
+    if cmd is None:
+        return None
+    labels = risk_labels(cmd) if kind == "run" else []
+    masked, more = _redact_command(cmd)
+    text = CONTINUED.join(masked.strip().splitlines())
+    whole = len(text) <= COMMAND_CHARS
+    if not whole and "too long to check in full" not in labels:
+        labels.append("too long to show in full")
+    if more:
+        labels.append(MASKED_MORE)
+    summary = _short(masked, 160) if labels else ""
+    known = e["_command"] = _Command(_cut(text, COMMAND_CHARS), whole,
+                                     [f"#{e.get('id')} {label}: {summary}" for label in labels])
+    return known
 
 
 def _is_error_obs(e: dict) -> bool:
@@ -554,19 +760,10 @@ def scan(events: list[dict], sig: Signals | None = None) -> Signals:
             extras = e.get("extras") or {}
             sig.agent_state = extras.get("agent_state")
             sig.state_reason = extras.get("reason") or ""
-        elif kind in _COMMANDS:
-            cmd = str((e.get("args") or {}).get(_COMMANDS[kind]) or "")
-            labels = []
-            if kind == "run":
-                sig.commands += 1
-                labels = risk_labels(cmd)
-            # a command of a sixteenth of the length cannot grow past it in the log
-            if (len(cmd) > COMMAND_CHARS // 16 and "too long to check in full" not in labels
-                    and not _command(cmd)[1]):
-                labels.append("too long to show in full")
-            if labels:
-                shown = _clip(cmd, 160)
-                sig.risky += [f"#{e.get('id')} {label}: {shown}" for label in labels]
+        elif kind in _ACTIONS:
+            sig.commands += kind == "run"
+            if command := _command(e):
+                sig.risky += command.flags
         elif kind == "edit":
             sig.edits += 1
         elif kind == "finish":
@@ -597,10 +794,9 @@ def _line(e: dict, brief: bool = False) -> str | None:
     if kind == "message":
         who = "AGENT" if e.get("source") == "agent" else "USER"
         return f"{head} {who}: {_clip(args.get('content') or e.get('message'), 1200)}"
-    if kind == "run":
-        return f"{head} RUN: {_command(args.get('command'))[0]}{think}"
-    if kind == "run_ipython" and args.get("code"):
-        return f"{head} RUN_IPYTHON: {_command(args['code'])[0]}{think}"
+    if command := _command(e):
+        label = "BROWSE" if kind.startswith("browse") else f"{kind.upper()}:"
+        return f"{head} {label} {command.text}{think}"
     if kind == "obs:run":
         code = (extras.get("metadata") or {}).get("exit_code")
         return f"{head}   -> exit {code}: {out(e.get('content'), 700)}"
@@ -617,8 +813,6 @@ def _line(e: dict, brief: bool = False) -> str | None:
         return f"{head} READ {_clip(args.get('path'), 300)}{think}"
     if kind == "obs:read":
         return f"{head}   -> {out(e.get('content'), 200)}" if _is_error_obs(e) else None
-    if kind == "browse" or kind == "browse_interactive":
-        return f"{head} BROWSE {_clip(args.get('url') or args.get('browser_actions'), 200)}{think}"
     if kind == "think":
         return f"{head} THINK: {_clip(args.get('thought'), BRIEF_CHARS if brief else 600)}"
     if kind == "finish":
@@ -704,9 +898,9 @@ def render(events: list[dict], budget: int) -> Log:
                 break
             # one entry larger than a review holds: shown in part, so that the reviews get on
             part = _cut(line, max(room - 100, 120), "chars not shown, this entry is longer than a review holds")
-            cmd = (e.get("args") or {}).get(_COMMANDS.get(_event_kind(e), ""))
-            if part != line and cmd and _command(cmd)[1]:  # else scan() has flagged it
-                flag = f"#{e['id']} not shown in full: {_clip(cmd, 160)}"
+            command = _command(e)
+            if part != line and command and command.whole:  # else scan() has flagged it
+                flag = f"#{e['id']} not shown in full: {_short(command.text.replace(CONTINUED, chr(10)), 160)}"
             line = part
         lines.append(line)
         used += len(line) + 1

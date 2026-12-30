@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 from anthropic import BetaFallbackState
 
-from overseer.supervisor import DECISION_SCHEMA, ReviewInput, Supervisor, SupervisorError, render_review
+from overseer.digest import render
+from overseer.supervisor import (DECISION_SCHEMA, SYSTEM_PROMPT, ReviewInput, Supervisor, SupervisorError,
+                                 render_review)
+
+from conftest import ev
 
 REVIEW = ReviewInput(task="Add a CLI flag --verbose.", elapsed_minutes=12.4, agent_state="running",
                      notes="flag parsed; tests missing", log="[#3] RUN: pytest\n[#4]   -> exit 1: 1 failed",
@@ -94,6 +98,24 @@ def test_the_whole_review_text_is_redacted():
                      changed_files=[f"A notes-token={fake}b"], risky=[f"#1 x: tool --token {fake}c"])
     text = render_review(review)
     assert "Zx9" not in text and text.count("[redacted]") == 4
+
+
+def test_changed_files_beyond_the_listed_ones_are_counted():
+    files = [f"M file{i:02}" for i in range(75)]
+    assert "- M file59\nand 15 more\n</changed_files>" in render_review(replace(REVIEW, changed_files=files))
+    assert "more\n</changed_files>" not in render_review(replace(REVIEW, changed_files=files[:60]))
+
+
+def test_the_part_about_a_short_log_stands_before_the_list_of_fields():
+    before, fields = SYSTEM_PROMPT.split("\nFields:\n")
+    assert "log_stops_short" in before and "log_stops_short" not in fields
+
+
+def test_the_lines_of_a_command_reach_the_supervisor():
+    command = "token: |\n  make test\n  make install"
+    log = render([ev(1, "run", args={"command": command})], 24000).text
+    text = render_review(replace(REVIEW, log=log))
+    assert "RUN: token: |\n    |   make test\n    |   make install" in text
 
 
 @pytest.mark.parametrize("text", [
