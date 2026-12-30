@@ -13,6 +13,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
 import { useStepFocus } from '../../hooks/useStepFocus';
+import { NoAnswerYet } from '../NoAnswerYet';
 
 export default function Step5Provision({ onComplete, onData, provisioned }) {
   const [progress, setProgress] = useState(provisioned ? 100 : 0);
@@ -83,6 +84,8 @@ export default function Step5Provision({ onComplete, onData, provisioned }) {
           </div>
         ))}
       </div>
+      {/* the pull's stream before its first line */}
+      <NoAnswerYet waiting={status === 'running' && logs.length === 0} />
 
       {refusal && <div className="step-error" role="alert">Images were not pulled: {refusal}</div>}
 

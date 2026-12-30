@@ -24,6 +24,7 @@ export function useVllmDownload(onDone) {
   const [dlError, setDlError]   = useState(null);
   const [stale, setStale]       = useState(false);  // the last status poll failed
   const [starting, setStarting] = useState(false);
+  const [sending, setSending]   = useState(false);  // the start's POST, without an answer yet
   const [cancelSent, setCancelSent] = useState(false);  // confirmed, not yet answered
   const [ended, setEnded]       = useState(null);   // the status of a download seen to end here
   const startingRef = useRef(false);  // two clicks in one tick both see the old state
@@ -99,6 +100,7 @@ export function useVllmDownload(onDone) {
           danger: true,
         }))) return false;
       }
+      setSending(true);
       const started = await downloadVllmModel(repoId, name, { overwrite });
       writesRef.current += 1;
       show({ status: 'running', repo_id: repoId, local_name: name, new_folder: started?.new_folder });
@@ -114,6 +116,7 @@ export function useVllmDownload(onDone) {
     } finally {
       startingRef.current = false;
       setStarting(false);
+      setSending(false);
     }
   };
 
@@ -146,7 +149,7 @@ export function useVllmDownload(onDone) {
   const running = ACTIVE_DL.has(dlStatus?.status);
   // `busy`: no other download can be started.
   return {
-    dlStatus, dlError, stale, ended, start, cancel, cancelSent, running, starting, refresh,
+    dlStatus, dlError, stale, ended, start, cancel, cancelSent, running, starting, sending, refresh,
     busy: running || starting,
   };
 }

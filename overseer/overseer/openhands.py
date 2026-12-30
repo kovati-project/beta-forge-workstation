@@ -58,9 +58,9 @@ def _conversation(data) -> dict | None:
     return data
 
 
-def _changes(data) -> list[dict]:
-    if data is None:
-        return []
+def _changes(data) -> list[dict] | None:
+    if data is None:  # not a list, so not an empty one
+        return None
     _expect(isinstance(data, list) and all(isinstance(c, dict) and isinstance(c.get("path", ""), str)
                                            for c in data), "no list of changed files")
     return data
@@ -177,11 +177,14 @@ class OpenHands:
         await self._send(f"/api/conversations/{cid}/events",
                          json={"action": "change_agent_state", "args": {"agent_state": "paused"}})
 
-    async def git_changes(self, cid: str) -> list[dict]:
+    async def git_changes(self, cid: str) -> list[dict] | None:
+        """None: OpenHands answers with an error, so what changed is not known. 0.59 answers
+        404 when its git command fails; a workspace without a git repository gives an empty
+        list."""
         try:
             return await self._json("GET", f"/api/conversations/{cid}/git/changes", _changes)
         except httpx.HTTPStatusError:
-            return []  # no git repository in the workspace
+            return None
 
     async def git_diff(self, cid: str, path: str) -> dict:
         return await self._json("GET", f"/api/conversations/{cid}/git/diff", _diff, params={"path": path})

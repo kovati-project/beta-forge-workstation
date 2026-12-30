@@ -683,7 +683,7 @@ services:
     build:
       context: ./mcp
       dockerfile: filesystem/Dockerfile
-    image: kovati/mcp-filesystem:2.1.0-auth2-locked-limits2
+    image: kovati/mcp-filesystem:2.1.0-auth2-locked-limits3
     container_name: mcp-filesystem
     restart: unless-stopped
     # Not published (#164): it serves user data, so only containers on
@@ -728,7 +728,7 @@ services:
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits2
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits4
     container_name: mcp-fetch
     restart: unless-stopped
     depends_on: &mcp-gateway

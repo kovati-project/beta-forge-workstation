@@ -49,7 +49,10 @@ def get_client():
 
 # The image each service ran before its last update that changed it, for rollback:
 # {service: {"image_id", "image_ref", "recorded_at"}}. /data/loadout-manager is the
-# volume compose.loadout.yml persists.
+# volume compose.loadout.yml persists. A record with "not_confirmed" is the image a
+# service ran before an update that could not tell whether it changed the image
+# (_record_not_confirmed); "older", when there is one, is the record from before
+# that update. Which one holds is told by the image it runs (_rollback_target).
 PREVIOUS_IMAGES_PATH = os.getenv(
     "STACK_PREVIOUS_IMAGES_PATH", "/data/loadout-manager/stack-previous-images.json")
 
@@ -107,11 +110,33 @@ def _load_previous() -> Dict[str, Dict]:
 def _checked_record(rec) -> Optional[Dict]:
     """An entry of the previous-images file, to roll back to or show; None when a
     field is absent or empty, so nothing is recorded. ValueError when it is damaged:
-    not an object, or a field that is not a string an answer can carry."""
+    not an object, or a field that is not a string an answer can carry, or a
+    not-confirmed record whose flag or older record is not one."""
     fields = ("image_id", "image_ref")
     if not isinstance(rec, dict) or not all(state_files.is_text(rec.get(f, "")) for f in fields):
         raise ValueError("an entry of the recorded previous images is damaged")
+    if not isinstance(rec.get("not_confirmed", False), bool):
+        raise ValueError("an entry of the recorded previous images is damaged")
+    if "older" in rec:
+        older = _checked_record(rec["older"])
+        if older is None or older.get("not_confirmed"):
+            raise ValueError("an entry of the recorded previous images is damaged")
     return rec if all(rec.get(f) for f in fields) else None
+
+
+def _rollback_target(rec: Dict, running_id: str) -> Optional[Dict]:
+    """The record a rollback goes to, for a checked record ``rec`` of a service
+    whose container runs ``running_id`` now; None when there is nothing to roll
+    back to. A confirmed record is itself. A not-confirmed one names the image the
+    service ran before an update that did not say whether it changed the image:
+    when it runs another image now, that update changed it and the record is
+    right; when it still runs that one, it did not, and the record from before it
+    ("older"), if any, still holds."""
+    if not rec.get("not_confirmed"):
+        return rec
+    if running_id != rec["image_id"]:
+        return {f: rec[f] for f in ("image_id", "image_ref", "recorded_at") if f in rec}
+    return rec.get("older")
 
 
 def _write_previous(data: Dict[str, Dict]) -> None:
@@ -127,6 +152,27 @@ def _record_previous(service: str, image_id: str, image_ref: str) -> None:
     data = _load_previous()
     data[service] = {"image_id": image_id, "image_ref": image_ref,
                      "recorded_at": datetime.now().isoformat()}
+    _write_previous(data)
+
+
+def _record_not_confirmed(service: str, image_id: str, image_ref: str) -> None:
+    """Record the image ``service`` ran before an update that could not tell whether
+    it changed the image: marked not confirmed, with the record from before that
+    update (resolved against ``image_id``, which it ran then) as "older". A
+    damaged older record is dropped. No await, as for _record_previous."""
+    data = _load_previous()
+    try:
+        older = _checked_record(data.get(service, {}))
+    except ValueError:
+        logger.warning("dropping the damaged rollback record of %s", service)
+        older = None
+    if older is not None:
+        older = _rollback_target(older, image_id)
+    rec = {"image_id": image_id, "image_ref": image_ref, "not_confirmed": True,
+           "recorded_at": datetime.now().isoformat()}
+    if older is not None:
+        rec["older"] = {f: older[f] for f in ("image_id", "image_ref", "recorded_at") if f in older}
+    data[service] = rec
     _write_previous(data)
 
 
@@ -164,6 +210,9 @@ def _image_list() -> List[Dict]:
                     rec = _checked_record(previous.get(_key(entry["compose_file"], entry["name"]), {}))
                 except ValueError:
                     rec = None      # damaged: POST /stack/rollback says so
+                if rec:
+                    # a not-confirmed record: the image it runs tells which one holds
+                    rec = _rollback_target(rec, image_id)
                 if rec and "@" in rec["image_ref"]:
                     rec = None      # pinned by digest: cannot be re-tagged
                 if rec:
@@ -344,24 +393,29 @@ async def _remember_previous(key: str, name: str, before: Optional[Tuple[str, st
     target, unless the update did not change the image (then the older record, if
     any, still describes the real previous image). Returns a note for the stream
     when the rollback target could not be recorded. _NotAnswering, with its note,
-    when docker does not say what the reference points at now: the record is then
-    removed, as neither keeping nor replacing it is known to be right."""
+    when docker does not say what the reference points at now: neither keeping nor
+    replacing the record is known to be right, so the image it ran before is
+    recorded as not confirmed, with the older record kept beside it, and a
+    rollback first tells by the image it runs which one holds (_rollback_target)."""
     if before is None:
         return f"Note: {name}: could not read its previous image, so it cannot be rolled back"
     image_id, image_ref = before
     try:
         rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
     except _NotAnswering as e:
-        # Kept, an older record could take a rollback past the image it ran before;
-        # replaced, a rollback could "succeed" onto the image it runs now.
+        # Kept as it was, an older record could take a rollback past the image it ran
+        # before; replaced as confirmed, a rollback could "succeed" onto the image it
+        # runs now. Not confirmed, the rollback checks first.
         try:
-            _clear_previous(key)
-            record = ("Its rollback record was removed, so it cannot be rolled back until an "
-                      "update changes its image again")
+            _record_not_confirmed(key, image_id, image_ref)
+            record = (f"The image it ran before, {image_id[:19]} ({image_ref}), is kept as its "
+                      f"rollback record, marked not confirmed: a rollback first checks which "
+                      f"image it runs, and does not go back to one it still runs")
         except (OSError, ValueError) as err:
-            logger.error("could not remove the rollback record of %s: %s", name, err)
-            record = ("Its rollback record could not be removed (see the loadout-manager log) "
-                      "and may name an older image than the one it ran before: do not roll it back")
+            logger.error("could not record the rollback record of %s: %s", name, err)
+            record = (f"Its rollback record could not be updated (see the loadout-manager log) "
+                      f"and may name an older image than the one it ran before, "
+                      f"{image_id[:19]} ({image_ref}): do not roll it back")
         e.note = (f"Note: {name}: {e.why}, so whether the update changed its image is not "
                   f"known. {record}.")
         raise
@@ -1145,6 +1199,14 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     Docker does not answer a read (secrets.QUERY_TIMEOUT) before the tag moves:
     then nothing was changed.
 
+    A record marked not confirmed (an update that could not tell whether it
+    changed the image: _remember_previous) is checked against the image the
+    container runs before anything changes: running another image, the record is
+    right; still running the recorded one, that update did not change it, and the
+    record from before it is used, or the answer is a 409 when there is none. A
+    409 too when the running image cannot be read, and a 503 when Docker does not
+    answer. The record used is then stored as confirmed.
+
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
     """
@@ -1209,12 +1271,16 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             detail=f"No previous image is recorded for {container} ({key}): POST /api/stack/update "
                    f"has not replaced its image since recording was added")
     image_id, image_ref = rec["image_id"], rec["image_ref"]
-    if "@" in image_ref:
-        raise HTTPException(
-            status_code=409,
-            detail=f"{container} is pinned by digest ({image_ref}), which cannot be re-tagged. "
-                   f"Roll it back by editing the pin in docker/.env or the compose file and "
-                   f"recreating it on the host")
+
+    def refuse_if_pinned(ref: str) -> None:
+        if "@" in ref:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{container} is pinned by digest ({ref}), which cannot be re-tagged. "
+                       f"Roll it back by editing the pin in docker/.env or the compose file and "
+                       f"recreating it on the host")
+
+    refuse_if_pinned(image_ref)
 
     if _stack_lock.locked():
         raise errors.busy("A stack update or rollback is already running; try again when it finishes")
@@ -1273,6 +1339,53 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 timeout=secrets_api.QUERY_TIMEOUT)
             if rc != 0 or not out:
                 raise
+
+        if rec.get("not_confirmed"):
+            # The update that made this record did not say whether it changed the
+            # image: what the container runs now tells which record holds. Never
+            # guessed: a rollback onto the image it runs, or past the one it ran
+            # before, would be reported as done.
+            unsure = (f"the last update of {container} did not say whether it changed its "
+                      f"image, so its rollback record ({image_id[:19]}, {image_ref}, the image "
+                      f"it ran before that update) is not confirmed")
+            try:
+                running = await _running_image(container)
+            except _NotAnswering as e:
+                raise not_answered(e, f"the image {container} runs", f"{unsure}, and which "
+                                   f"image to roll back to could not be told")
+            if running is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{container} was not rolled back: {unsure}, and the image its "
+                           f"container runs could not be read, so whether rolling back would "
+                           f"go back to the image it ran before or stay on the one it runs is "
+                           f"not known. Nothing was changed. Check on the host with `docker "
+                           f"inspect --format '{{{{.Image}}}}' {container}`: if it still runs "
+                           f"{image_id[:19]}, that update did not change its image.")
+            target = _rollback_target(rec, running[0])
+            if target is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{container} was not rolled back: it still runs {image_id[:19]} "
+                           f"({image_ref}), the image it ran before its last update, so that "
+                           f"update did not change its image, and no earlier image is "
+                           f"recorded to roll back to. Nothing was changed.")
+            refuse_if_pinned(target["image_ref"])
+            # confirmed from now on, so that a rollback run again (it is then on that
+            # image) does not take it for "not changed" and go further back
+            try:
+                data = _load_previous()
+                data[key] = target
+                _write_previous(data)
+            except (OSError, ValueError) as e:
+                logger.error("rollback of %s stopped: could not confirm its record: %s", key, e)
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"{container} was not rolled back: its rollback record could not be "
+                           f"confirmed; see the loadout-manager log. Nothing was changed.")
+            logger.info("rollback of %s: running %s, so the not-confirmed record resolves to %s",
+                        key, running[0][:19], target["image_id"][:19])
+            image_id, image_ref = target["image_id"], target["image_ref"]
 
         try:
             rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_id])

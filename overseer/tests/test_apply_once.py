@@ -801,11 +801,14 @@ def test_the_end_record_and_the_status_are_written_together():
 @pytest.mark.asyncio
 async def test_no_end_as_done_stands_beside_a_failed_task(harness):
     ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    update = ov.store._update
 
-    async def unstorable(cid, path):  # a lone surrogate, which JSON allows and SQLite does not
-        return {"original": "", "modified": "x\udcff"}
+    def refused(tid, fields):  # the second half of the write that ends the task
+        if fields.get("status") == "done":
+            raise ValueError("refused")
+        update(tid, fields)
 
-    oh.git_diff = unstorable
+    ov.store._update = refused
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)
     ends = [d["reason"] for d in ov.store.decisions(tid) if d["action"] == "end"]

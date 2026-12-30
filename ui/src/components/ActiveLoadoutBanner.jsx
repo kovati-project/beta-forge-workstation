@@ -4,6 +4,7 @@ import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { apiError, asSentence, busyText, errorNotice, noticeKind } from '../utils/apiErrors';
 import { Btn } from './Btn';
+import { NoAnswerYet } from './NoAnswerYet';
 import { Unavailable } from './Unavailable';
 import { LoadoutError } from './LoadoutError';
 import { Tag } from './Tag';
@@ -181,6 +182,7 @@ export function ActiveLoadoutBanner() {
             {stopping ? 'Stopping…' : 'Stop All'}
           </Btn>
         </div>
+        <NoAnswerYet waiting={stopping} />
       </div>
     </div>
   );
