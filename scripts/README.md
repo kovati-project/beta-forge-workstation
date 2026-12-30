@@ -68,7 +68,7 @@ bash scripts/deploy-all.sh        # deploy phases 03–14
 | `host-consolidate-checkouts.sh` | workstation (as kasemo) | report stale repo copies; `--apply` archives and removes them, except copies that a container or volume uses, `--switch-main` also puts the checkout on `main` |
 | `init-secrets.sh` | workstation | generate the secrets in `docker/.env` and render `init.sql` / SearXNG settings. Re-running backs the old `.env` up to `docker/.env.bak-<time>` and keeps keys it does not generate (`AUTHENTIK_TOKEN`, `HUGGINGFACE_TOKEN`, `VLLM_TAG` ...). `--sync-db-role-passwords` sets Postgres app roles that reject their `docker/.env` password back to it, saving the old hashes first |
 | `reset-secrets.sh` | workstation | stop every stack (profiled GPU services and Caddy included), back up and delete `docker/.env`, and print the real `docker volume rm` names; exits 1 when a rendered file with secrets could not be deleted |
-| `setup-storage.sh` | workstation | create `/data/` directory tree (run once, requires sudo) |
+| `setup-storage.sh` | workstation | create `/data/` directory tree (requires sudo). Like the two `setup-storage-phase*.sh` it gives you only directories that still belong to root, never what is inside them; see [Owners under `/data`](#owners-under-data) |
 | `deploy-all.sh` | workstation | run all phase deploy scripts 03–14 in order |
 | `convert-fp8-block.sh` | workstation | convert a BF16 model to block FP8 that loads on the A5500s (CPU only); see [docs/runbooks/fp8-block-conversion.md](../docs/runbooks/fp8-block-conversion.md) |
 | `convert-fp8-block.py` | workstation (in the vLLM image) | the converter `convert-fp8-block.sh` runs: quantizes the tensors that a working FP8 reference checkpoint quantizes and copies the rest unchanged |
@@ -119,6 +119,10 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `setup-storage-phase04.sh` | Create `/data/` subdirs for ComfyUI models; run by `deploy-phase04.sh` when they are missing |
 | `setup-storage-phase07.sh` | Create `/data/` subdirs for datasets, checkpoints and notebooks; run by `deploy-phase07.sh` |
 | `setup-phase08.sh` | Pre-deploy setup for n8n and MCP servers; no deploy script runs it, run it by hand before `deploy-phase08.sh` |
+
+#### Owners under `/data`
+
+`setup-storage.sh`, `setup-storage-phase04.sh` and `setup-storage-phase07.sh` can be run again, and `deploy-phase07.sh` runs the last one every time. A directory they list gets your user only while it still belongs to root: a new one, or one left by an interrupted run, by docker or by an earlier `sudo` command. A directory with another owner keeps it (Piper's, for example), and no file changes owner. Where root owns files or folders inside, at any depth (containers that run as root make them), the script names the listed folders and prints a `sudo find ... -exec chown` command; run it only if you need to change or delete them as yourself. To find them it reads through those folders and changes nothing, and `deploy-phase07.sh` shows the note again at its end. The one exception: phase 07 sets `/data/n8n` and `/data/n8n-files` themselves, not their content, to uid 1000, which n8n runs as; for files of root inside them it prints the same kind of command, for uid 1000.
 
 ### Run by hand
 
