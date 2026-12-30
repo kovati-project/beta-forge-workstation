@@ -84,6 +84,9 @@ CONFIG_READ_TIMEOUT_S = HTTP_TIMEOUT_S     # for GET /api/alerts/channels
 # A thread stuck on a hanging file system cannot be stopped, so these reads have
 # their own two and leave asyncio's pool to everything else.
 _config_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-channels")
+# To send, one for each channel: a file that hangs for one must not hold up the other.
+_channel_reads = {name: ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"alert-{name}")
+                  for name in alert_queue.CHANNELS}
 # Delivery attempts for a new notification and the pause before attempts 2 and 3.
 ATTEMPTS = 3
 BACKOFF_S = (2.0, 10.0)
@@ -91,6 +94,7 @@ BACKOFF_S = (2.0, 10.0)
 # notification is this old.
 RETRY_S = (60.0, 120.0, 300.0)
 KEEP_TRYING_S = 24 * 3600.0
+SETTINGS_LATE = "the settings could not be read in time"
 AGAIN = " (will be tried again)"
 # A message sent this long after the notification came in says so.
 LATE_S = 60.0
@@ -242,6 +246,12 @@ def email_config() -> Optional[Dict[str, Any]]:
 
 def _config(channel: str) -> Optional[Dict[str, Any]]:
     return webhook_config() if channel == "webhook" else email_config()
+
+
+async def _read_config(channel: str) -> Optional[Dict[str, Any]]:
+    """_config() in a thread, as a *_FILE can hang; asyncio.TimeoutError when it does."""
+    return await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
+        _channel_reads[channel], _config, channel), CONFIG_READ_TIMEOUT_S)
 
 
 def channel_states() -> Dict[str, Dict[str, Any]]:
@@ -409,7 +419,9 @@ def _cut_off(smtp: smtplib.SMTP, ended: threading.Event, cut: threading.Event) -
         sock = getattr(smtp, "sock", None)      # not there yet while it connects
         if sock is not None:
             with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
+                # The plain socket's own: an SSLSocket's would also take the TLS object
+                # away from the thread that is using it.
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
         if ended.wait(0.5):
             return
 
@@ -489,6 +501,8 @@ async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _R
     try:
         refused = await asyncio.to_thread(
             _send_email_blocking, cfg, build_title(alerts), build_text(alerts, late), list(who.pending))
+    except RuntimeError:        # "can't start new thread": nothing was sent
+        raise _Retryable(who.failed("no thread could be started"))
     except smtplib.SMTPServerDisconnected as e:
         raise _Retryable(who.failed(type(e).__name__))
     except smtplib.SMTPRecipientsRefused as e:     # nobody accepted, or a 421 on the way
@@ -551,10 +565,13 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
             ("email", lambda cfg: partial(_send_email, cfg, alerts, _Recipients(cfg["to"]))),
         ):
             try:
-                cfg = _config(name)
-            except ConfigError as e:
-                results[name] = {"ok": False, "at": _now(), "error": f"not configured: {e}"}
+                cfg = await _read_config(name)
+            except (ConfigError, asyncio.TimeoutError) as e:
+                late = isinstance(e, asyncio.TimeoutError)
+                results[name] = {"ok": False, "at": _now(),
+                                 "error": SETTINGS_LATE if late else f"not configured: {e}"}
                 _last[name] = results[name]
+                e = SETTINGS_LATE if late else e
                 # a ConfigError names the setting, never its value
                 logger.warning("Alert notification via %s not sent: %s", name, e)
                 log_event("alert_notify", f"{name} notification not sent: {e}")
@@ -576,16 +593,11 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
 
 def _channels_in_use() -> List[str]:
     """The channels that are on or half-configured. The error of a half-configured one
-    is then recorded instead of staying silent."""
-    used = []
-    for name in alert_queue.CHANNELS:
-        try:
-            if _config(name) is None:
-                continue
-        except ConfigError:
-            pass
-        used.append(name)
-    return used
+    is then recorded instead of staying silent. Reads no *_FILE: this runs in the event
+    loop, and one that is set turns its channel on whatever is in it."""
+    on = {"webhook": _env("ALERT_WEBHOOK_URL_FILE") or _env("ALERT_WEBHOOK_URL"),
+          "email": _env("ALERT_EMAIL_TO").strip(", ") or _env("ALERT_SMTP_HOST")}
+    return [name for name in alert_queue.CHANNELS if on[name]]
 
 
 def schedule(payload: Dict[str, Any]) -> None:
@@ -666,18 +678,26 @@ async def _work(channel: str, wake: asyncio.Event) -> None:
         if wait > 0:
             wake.clear()
             await _pause(wake, wait)
-        else:
+            continue
+        try:
             await _send_waiting(message)
+        except Exception as e:      # no thread to be had, for example
+            warn_occasionally(logger, "Sending an alert message via %s failed (%s); it is tried "
+                              "again in %.0f s", channel, type(e).__name__, RETRY_S[0])
+            await _sleep(RETRY_S[0])
     _failing.discard(channel)
 
 
 def _channel_works(name: str) -> None:
-    """A message got through: send what waits now, not each at its next time."""
-    if name in _failing:
+    """A message got through: send what waits now, not each at its next time. "Work again"
+    only once nothing waits: one message that keeps failing between others that get
+    through would fill the activity feed."""
+    waiting = alert_queue.waiting(name)
+    for message in waiting:
+        message.due = 0.0
+    if name in _failing and not waiting:
         _failing.discard(name)
         log_event("alert_notify", f"{name} notifications work again")
-    for message in alert_queue.waiting(name):
-        message.due = 0.0
 
 
 def _sender(cfg: Dict[str, Any], message: alert_queue.Message) -> Callable[[], Awaitable[None]]:
@@ -707,13 +727,11 @@ async def _send_waiting(message: alert_queue.Message) -> None:
         _failed(name, f"given up, not sent within {KEEP_TRYING_S / 3600:.0f} hours")
         return
     try:
-        # In a thread: this comes back every few minutes, and a *_FILE can hang
-        cfg = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
-            _config_reads, _config, name), CONFIG_READ_TIMEOUT_S)
+        cfg = await _read_config(name)
     except ConfigError as e:        # kept: the settings can be right after the next start
         outcome, again = {"ok": False, "at": _now(), "error": f"not configured: {e}"}, True
     except asyncio.TimeoutError:
-        outcome, again = {"ok": False, "at": _now(), "error": "the settings could not be read in time"}, True
+        outcome, again = {"ok": False, "at": _now(), "error": SETTINGS_LATE}, True
     else:
         if cfg is None:             # switched off since
             dropped = alert_queue.waiting(name)
