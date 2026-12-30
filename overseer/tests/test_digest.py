@@ -404,9 +404,15 @@ def test_a_web_token_is_redacted_wherever_it_starts(before):
     assert redact(before + "eyJ.short.x") == before + "eyJ.short.x"
 
 
-@pytest.mark.parametrize("error", [ValueError("no 'x' here"), RuntimeError("two\nlines"), KeyError("k")])
-def test_an_error_is_written_as_repr_writes_it(error):
-    assert digest.redact_repr(error) == f"{type(error).__name__}({str(error)!r})"
+@pytest.mark.parametrize("error, written", [
+    (ValueError("no 'x' here"), """ValueError("no 'x' here")"""),
+    (RuntimeError("two\nlines"), r"RuntimeError('two\nlines')"),
+    (KeyError("k"), """KeyError("'k'")"""),                                   # repr: KeyError('k')
+    (TimeoutError(), "TimeoutError('')"),                                     # repr: TimeoutError()
+    (OSError(2, "No such file"), "FileNotFoundError('[Errno 2] No such file')"),  # repr: (2, 'No such file')
+], ids=["quotes", "two-lines", "key", "no-message", "errno"])
+def test_an_error_is_written_as_its_type_and_the_repr_of_its_message(error, written):
+    assert digest.redact_repr(error) == written
 
 
 @pytest.mark.parametrize("lines_before", [0, 3, 40])
