@@ -52,7 +52,7 @@ minutes, and from then on every 5 minutes for up to 24 hours. An attempt that ta
 than a minute is ended and counts as such an error. When any message gets through, the test
 message included, all that wait are sent at once. Permanent errors (401, 403, 404, rejected
 SMTP login) are not tried again. The activity feed on the Dashboard says when a channel
-starts to fail, when it works again, and when a message is lost (`alert_notify` events);
+starts to fail, when it works again and nothing waits any more, and when a message is lost (`alert_notify` events);
 the last result is shown by `GET /api/alerts/channels`.
 
 While a message waits:
@@ -71,7 +71,8 @@ While a message waits:
   an unreadable or empty `_FILE`), its messages are kept in the same way. Correct the settings and
   recreate loadout-manager within 24 hours, and they are sent. A token or URL that the
   other side refuses (401, 404) is a permanent error: those messages are lost.
-- At most 100 messages wait for each channel.
+- At most 100 messages wait for each channel. With more, the oldest is dropped, one about
+  ended alerts first. Only the loadout-manager log says so.
 
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.

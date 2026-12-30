@@ -883,6 +883,8 @@ LAUNCHES = {
     ("api/notify.py", "_send_email_blocking",
      "threading.Thread(target=_cut_off, args=(smtp, ended, cut), daemon=True, name='alert-mail-limit').start"):
         (1, "a thread in this process that closes a mail connection after a time limit"),
+    ("api/notify.py", "_in_a_thread", "threading.Thread(target=run, name='alert-mail').start"):
+        (1, "a thread in this process that sends one alert mail"),
     ("main.py", "_start_container_watch", "container_watch.start"):
         (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),

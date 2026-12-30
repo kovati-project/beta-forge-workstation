@@ -1,0 +1,1 @@
+- Alert messages that wait for a channel: an old start no longer comes back after a restart when its end was sent meanwhile, a shortage of threads no longer loses a message or stops a channel, a settings file that hangs holds up only its own channel, and one message that keeps failing no longer fills the activity feed.
