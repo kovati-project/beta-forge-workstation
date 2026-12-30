@@ -116,7 +116,7 @@ ssh kasemo@10.10.10.2 "cd ~/ai-workstation && \
 ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase03.sh"
 ```
 
-All automated checks must pass before proceeding to Phase 05. `validate-phase03.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). Every other `vllm-*` service of the active loadout must have a healthy container: one that is still loading its model fails too. During a loadout switch it fails; run it again.
+All automated checks must pass before proceeding to Phase 05. `validate-phase03.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). In that case `vllm-4gpu` is left out while another `vllm-*` chat server runs, as that one uses its GPUs, and every such server that runs must have a healthy container. Every other `vllm-*` service of the active loadout must have a healthy container: one that is still loading its model fails too. During a loadout switch it fails; run it again.
 
 ---
 

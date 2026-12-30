@@ -11,9 +11,10 @@ Checks Phase 03, text inference: vllm-4gpu, vllm-embed, that no ollama
 container is left, pair A when it runs or the active loadout has it, and the
 model directories. Changes nothing.
 vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
-the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
-runs). The loadout's other vllm-* services must have a healthy container. During
-a loadout switch the check fails: run it again.
+the Loadout Manager does not say what should run (vllm-4gpu then not while another
+vllm-* chat server runs). The loadout's other vllm-* services must have a healthy
+container; when the manager does not say what should run, every other chat server
+that does run. During a loadout switch the check fails: run it again.
 Exit status: the number of failed checks.
 USAGE
 }
@@ -61,19 +62,29 @@ wanted() { (( LOADOUT_RC == 1 )) || loadout_expects "$1"; }
 skip() { echo -e "${YELLOW}—${NC} $1"; }
 
 # Default stack: vllm-4gpu (Qwen3.8-27B) + vllm-embed. vllm-4gpu needs all four GPUs,
-# so it cannot run beside pair A.
+# so it cannot run beside another vLLM chat server.
 if (( LOADOUT_RC == 2 )); then
     check "vLLM not checked: a loadout switch is in progress, run this again" false
 else
     (( LOADOUT_RC == 0 )) || skip "$LOADOUT_WHY: checking the default stack"
+    # Nothing says what should run: the other chat servers that do run.
+    OTHER_CHAT=""
+    if (( LOADOUT_RC == 1 )); then
+        # `|| true`: none is no error. Without an answer from docker there is none
+        # either, and the checks below fail.
+        OTHER_CHAT=$(docker ps --format '{{.Names}}' 2>/dev/null \
+            | grep '^vllm-' | grep -vx -e vllm-4gpu -e vllm-embed) || true
+    fi
     if ! wanted vllm-4gpu; then
         skip "vllm-4gpu not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
-    elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-a && ! container_running vllm-4gpu; then
-        skip "vllm-4gpu not checked: vLLM pair A is using its GPUs"
+    elif [[ -n "$OTHER_CHAT" ]] && ! container_running vllm-4gpu; then
+        skip "vllm-4gpu not checked: ${OTHER_CHAT%%$'\n'*} is using its GPUs"
     else
         check "vllm-4gpu container running"      "container_running vllm-4gpu"
         check "vllm-4gpu serving qwen3.8-27b"    "curl -sf --max-time 10 http://localhost:8002/v1/models | grep -q '\"qwen3.8-27b\"'"
     fi
+    # One that is broken is not fine for being unlisted (restarting, loading: unhealthy).
+    for service in $OTHER_CHAT; do loadout_check_vllm_health "$service"; done
     if wanted vllm-embed; then
         check "vllm-embed container running"     "container_running vllm-embed"
         check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
