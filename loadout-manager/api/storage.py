@@ -75,10 +75,22 @@ _minio_cache: Dict = {}
 # retries, which holds a request for half an hour on a MinIO that hangs.
 _MINIO_CONNECT_TIMEOUT = 3.0
 _MINIO_READ_TIMEOUT = 30.0
+# For the two small questions, the list of buckets and a bucket's region: a MinIO that
+# hangs holds up the summary and the bucket list for this long and not for 30 s. Room
+# for disks that have to spin up. A bucket's detail starts with the object listing when
+# the client knows the region already, and then waits the full 30 s.
+_MINIO_FIRST_TIMEOUT = 10.0
 
 
 def _minio_http():
-    return urllib3.PoolManager(
+    class Pool(urllib3.PoolManager):
+        def urlopen(self, method, url, redirect=True, **kw):
+            asked = urllib3.util.parse_url(url)
+            if method == "GET" and (asked.path in (None, "", "/") or asked.query == "location="):
+                kw["timeout"] = urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_FIRST_TIMEOUT)
+            return super().urlopen(method, url, redirect=redirect, **kw)
+
+    return Pool(
         timeout=urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_READ_TIMEOUT),
         retries=False, maxsize=10)
 
@@ -125,7 +137,9 @@ _POSTGRES_DOWN: tuple = (OSError,) + ((psycopg2.OperationalError,) if _have_psyc
 import httpx
 from urllib.parse import quote
 
-from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
+from .vectors import (_COLLECTION_RE as _QDRANT_COLLECTION_RE, INVALID_ANSWER as _QDRANT_INVALID,
+                      collection_names, collection_params, point_count, result_of,
+                      says_not_found)
 
 
 def _fmt(n: int) -> str:
@@ -351,21 +365,18 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(f"{QDRANT_URL}/collections")
             resp.raise_for_status()
-            data = resp.json()
-            collections = data.get("result", {}).get("collections", [])
             result = []
-            for col in collections:
-                name = col.get("name", "")
-                points = 0
+            for name in collection_names(resp):
+                points = None
                 vectors_config = None
                 error = None
                 try:
                     info_resp = await client.get(
                         f"{QDRANT_URL}/collections/{quote(name, safe='')}")
                     info_resp.raise_for_status()
-                    info = info_resp.json().get("result", {})
-                    points = info.get("points_count", 0)
-                    vectors_config = info.get("config", {}).get("params", {}).get("vectors", None)
+                    info = result_of(info_resp, dict)
+                    points = point_count(info)
+                    vectors_config = collection_params(info).get("vectors")
                 except Exception:
                     # One collection: a row with an error, not a failed listing.
                     logger.exception("Qdrant error reading collection %s", name)
@@ -385,6 +396,9 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
     except (httpx.HTTPError, OSError):
         logger.exception("Qdrant unreachable listing collections")
         raise _SourceDown("Qdrant unavailable")
+    except ValueError:
+        logger.exception("Qdrant's list of collections cannot be used")
+        raise _SourceDown(_QDRANT_INVALID)
     except Exception:
         logger.exception("Qdrant error listing collections")
         raise _SourceDown("Qdrant request failed")
@@ -737,11 +751,13 @@ async def get_storage_detail(
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
                 resp = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
-                if resp.status_code == 404:
+                if says_not_found(resp):
                     raise HTTPException(status_code=404, detail=f"Collection not found: {name}")
+                if resp.status_code == 404:
+                    raise ValueError("HTTP 404 that is not Qdrant's")
                 resp.raise_for_status()
-                data = resp.json().get("result", {})
-                config = data.get("config", {}).get("params", {})
+                data = result_of(resp, dict)
+                config = collection_params(data)
                 return {
                     "type": "qdrant",
                     "name": name,
@@ -749,8 +765,8 @@ async def get_storage_detail(
                     "items": [],
                     "meta": {
                         "status": data.get("status"),
-                        "points_count": data.get("points_count", 0),
-                        "segments_count": data.get("segments_count", 0),
+                        "points_count": point_count(data),
+                        "segments_count": data.get("segments_count"),
                         "vectors_config": config.get("vectors", None),
                         "distance": config.get("distance", None),
                         "on_disk_payload": config.get("on_disk_payload", None),
@@ -761,6 +777,9 @@ async def get_storage_detail(
         except (httpx.HTTPError, OSError) as e:
             logger.error("Qdrant unavailable for collection %s: %s", name, e)
             raise HTTPException(status_code=503, detail="Qdrant unavailable")
+        except ValueError as e:
+            logger.error("Qdrant's info on collection %s cannot be used: %s", name, e)
+            raise HTTPException(status_code=502, detail=_QDRANT_INVALID)
         except Exception:
             logger.exception("Qdrant error reading collection %s", name)
             raise HTTPException(status_code=500, detail="Qdrant request failed")

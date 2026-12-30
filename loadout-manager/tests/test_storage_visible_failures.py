@@ -216,11 +216,11 @@ def test_qdrant_error_status_is_named(api, storage, monkeypatch):
     assert body["errors"]["qdrant"] == "Qdrant unavailable"
 
 
-def test_qdrant_bad_answer_is_a_request_failure(api, storage, monkeypatch):
+def test_qdrant_bad_answer_is_named(api, storage, monkeypatch):
     monkeypatch.setattr(storage.httpx, "AsyncClient",
                         _qdrant(lambda request: httpx.Response(200, text="not json")))
     body = _summary(api)
-    assert body["errors"]["qdrant"] == "Qdrant request failed"
+    assert body["errors"]["qdrant"] == "Qdrant returned an invalid response"
 
 
 @pytest.mark.parametrize("connect, message", [
@@ -339,12 +339,12 @@ def test_qdrant_detail_unknown_collection_is_404(api, storage, monkeypatch):
     assert r.json()["detail"]["message"] == "Collection not found: nope"
 
 
-def test_qdrant_detail_bad_answer_is_500(api, storage, monkeypatch):
+def test_qdrant_detail_bad_answer_is_502(api, storage, monkeypatch):
     monkeypatch.setattr(storage.httpx, "AsyncClient", _qdrant(
         lambda request: httpx.Response(200, text="not json")))
     r = api.client.get("/api/storage/detail", params={"type": "qdrant", "name": "docs"})
-    assert r.status_code == 500
-    assert r.json()["detail"]["message"] == "Qdrant request failed"
+    assert r.status_code == 502
+    assert r.json()["detail"]["message"] == "Qdrant returned an invalid response"
 
 
 def test_minio_detail_missing_bucket_is_404(api, storage, monkeypatch):
