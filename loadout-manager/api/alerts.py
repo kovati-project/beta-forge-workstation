@@ -75,11 +75,13 @@ FIRING_STALE_AFTER = timedelta(hours=env_number("ALERT_FIRING_STALE_HOURS", 8,
 # same record instead of adding a new one.
 _history: Dict[str, Dict] = {}
 _loaded = False     # the file has been read, or there is none: only then is it written
-# Digests of notifications passed on to the off-box channels (api/notify.py) whose
-# write to the file failed, with when (time.monotonic()) each was last passed on.
+# Keys (_repeat_key) of notifications passed on to the off-box channels
+# (api/notify.py) whose write to the file failed, with when (time.monotonic())
+# each was last passed on.
 _notified_unsaved: "OrderedDict[str, float]" = OrderedDict()
 _NOTIFIED_UNSAVED_MAX = 1000
-# A rate limit for repeats while saving fails: the same notification is passed
+# A rate limit for repeats while saving fails: the same notification (the same
+# alerts in the same state, whatever values their descriptions carry) is passed
 # on at most once in this time while it cannot be saved. Time cannot tell a retry
 # from a reminder. Alertmanager logs no failed send, so every group_interval (5m
 # in configs/alertmanager/alertmanager.yml) it sends the same payload again for
@@ -491,12 +493,33 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     return {"status": "ok", "recorded": recorded}
 
 
+def _repeat_key(payload: WebhookPayload) -> str:
+    """What tells one notification from another for _notify_once: the receiver
+    and group, and per alert its fingerprint (its labels), status and start.
+
+    Left out is what can change between two sends of the same alerts: the
+    annotations (many rules in configs/prometheus/alerts.yml put {{ $value }} in
+    the description, a temperature or a percentage that differs at every
+    evaluation), commonAnnotations with them, and endsAt (a firing alert's end can
+    move forward between sends; "resolved" is told apart by its status)."""
+    key = {
+        "receiver": payload.receiver,
+        "groupKey": payload.groupKey,
+        "status": payload.status,
+        "truncatedAlerts": payload.truncatedAlerts,
+        "alerts": sorted([_fingerprint(a), a.status, a.startsAt] for a in payload.alerts),
+    }
+    return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+
+
 def _notify_once(payload: WebhookPayload, saved: bool) -> None:
     """notify.schedule(), unless this notification was passed on less than
     _UNSAVED_REPEAT_SECONDS ago and could not be saved then (Alertmanager's retry
-    of it, or a reminder while saving still fails)."""
+    of it, or a reminder while saving still fails). The same notification is the
+    same alerts in the same state (_repeat_key), even when a value in their
+    description has changed; what is passed on is the payload as it came."""
     body = payload.model_dump()
-    digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    digest = _repeat_key(payload)
     now = _clock()
     last = _notified_unsaved.get(digest)
     repeat = last is not None and now - last < _UNSAVED_REPEAT_SECONDS
