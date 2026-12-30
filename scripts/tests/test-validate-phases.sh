@@ -119,7 +119,7 @@ case "$1" in
     fi ;;
   exec) echo "${STUB_EXEC_OUT:-}"; exit "${STUB_EXEC_RC:-0}" ;;
   compose)
-    [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
+    [[ -z "${STUB_COMPOSE_RC:-}" || "${2:-}" == version ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
     services="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor"
     [[ " $* " == *compose.storage.yml* ]] && services="minio qdrant postgres langfuse"
@@ -145,6 +145,21 @@ port=${url#*://*:}; port=${port%%/*}
 # STUB_SLOW_CADVISOR=n: cAdvisor refuses its first n probes
 if [[ -n "${STUB_SLOW_CADVISOR:-}" && "$port" == 8989 ]]; then
   (( $(grep -c ':8989/' "$LOG") > STUB_SLOW_CADVISOR )) || exit 7
+fi
+# STUB_KEY: the manager wants this key on /status, /loadouts and its page (appliance
+# mode). The key is read as curl reads it, from the config on stdin (-K -).
+if [[ -n "${STUB_KEY:-}" ]]; then
+  echo "$*" >> "$LOG.argv"
+  case "$url" in
+    *:8800/status|*:8800/loadouts|*:8800/)
+      config=""
+      [[ " $* " != *" -K - "* ]] || config=$(cat)
+      if [[ "$config" != "header = \"Authorization: Bearer $STUB_KEY\"" ]]; then
+        [[ "$*" != *'%{http_code}'* ]] || { printf '%s' "${STUB_REFUSAL:-401}"; exit 0; }
+        exit 22
+      fi
+      [[ "$*" != *'%{http_code}'* ]] || { printf 200; exit 0; } ;;
+  esac
 fi
 case "$url" in
   *:6333/health) exit 22 ;;
@@ -253,7 +268,7 @@ healthy; run_without "$NO_DOCKER" 04 STUB_PS="$UP04"
 check "no docker: fails, still prints the summary"        says 'Result:'
 check "no docker: exit status is not 0"                   rc_fails
 run_without "$NO_CURL" 04 STUB_PS="$UP04"
-check "no curl: both API checks fail"                     rc_is 2
+check "no curl: both API checks and the reason"           rc_is 3
 
 # ── phase 05 ──────────────────────────────────────────────────────────────────
 echo "validate-phase05.sh"
@@ -317,9 +332,9 @@ check "placeholder is found from any directory"           says '✗ SearXNG secr
 healthy; RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
 check "healthy from another directory: exits 0"           rc_is 0
 healthy; run_without "$NO_DOCKER" 05 STUB_PS="$UP05"
-check "no docker: the four docker checks fail"            rc_is 4
+check "no docker: the four docker checks and the reason"    rc_is 5
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
-check "no curl: the five HTTP checks fail"                rc_is 5
+check "no curl: the five HTTP checks and the reason"      rc_is 6
 
 metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
     local p=$1 s
@@ -458,10 +473,39 @@ run 06 STUB_PS="$UP06" STUB_DOWN=8800
 check "API down: the seven HTTP checks fail"              rc_is 7
 check "API down: NOT READY"                               says 'Phase 06 NOT READY'
 run_without "$NO_JQ" 06 STUB_PS="$UP06"
-check "no jq: the five jq checks fail"                    rc_is 5
-check "no jq: the summary still prints"                   says 'Result: 4 passed, 5 failed'
+check "no jq: the five jq checks and the reason"          rc_is 6
+check "no jq: the summary still prints"                   says 'Result: 4 passed, 6 failed'
 run_without "$NO_DOCKER" 06 STUB_PS="$UP06"
-check "no docker: both docker checks fail"                rc_is 2
+check "no docker: both docker checks and the reason"      rc_is 3
+
+# the manager asks for a key (appliance mode): sent, never shown, a 401 named
+KEY=nk_not-a-real-key
+keyed() { # keyed [VAR=value]...: phase 06 against a manager that wants KEY
+    : > "$LOG.argv"
+    run 06 STUB_PS="$UP06" STUB_KEY="$KEY" "$@"
+    check "...the key is not in the output"               lacks 'not-a-real'
+    check "...nor in any curl argument"                   eval '! grep -q "not-a-real" "$LOG.argv"'
+    check "...and no request goes through a proxy"        eval '[[ -s "$LOG.argv" ]] && ! grep -vqF -- "--noproxy *" "$LOG.argv"'
+}
+healthy
+keyed
+check "no key: says one is wanted, and that none was found" says 'The Loadout Manager wants an API key (HTTP 401): there is no LOADOUT_API_KEY'
+check "no key: with the next step"                        says 'set LOADOUT_API_KEY in docker/.env'
+check "no key: no profile is called missing"              lacks 'missing from GET /loadouts'
+check "no key: the profile is not checked"                says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
+check "no key: /status is not checked"                    says '✗ GET /status returns GPU info: not checked'
+check "no key: /health still is"                          says '✓ API responding at :8800'
+check "no key: NOT READY"                                 says 'Phase 06 NOT READY'
+keyed LOADOUT_API_KEY=nk_not-a-real-other-key
+check "a wrong key: says it is not accepted"              says 'it does not accept the LOADOUT_API_KEY'
+keyed STUB_REFUSAL=403 LOADOUT_API_KEY=nk_not-a-real-other-key
+check "403: named"                                        says '(HTTP 403)'
+keyed LOADOUT_API_KEY="$KEY"
+check "the key from the environment: all 9 pass"          says 'Result: 9 passed, 0 failed'
+echo "LOADOUT_API_KEY=$KEY" > "$REPO/docker/.env"
+keyed
+check "the key from docker/.env: all 9 pass"              says 'Result: 9 passed, 0 failed'
+rm "$REPO/docker/.env"
 
 # ── phase 09 ──────────────────────────────────────────────────────────────────
 echo "validate-phase09.sh"
@@ -553,13 +597,13 @@ check "a config file missing: named"                      says '✗ File missing
 check "a config file missing: exits 1"                    rc_is 1
 cp "$ROOT/configs/prometheus/alerts.yml" "$REPO/configs/prometheus/"
 RUN_DIR="$WORK/elsewhere" run 10
-check "from another directory: fails, does not pass"      rc_is 1
+check "from another directory: exits 0"                   rc_is 0
 echo '{"data":{"groups":[]}}' > "$WWW/rules"
 run 10
 check "no alert rules: a warning"                         says '⊘ No alert rules loaded'
 check "no alert rules: exits 0"                           rc_is 0
 healthy; run_without "$NO_JQ" 10
-check "no jq: names it"                                   says 'jq: command not found'
+check "no jq: names it"                                   says '✗ Not installed: jq.'
 check "no jq: does not report READY"                      lacks 'Phase 10 READY'
 check "no jq: exit status is not 0"                       rc_fails
 run_without "$NO_DOCKER" 10

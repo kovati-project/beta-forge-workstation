@@ -1,0 +1,3 @@
+- The `validate-phaseNN.sh` scripts no longer wait for ever on a Docker that hangs: after `DOCKER_CALL_TIMEOUT` seconds (default 30) they say that Docker does not answer and end. A command inside a container that gets no answer fails its own check, and the other checks still run.
+- Ctrl-C now ends every validate script at once, also while the docker command handles it itself, and `deploy-all.sh --validate` stops with it.
+- When Docker cannot be asked (your user may not use it, it is not running, or it is not installed), the validate scripts say so at the start, with Docker's reason and what to do. What needs Docker is reported as "not checked", no longer as "not running", and no script ends READY.

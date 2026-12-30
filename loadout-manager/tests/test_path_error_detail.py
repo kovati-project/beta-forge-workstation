@@ -46,7 +46,7 @@ def test_unreadable_key_file_does_not_name_the_path(lm, monkeypatch, tmp_path, c
     path.write_text("{ not json")
     monkeypatch.setattr(keys, "KEYS_FILE", str(path))
     with caplog.at_level(logging.WARNING, logger="api.keys"), pytest.raises(HTTPException) as e:
-        keys.create_key("admin", only_if_empty=True)
+        keys.create_key("admin", bootstrap=True)
     assert e.value.status_code == 409
     assert "refusing to overwrite" in e.value.detail
     assert SECRET not in e.value.detail and str(path) not in e.value.detail
