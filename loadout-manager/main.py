@@ -58,6 +58,7 @@ from api import schedule_missed
 from api import profiles_file
 from api import runtime
 from api import restart_busy
+from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
 from api.activity import log_event
@@ -77,6 +78,9 @@ app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
+
+# Added first, so innermost: other refusals come before it, and CORS covers its 413.
+app.add_middleware(RequestSizeLimit)
 
 # CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI

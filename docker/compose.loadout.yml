@@ -72,6 +72,10 @@ services:
       - COMPOSE_DIR=/compose
       - ENV_FILE=/compose/.env
       - LOADOUT_SCHEDULE_TZ=${LOADOUT_SCHEDULE_TZ:-}
+      # Size limit for requests, in MiB (api/request_size.py). Unset = 10.
+      - LOADOUT_MAX_REQUEST_MB=${LOADOUT_MAX_REQUEST_MB:-}
+      # Largest audio upload, in MiB (api/voice.py). Unset = 25.
+      - VOICE_MAX_UPLOAD_MB=${VOICE_MAX_UPLOAD_MB:-}
       # api/db_gate.py: how long the API waits for a database or Redis before it
       # applies what depends on it, and the gap between the two checks of one
       # without a healthcheck. Same defaults as scripts/lib/databases.sh.
