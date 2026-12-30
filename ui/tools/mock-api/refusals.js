@@ -182,8 +182,9 @@ export function refuseActivation(name, { switching }) {
 export const refuseStopAll = ({ switching }) => (switching ? busy(SWITCH_BUSY.replace('already ', '')) : null);
 
 // POST /loadouts, PUT and DELETE /loadouts/{name}: built-ins are read-only (403),
-// the active one or any during a switch is not changed (409), an unknown one is 404.
-export function refuseLoadoutWrite(op, name, { switching, active }) {
+// the active one or any during a switch is not changed (409), an unknown one is 404,
+// an update with the `version` of an older entry is refused (409, code "changed").
+export function refuseLoadoutWrite(op, name, { switching, active }, version) {
   const custom = Object.hasOwn(d.PROFILES, name) && d.PROFILES[name].custom;
   if (Object.hasOwn(loadoutServices(), name) && !custom) {
     return error(403, `'${name}' is a built-in loadout (profiles.yaml) and is read-only; `
@@ -194,6 +195,9 @@ export function refuseLoadoutWrite(op, name, { switching, active }) {
   }
   if (op === 'create' && custom) return error(409, `A loadout named '${name}' already exists`);
   if (op !== 'create' && !custom) return error(404, `No custom loadout '${name}'`);
+  if (op === 'update' && version != null && version !== d.PROFILES[name].version) {
+    return error(409, `'${name}' has been changed since it was opened, so nothing was saved`, { code: 'changed' });
+  }
   return null;
 }
 

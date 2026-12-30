@@ -33,6 +33,9 @@ export const getCatalog = () => call('/loadouts/catalog');
 // for the chat, whose answer can take as long as the model's own timeout.
 const save = (url, options, ms, unknown) => withSaveLimit((signal) => call(url, { ...options, signal }), ms, unknown);
 
+// The editor is locked while it reads this, so it has the same limit.
+export const getLoadouts = () => save('/loadouts', {}, undefined, 'Nothing was changed.');
+
 export const createLoadout = (name, spec) =>
   save('/loadouts', { method: 'POST', body: JSON.stringify({ name, ...spec }) });
 

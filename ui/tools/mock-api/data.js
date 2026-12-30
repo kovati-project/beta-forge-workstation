@@ -59,6 +59,7 @@ export const PROFILES = {
     active: false,
     custom: true,
     model_warnings: [],
+    version: '5f0c1a9e2b7d4c31',
   },
 };
 
@@ -138,6 +139,7 @@ export function catalog() {
     card_vram_gb: 24,
     accents: ['amber', 'cyan', 'purple'],
     skipped: [],
+    notes: [],
   };
 }
 

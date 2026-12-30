@@ -710,6 +710,16 @@ for validation errors). Read `detail.message`; to support both versions, use
 string. Status codes did not change, except the 200 → 503 below. Later,
 `GET /api/traces` went from 502 to 503 when Langfuse answers with another HTTP status.
 
+### Saving a custom loadout that changed meanwhile
+
+`GET /loadouts` gives each custom loadout a `version`, which changes whenever its
+stored entry does. A client that sends it back in the body of
+`PUT /loadouts/{name}` does not undo a change made since it read the list: the
+answer is then 409 with `code: "changed"` next to `message`, and nothing is
+written. Read the list again and send the new `version`. Without `version` the
+save replaces whatever is stored, as before. A loadout deleted meanwhile is 404
+either way. The Loadout page sends it; the loadout assistant does not.
+
 ### "Cannot be read right now" is 503
 
 Routes that report on another service answer **503** with the body above when
