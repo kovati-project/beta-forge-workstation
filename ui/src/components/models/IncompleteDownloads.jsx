@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { deleteIncompleteDownload } from '../../utils/resourcesAPI';
+import { errorNotice, noticeKind } from '../../utils/apiErrors';
 import { Btn } from '../Btn';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useInFlight } from '../../hooks/useInFlight';
@@ -24,8 +25,10 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
       // The backend drops the ended download's "is kept" status with the folder.
       dl.refresh();
     } catch (e) {
-      setDeleteError(`${d.name}: ${e.message}`);
-      notifyIfGone(`Delete failed: ${d.name}: ${e.message}`, { kind: 'error' });
+      // The list read below shows whether it is gone.
+      const said = errorNotice(`deleting ${d.name}`, e, `Delete failed: ${d.name}`);
+      setDeleteError(said);
+      notifyIfGone(said, { kind: noticeKind(e) });
     }
     await loadVllm(true);
   });
@@ -36,7 +39,7 @@ export function IncompleteDownloads({ vllmData, dl, loadVllm }) {
 
   return (
     <>
-      {deleteError && <div className="error-message" role="alert">Delete failed: {deleteError}</div>}
+      {deleteError && <div className="error-message" role="alert">{deleteError}</div>}
       {incomplete.length > 0 && (
         <>
           <div className="vllm-subsection-label">Incomplete downloads</div>

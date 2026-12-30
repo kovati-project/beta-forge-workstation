@@ -19,6 +19,7 @@ async function call(url, options = {}) {
     else message = formatDetail(detail) || message;
     const err = new Error(message);
     err.status = response.status;
+    if (body?.detail == null) err.noDetail = true; // a gateway's own 502/504: apiErrors.js noAnswer
     if (detail?.code) err.code = detail.code;
     throw err;
   }

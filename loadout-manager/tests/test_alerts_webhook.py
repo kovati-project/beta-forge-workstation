@@ -524,6 +524,69 @@ def test_while_saving_fails_the_same_notification_goes_out_about_once_an_hour(
     assert len(sent) == hours + 1
 
 
+def _hot(status, temp, gpu="0", ends="0001-01-01T00:00:00Z"):
+    """GPUHighTemp as configs/prometheus/alerts.yml sends it: {{ $value }} in the
+    description, and an end that moves forward while it fires."""
+    alert = _alert(status, gpu=gpu, ends=ends)
+    alert["annotations"]["description"] = f"GPU {gpu} temperature {temp}C exceeds 83C"
+    return alert
+
+
+@pytest.fixture
+def unsaved(alerts, monkeypatch):
+    """Every write fails, the clock is the test's, and what is passed on is kept."""
+    sent, now = [], [1000.0]
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    monkeypatch.setattr(alerts.mod, "_clock", lambda: now[0])
+    _fail_writes(alerts, monkeypatch, OSError(errno.ENOSPC, "No space left on device"))
+
+    def post(body, after=0):
+        now[0] += after
+        assert alerts.client.post("/api/alerts/webhook", json=body).status_code == 503
+    return SimpleNamespace(sent=sent, post=post)
+
+
+def test_while_saving_fails_a_changing_value_does_not_make_it_a_new_notification(unsaved):
+    """Every send of a rule with {{ $value }} in its description differs in that
+    value (and in a firing alert's end); it is still the same alert."""
+    hours, every = 6, 5 * 60
+    posted = []
+    for i in range(hours * 3600 // every):
+        ends = f"{DAY}T{10 + i // 12:02d}:{i % 12 * 5:02d}:00Z"
+        body = _payload("firing", [_hot("firing", 84 + i % 7, ends=ends)])
+        body["commonAnnotations"] = {"description": body["alerts"][0]["annotations"]["description"]}
+        posted.append(body)
+        unsaved.post(body, after=every if i else 0)
+    assert len(unsaved.sent) == hours
+    # what is passed on is the payload as it came, its value included
+    assert [s["alerts"][0]["annotations"]["description"] for s in unsaved.sent] == [
+        b["alerts"][0]["annotations"]["description"] for b in posted[::12]]
+    assert len({s["alerts"][0]["annotations"]["description"] for s in unsaved.sent}) > 1
+
+
+def test_while_saving_fails_different_alerts_are_each_passed_on(unsaved):
+    unsaved.post(_payload("firing", [_hot("firing", 84, gpu="0")]))
+    unsaved.post(_payload("firing", [_hot("firing", 84, gpu="1")]), after=60)
+    assert [s["alerts"][0]["labels"]["gpu"] for s in unsaved.sent] == ["0", "1"]
+    # an alert joining the group makes a new notification too
+    unsaved.post(_payload("firing", [_hot("firing", 85, gpu="0"),
+                                     _hot("firing", 86, gpu="1")]), after=60)
+    assert len(unsaved.sent) == 3
+
+
+def test_while_saving_fails_the_resolve_is_passed_on(unsaved):
+    unsaved.post(_payload("firing", [_hot("firing", 90)]))
+    unsaved.post(_payload("resolved", [_hot("resolved", 80, ends=ENDS)]), after=5 * 60)
+    assert [s["status"] for s in unsaved.sent] == ["firing", "resolved"]
+    unsaved.post(_payload("resolved", [_hot("resolved", 79, ends=ENDS)]), after=5 * 60)
+    assert len(unsaved.sent) == 2       # its retry is not
+    # and the same alert firing again later (a new start) is passed on
+    again = _hot("firing", 91)
+    again["startsAt"] = f"{DAY}T11:00:00Z"
+    unsaved.post(_payload("firing", [again]), after=5 * 60)
+    assert [s["status"] for s in unsaved.sent] == ["firing", "resolved", "firing"]
+
+
 @pytest.mark.parametrize("code, name", [(errno.ENOSPC, "ENOSPC"), (errno.EACCES, "EACCES")])
 def test_the_log_of_a_failed_write_names_the_errno_and_the_answer_does_not(
         alerts, monkeypatch, caplog, code, name):

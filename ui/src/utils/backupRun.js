@@ -55,6 +55,20 @@ async function noticeFor(lines) {
   return null;
 }
 
+// The notice for a request to start (or follow) a backup that got no answer.
+// POST /api/backup/run may have reached the server, so the run is not said to
+// be missing either; one that is going now is said to be running.
+async function notStarted(attach, err) {
+  const job = await getBackupJob();
+  if (job?.status === 'running') {
+    return { tone: 'warn', text: 'A backup is running on the server, but its output could not be followed. Open or reload Settings > Backups to follow it.', items: [], unknown: true };
+  }
+  const why = `no answer came (${String(err?.message ?? '').replace(/[.\s]+$/, '') || 'no reason given'})`;
+  return attach
+    ? { tone: 'fail', text: `Could not follow the running backup: ${why}.`, items: [], unknown: true }
+    : { tone: 'warn', text: `The backup may not have started: ${why}. Check Backups for a new run before running it again.`, items: [], unknown: true };
+}
+
 // Start a backup (`attach`: follow the one already running instead) and resolve
 // with { lines, notice } when it ends. `onLine` gets each output line as it comes;
 // `onStarted` is called once the server has started the run (not with `attach`).
@@ -63,8 +77,9 @@ async function noticeFor(lines) {
 export async function runBackup({ onLine, onStarted, attach = false } = {}) {
   const lines = [];
   const take = (line) => { lines.push(line); if (onLine) onLine(line); };
+  let res = null;
   try {
-    const res = attach
+    res = attach
       ? await fetch('/api/backup/job/stream')
       : await fetch('/api/backup/run', { method: 'POST' });
     if (!res.ok) {
@@ -74,6 +89,10 @@ export async function runBackup({ onLine, onStarted, attach = false } = {}) {
     if (!attach) onStarted?.();
     await readSSE(res, take);
   } catch (err) {
+    // No answer to the request at all: no stream, and perhaps no run. Only a run
+    // the server says is going now can be this one; a result it holds is an
+    // earlier run's.
+    if (!res) return { lines, notice: await notStarted(attach, err) };
     // The stream broke; the run may still be going on the server.
     take(`(connection lost: ${err.message})`);
   }

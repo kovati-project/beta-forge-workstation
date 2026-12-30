@@ -652,6 +652,98 @@ def test_a_cancel_before_the_first_byte_removes_its_own_subfolders(dl, monkeypat
     _nothing_left(dl)
 
 
+def _with_empty_init(dl, monkeypatch):
+    """A repo whose first file is empty, as an empty __init__.py is."""
+    files = {"__init__.py": b"", **FILES}
+    dl.server.files = dict(files)
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files))
+
+
+def test_a_cancel_after_an_empty_repo_file_leaves_no_folder(dl, monkeypatch):
+    """(models-1018-remarks, 3) The empty __init__.py is this download's: it
+    goes with the folder, which used to be kept as holding files that the
+    download did not write."""
+    _with_empty_init(dl, monkeypatch)
+    run = _start(dl)
+    _cancel_at(dl, "config.json", 0)
+    run()
+    assert _status(dl)["folder_note"] is None
+    _nothing_left(dl)
+
+
+def test_a_cancel_after_an_empty_repo_file_keeps_only_what_was_put_in(dl, monkeypatch):
+    """(models-1018-remarks, 3) The note is true: what this download fetched
+    goes, what was copied in stays."""
+    _with_empty_init(dl, monkeypatch)
+    run = _start(dl)
+    model = dl.vllm / "qwen3"
+
+    def hook(path, i):
+        if path == "config.json" and i == 0:
+            (model / "mine.txt").write_bytes(b"")
+            dl.client.post("/api/models/vllm/download/cancel")
+    dl.server.hook = hook
+    run()
+    s = _status(dl)
+    assert s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert s["folder_note"] == dl.models.LEFT_OTHER_FILES.format(name="qwen3")
+    assert sorted(p.name for p in model.iterdir()) == sorted(
+        [dl.models.DOWNLOADING_MARKER, "mine.txt"])
+
+
+def test_a_cancel_keeps_empty_items_put_in_under_the_repo_s_names(dl, monkeypatch):
+    """(models-1018-remarks, 1) An empty folder or an empty partial file that
+    someone else put in, with the name of one of the repo's, was removed as the
+    download's own. Only what this download made goes."""
+    files = {"config.json": CONFIG, "tokenizer/vocab.json": CONFIG,
+             "model.safetensors": WEIGHTS}
+    dl.server.files = dict(files)
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files))
+    run = _start(dl)
+    model = dl.vllm / "qwen3"
+
+    def hook(path, i):
+        if path == "config.json" and i == 0:
+            (model / "tokenizer").mkdir()
+            (model / "model.safetensors.incomplete").write_bytes(b"")
+            dl.client.post("/api/models/vllm/download/cancel")
+    dl.server.hook = hook
+    run()
+    s = _status(dl)
+    assert s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert s["folder_note"] == dl.models.LEFT_OTHER_FILES.format(name="qwen3")
+    # config.json's own empty partial file went.
+    assert sorted(p.name for p in model.iterdir()) == sorted(
+        [dl.models.DOWNLOADING_MARKER, "tokenizer", "model.safetensors.incomplete"])
+    assert _local(dl)["incomplete"] == ["qwen3"]
+
+
+def test_a_cancel_keeps_an_empty_folder_the_download_went_into(dl, monkeypatch):
+    """(models-1018-remarks, 1) A folder that was put in before the download
+    got to it is not the download's, though the download wrote into it. The
+    empty __init__.py fetched before is the download's, and goes."""
+    files = {"__init__.py": b"", "tokenizer/vocab.json": CONFIG, "config.json": CONFIG}
+    dl.server.files = dict(files)
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files, lfs=()))
+    real = hf_download.fetch_file
+
+    def fetch(http, repo_id, rf, dest, *args):
+        if rf.path == "__init__.py":
+            (dest / "tokenizer").mkdir()
+        return real(http, repo_id, rf, dest, *args)
+    monkeypatch.setattr(hf_download, "fetch_file", fetch)
+    run = _start(dl)
+    _cancel_at(dl, "tokenizer/vocab.json", 0)
+    run()
+    s = _status(dl)
+    assert s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert s["folder_note"] == dl.models.LEFT_OTHER_FILES.format(name="qwen3")
+    model = dl.vllm / "qwen3"
+    assert sorted(p.name for p in model.iterdir()) == sorted(
+        [dl.models.DOWNLOADING_MARKER, "tokenizer"])
+    assert list((model / "tokenizer").iterdir()) == []      # its own partial file went
+
+
 def test_a_file_copied_in_while_the_folder_is_removed_is_kept(dl, monkeypatch):
     """Between the check (nothing downloaded) and the removal: only the
     download's own files are removed, then the folder with rmdir."""

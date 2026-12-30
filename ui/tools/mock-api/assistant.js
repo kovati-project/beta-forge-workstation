@@ -3,7 +3,9 @@
 // run sees its own creates, edits and activations, and nothing leaks between runs.
 // Like the backend, it never returns an API key: `api_key_set` and
 // `api_key_unusable` only. createMockApi's `unusableKeys` names configs whose
-// stored key cannot be sent.
+// stored key cannot be sent; `badSettings` ({name: [field, ...]}) the settings of
+// a config that the file holds with a wrong type, and `missingSettings` (same
+// shape) those it lacks, reported in `problems` until a save sets them.
 
 import { isHosted } from '../../src/utils/assistantProviders.js';
 
@@ -27,7 +29,7 @@ const defaults = (provider) => ({
 const sendable = (key) => !/[^\x01-\x09\x0e-\x7f]|[ \t]$/.test(key);
 
 // What the real API holds after the first install plus two hosted configs.
-function init(unusableKeys) {
+function init(unusableKeys, badSettings, missingSettings) {
   const st = {
     active: 'default',
     configs: {
@@ -38,17 +40,37 @@ function init(unusableKeys) {
     },
   };
   for (const name of unusableKeys) st.configs[name].api_key = 'mock-unusable-k\u00e9y';
+  st.bad = {};
+  for (const [kind, settings] of [['invalid', badSettings], ['missing', missingSettings]]) {
+    for (const [n, fields] of Object.entries(settings)) {
+      st.bad[n] = [...(st.bad[n] ?? []), ...fields.map((field) => ({ field, kind }))];
+    }
+  }
   return st;
 }
 
-const store = (s) => (s.assistant ??= init(s.unusableKeys ?? []));
+const store = (s) => (s.assistant ??= init(s.unusableKeys ?? [], s.badSettings ?? {}, s.missingSettings ?? {}));
+
+// As api/assistant.py field_problem, missing_problem and NOT_USABLE.
+const problem = ({ field, kind }) => ({
+  field, kind,
+  message: kind === 'missing' ? `The saved config has no ${field}; enter ${field} again and save`
+    : `The saved ${field} is not valid, so it is not used; enter ${field} again and save`,
+});
+const NOT_USABLE = 'The assistant config has a setting that is not valid (see the assistant settings); fix it and save before using this config';
 
 const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime.${c.region}.amazonaws.com` : '') : c.base_url);
 
-const publicConfig = (name, c) => {
+const publicConfig = (name, c, bad = []) => {
   const { api_key: key, ...rest } = c;
-  return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c) };
+  for (const { field } of bad) rest[field] = defaults(c.provider)[field];      // shown as its default, as the API does
+  return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c), problems: bad.map(problem) };
 };
+
+// The bad settings of `name` that a save or Test of `body` leaves bad.
+const stillBad = (st, name, body, cfg) => (st.bad[name] ?? []).filter(({ field }) => !(field in body) && field in cfg);
+const ENDPOINT_FIELDS = ['base_url', 'region', 'auth'];
+const badEndpoint = (st, name) => (st.bad[name] ?? []).some(({ field }) => ENDPOINT_FIELDS.includes(field));
 
 function self(c) {
   if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };
@@ -64,17 +86,18 @@ export function state(s, name) {
   const c = st.configs[n];
   const me = self(c);
   return {
-    ...publicConfig(n, c), self: me, can_switch: !me.service, switch_refusal: me.service ? REFUSAL(me.service) : null,
+    ...publicConfig(n, c, st.bad[n]), self: me, can_switch: !me.service, switch_refusal: me.service ? REFUSAL(me.service) : null,
     managed_services: MANAGED, providers: ['openai', 'anthropic', 'bedrock'],
     configs: Object.entries(st.configs).sort(([a], [b]) => (a < b ? -1 : 1))
-      .map(([k, v]) => ({ ...publicConfig(k, v), active: k === st.active })),
+      .map(([k, v]) => ({ ...publicConfig(k, v, st.bad[k]), active: k === st.active })),
   };
 }
 
 const endpointId = (c) => (c.provider === 'bedrock' ? ['bedrock', c.region, c.auth] : [c.provider, c.base_url]).join('|');
 
 // Same rules as api/assistant.py _merge, trimmed to what the UI can get wrong.
-function merge(base, update) {
+// `badEndpoint`: a setting the stored key is bound to is invalid, so no update keeps the key.
+function merge(base, update, badEndpoint = false) {
   const provider = update.provider ?? base.provider;
   if (!FIELDS[provider]) return { error: 'provider must be one of openai, anthropic, bedrock' };
   const c = provider === base.provider ? { ...base } : { ...defaults(provider), runs_on: base.runs_on, timeout_s: base.timeout_s };
@@ -91,7 +114,7 @@ function merge(base, update) {
     if (!REGION.test(c.region || '')) return { error: 'region must be an AWS region name such as us-east-1 or eu-central-1' };
     if (c.auth === 'aws') c.api_key = '';
   }
-  if (endpointId(c) !== endpointId(base) && (update.api_key ?? null) === null) c.api_key = '';
+  if ((badEndpoint || endpointId(c) !== endpointId(base)) && (update.api_key ?? null) === null) c.api_key = '';
   // A key that cannot be sent stays until it is replaced or cleared.
   if (!sendable(base.api_key) && (update.api_key ?? null) === null) c.api_key = base.api_key;
   return { cfg: c };
@@ -112,9 +135,10 @@ export function create(s, body) {
 export function update(s, name, body) {
   const st = store(s);
   if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
-  const { cfg, error } = merge(st.configs[name], body || {});
+  const { cfg, error } = merge(st.configs[name], body || {}, badEndpoint(st, name));
   if (error) return fail(422, error);
   st.configs[name] = cfg;
+  st.bad[name] = stillBad(st, name, body || {}, cfg);
   return state(s);
 }
 
@@ -123,6 +147,7 @@ export function remove(s, name) {
   if (!st.configs[name]) return fail(404, `No saved config named '${name}'`);
   if (name === st.active) return fail(409, `'${name}' is the active config; activate another one first`);
   delete st.configs[name];
+  delete st.bad[name];
   return state(s);
 }
 
@@ -157,8 +182,12 @@ export function test(s, name, body) {
   const st = store(s);
   const n = name || st.active;
   if (!st.configs[n]) return fail(404, `No saved config named '${n}'`);
-  const { cfg, error } = merge(st.configs[n], body || {});
-  return error ? fail(422, error) : probe(cfg);
+  const { cfg, error } = merge(st.configs[n], body || {}, badEndpoint(st, n));
+  if (error) return fail(422, error);
+  if (stillBad(st, n, body || {}, cfg).length) {
+    return { ok: false, provider: cfg.provider, endpoint: endpoint(cfg), base_url: cfg.base_url ?? null, error: NOT_USABLE };
+  }
+  return probe(cfg);
 }
 
 // Test of a config not created yet: the form over the defaults, as create does.

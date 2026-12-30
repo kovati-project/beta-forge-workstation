@@ -115,7 +115,7 @@ describe('LoadoutEditor save still running when the page is left', () => {
   it.each([
     ['a refusal', failed(), 'Error saving loadout "my-new": disk is full'],
     ['a lost connection', new TypeError('Failed to fetch'),
-      'Error saving loadout "my-new": Failed to fetch. It may or may not have been done.'],
+      'Not confirmed, saving loadout "my-new": no answer came (Failed to fetch). It may or may not have been done.'],
   ])('says %s in a notice', async (_what, answer, said) => {
     const { api, finish } = await saving(answer);
     await leave(api);

@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
+# Seconds a call waits for a lock while serving. It blocks the event loop meanwhile, and
+# /health has 5 s in all, of which 3 may go to OpenHands.
+BUSY_TIMEOUT = 0.5
+
 TASK_FIELDS = {"status", "started", "conversations", "conversation", "last_event_id", "escalated", "reviews",
                "steers", "escalations", "notes", "outcome", "report"}
 
@@ -67,15 +71,26 @@ class Store:
             if "started" not in cols:  # databases from before #276
                 self._db.execute("ALTER TABLE tasks ADD COLUMN started REAL")
             self._db.commit()
+            self._db.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT * 1000)}")
+
+    # Writes run in `with self._db`: it commits, or rolls back when that or the statement
+    # fails. A transaction left open would keep its lock, against other connections too.
+
+    def writable(self) -> bool:
+        """Whether a write goes through now. It takes disk space, as any other write does."""
+        try:
+            self.set_meta("probe", time.time())
+        except sqlite3.Error:  # a damaged file as much as a full disk
+            return False
+        return True
 
     def create_task(self, task: str, repository: str | None, branch: str | None) -> str:
         tid = uuid.uuid4().hex[:12]
         now = time.time()
-        with self._lock:
+        with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO tasks (id, created, updated, status, task, repository, branch) "
                 "VALUES (?, ?, ?, 'queued', ?, ?, ?)", (tid, now, now, task, repository, branch))
-            self._db.commit()
         return tid
 
     def update(self, tid: str, **fields) -> None:
@@ -85,10 +100,9 @@ class Store:
         if "conversations" in fields and not isinstance(fields["conversations"], str):
             fields["conversations"] = json.dumps(fields["conversations"])
         cols = ", ".join(f"{k} = ?" for k in fields)
-        with self._lock:
+        with self._lock, self._db:
             self._db.execute(f"UPDATE tasks SET {cols}, updated = ? WHERE id = ?",
                              (*fields.values(), time.time(), tid))
-            self._db.commit()
 
     def task(self, tid: str) -> dict | None:
         with self._lock:
@@ -117,13 +131,12 @@ class Store:
     def add_decision(self, tid: str, conversation: str | None, source: str, action: str,
                      reason: str = "", message: str = "", notes: str = "",
                      risk_flags: list[str] | None = None, usage: dict | None = None) -> None:
-        with self._lock:
+        with self._lock, self._db:
             self._db.execute(
                 "INSERT INTO decisions (task_id, ts, conversation, source, action, reason, message, "
                 "notes, risk_flags, usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tid, time.time(), conversation, source, action, reason, message, notes,
                  json.dumps(risk_flags or []), json.dumps(usage) if usage else None))
-            self._db.commit()
 
     def decisions(self, tid: str) -> list[dict]:
         with self._lock:
@@ -144,12 +157,10 @@ class Store:
         return json.loads(row[0]) if row else None
 
     def set_meta(self, key: str, value) -> None:
-        with self._lock:
+        with self._lock, self._db:
             self._db.execute("INSERT INTO meta (key, value) VALUES (?, ?) "
                              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, json.dumps(value)))
-            self._db.commit()
 
     def delete_meta(self, key: str) -> None:
-        with self._lock:
+        with self._lock, self._db:
             self._db.execute("DELETE FROM meta WHERE key = ?", (key,))
-            self._db.commit()

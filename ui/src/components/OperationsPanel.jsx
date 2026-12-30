@@ -14,7 +14,7 @@ import { useInFlight } from '../hooks/useInFlight';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
-import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
+import { asSentence, busyText, errorNotice, isBusyRefusal, namingService, noAnswer } from '../utils/apiErrors';
 import { IMAGE_UPDATE_CONFIRM } from '../utils/settingsAPI';
 import { BackupRunOutput } from './BackupRunOutput';
 import { ManualUpdates } from './ManualUpdates';
@@ -36,12 +36,12 @@ const ONE_SHOT = /-init(-permissions)?$/;
 // service's row in GET /api/services, which says what the other list does not.
 function restartOffReason(svc, known) {
   if (svc.container === 'loadout-manager') return 'loadout-manager cannot restart itself.';
-  if (known?.disabled_reason) return `Opted out: ${known.disabled_reason}.`;
+  if (known?.disabled_reason) return `Opted out: ${asSentence(known.disabled_reason)}`;
   // Whatever its state: a restart would start it outside the loadout's checks.
   if (svc.gpu) return 'GPU services are run by loadouts: activate one that includes it. If the active one does, stop it and activate it again.';
   if (svc.status === 'not_deployed') return 'Not deployed: there is no container to restart.';
   if (svc.status === 'running' || svc.status === 'restarting') return null;
-  if (known?.log_only_reason) return `It is not started from here: ${known.log_only_reason}.`;
+  if (known?.log_only_reason) return `It is not started from here: ${asSentence(known.log_only_reason)}`;
   // Accepted by the API, which then reports a failure: it does not stay running.
   if (ONE_SHOT.test(svc.name)) return 'A one-time setup step: it runs when its stack is started, then stops.';
   return null;
@@ -211,7 +211,8 @@ export function OperationsPanel() {
       text = busyText(failure, name);
     } else {
       tone = 'fail';
-      text = namingService(name, failure.message);
+      // No answer: it may have been restarted; the status read below says how it is.
+      text = noAnswer(failure) ? errorNotice(`restarting ${name}`, failure) : namingService(name, failure.message);
     }
     setRestartResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
     // Show the status Docker reports now, whether or not the restart worked.

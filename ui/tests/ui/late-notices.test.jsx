@@ -112,8 +112,8 @@ const ACTIONS = [
     ...step7,
     what: 'starting the loadout in the setup wizard, the connection lost',
     result: new TypeError('Failed to fetch'),
-    error: 'Error starting "image-studio": Failed to fetch. It may or may not have been done.',
-    here: 'Could not start image-studio: Failed to fetch',
+    warning: 'Not confirmed, starting "image-studio": no answer came (Failed to fetch). It may or may not have been done.',
+    here: 'Not confirmed, starting image-studio: no answer came (Failed to fetch). It may or may not have been done.',
   },
   {
     what: 'registering a local model',
