@@ -22,7 +22,8 @@ the webhook answers 503 so that Alertmanager sends it again (it retries a 5xx,
 never a 4xx). What was received stays in memory: a record is keyed by the
 alert's fingerprint and start, so the retry updates the same record, and the
 next write that succeeds saves it. A retried firing notification can so arrive
-after the alert's resolve; it does not reopen the ended alert (_late_firing).
+after the alert's resolve; it does not reopen the ended alert unless Alertmanager
+holds it active (_fires_again).
 """
 
 import errno
@@ -91,6 +92,10 @@ _NOTIFIED_UNSAVED_MAX = 1000
 # reminders through during such an outage, the others all of theirs.
 _UNSAVED_REPEAT_SECONDS = 60 * 60
 _clock = time.monotonic     # the tests set the time
+# How long the webhook waits for Alertmanager to say whether an alert recorded as
+# resolved fires again (_fires_again). Short: the webhook answers Alertmanager,
+# which waits for it; without an answer the alert is taken as firing.
+ACTIVE_CHECK_SECONDS = 2.0
 
 
 # ── Alertmanager webhook payload (version 4) ─────────────────────────────────
@@ -308,22 +313,35 @@ def _key(alert: WebhookAlert) -> str:
     return f"{fp}:{_iso(parsed)}" if parsed else f"{fp}:{alert.startsAt}"
 
 
-def _late_firing(alert: WebhookAlert) -> bool:
+def _fires_again(alert: WebhookAlert) -> bool:
     """A firing delivery of an occurrence already recorded as resolved: the same
-    fingerprint and the same readable start. Alertmanager gives an alert that
-    fires again after its resolve a new start, so this is an older notification
-    that arrived after the resolve (a retry after a 503, or a delivery that came
-    late), not news: the alert has ended. Without a readable start the two
-    cannot be told apart, and _record takes it as another occurrence."""
+    fingerprint and the same readable start. Either of two things:
+
+    * a late delivery: an older firing notification that arrived after the
+      resolve (Alertmanager's retry after a 503, or one that came late). The
+      alert has ended.
+    * the same alert firing again: Alertmanager also resolves an alert when
+      Prometheus stops sending it for a while (its endsAt runs out), and when
+      Prometheus sends it again it is the same alert, with the same start.
+
+    The webhook tells them apart by asking Alertmanager (_active_fingerprints).
+    Without a readable start, _record takes every such delivery as another
+    occurrence."""
     if alert.status == "resolved" or _parse_ts(alert.startsAt) is None:
         return False
     rec = _history.get(_key(alert))
     return rec is not None and rec["status"] == "resolved"
 
 
-def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
-    if _late_firing(alert):
-        return      # the resolved record stays as it is: its end, duration, last_seen
+def _record(alert: WebhookAlert, receiver: str, now: datetime, late: bool = False) -> None:
+    """Record one alert. ``late``: a _fires_again delivery that Alertmanager does
+    not hold active, which leaves the resolved record as it is (its end,
+    duration and last_seen); any other _fires_again delivery reopens it."""
+    if _fires_again(alert):
+        if late:
+            return
+        rec = _history[_key(alert)]
+        rec["resolved_at"] = rec["duration"] = None     # it has not ended after all
     name = alert.labels.get("alertname", "unknown")
     parsed = _parse_ts(alert.startsAt)
     fp = _fingerprint(alert)
@@ -376,15 +394,15 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
             log_event("alert", f"{name} resolved after {rec['duration']}s")
 
 
-def record_webhook(payload: WebhookPayload) -> int:
-    """Record every alert in an Alertmanager notification. Returns the count.
+def record_webhook(payload: WebhookPayload, late: frozenset = frozenset()) -> int:
+    """Record every alert in an Alertmanager notification, after _load(). Returns
+    the count. ``late``: the _key of each alert that is a late delivery (_record).
 
     OSError when the file cannot be written; the alerts are then in memory only
     (see the module docstring)."""
-    _load()
     now = datetime.now(timezone.utc)
     for alert in payload.alerts:
-        _record(alert, payload.receiver, now)
+        _record(alert, payload.receiver, now, late=_key(alert) in late)
     _prune(now)
     _write()
     return len(payload.alerts)
@@ -422,6 +440,34 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
     # The history answered instead may be empty, which looks like "all clear".
     warn_occasionally(logger, "Alertmanager gave no alerts (%s); showing those the webhook "
                       "recorded", reason)
+    return None
+
+
+async def _active_fingerprints() -> Optional[frozenset]:
+    """The fingerprints of the alerts Alertmanager holds active (silenced and
+    inhibited ones included: they still fire). None when it does not answer in
+    ACTIVE_CHECK_SECONDS. Each alert is also known by the label hash that
+    _fingerprint uses for a notification without a fingerprint."""
+    try:
+        async with httpx.AsyncClient(timeout=ACTIVE_CHECK_SECONDS) as client:
+            r = await client.get(f"{ALERTMANAGER_URL}/api/v2/alerts?active=true")
+            if r.status_code == 200:
+                now = datetime.now(timezone.utc)
+                found = set()
+                for a in r.json():
+                    ends = _parse_ts(a.get("endsAt"))
+                    if ends is not None and ends <= now:
+                        continue        # resolved, not yet forgotten by Alertmanager
+                    labels = a.get("labels") or {}
+                    found.add(_fingerprint(WebhookAlert(status="firing", labels=labels,
+                                                        fingerprint=a.get("fingerprint") or "")))
+                    found.add(_fingerprint(WebhookAlert(status="firing", labels=labels)))
+                return frozenset(found)
+            reason = f"HTTP {r.status_code}"
+    except Exception as e:
+        reason = type(e).__name__
+    warn_occasionally(logger, "Alertmanager could not say whether a resolved alert fires again "
+                      "(%s); it is taken as firing", reason)
     return None
 
 
@@ -499,8 +545,15 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     history cannot be written, so that Alertmanager sends the notification again."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
+    _load()
+    # A firing delivery for an occurrence recorded as resolved (_fires_again): a
+    # late one if Alertmanager does not hold the alert active; firing again if it
+    # does, or if it cannot say (a spare "firing" is better than a lost one).
+    again = [a for a in payload.alerts if _fires_again(a)]
+    active = await _active_fingerprints() if again else None
+    late = [a for a in again if active is not None and _fingerprint(a) not in active]
     try:
-        recorded = record_webhook(payload)
+        recorded = record_webhook(payload, frozenset(_key(a) for a in late))
         failure = None
     except OSError as e:
         logger.error("Could not save an Alertmanager notification to the alert history %s (%s); "
@@ -510,12 +563,13 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     # Off-box channels (email / webhook, api/notify.py): off unless configured,
     # and never able to fail this call. Passed on even when the save failed (a
     # full disk is when an alert matters), and then not again for the retry.
-    # Not when every alert in it is a late firing (_late_firing): its resolve
-    # has been passed on already, and "FIRING" after it would say it fired again.
-    # Asked after recording, which leaves such a record resolved and turns any
-    # other firing one to "firing" (and reads the file no second time).
-    late = bool(payload.alerts) and all(_late_firing(a) for a in payload.alerts)
-    if not late:
+    # Not when every alert in it is a late delivery: its resolve has been passed
+    # on already, and "FIRING" after it would say it fired again. One that
+    # reopens a resolved alert is news, not a retry of the firing passed on
+    # before the resolve, even though its _repeat_key is the same.
+    if not (payload.alerts and len(late) == len(payload.alerts)):
+        if len(late) < len(again):
+            _notified_unsaved.pop(_repeat_key(payload), None)
         _notify_once(payload, saved=failure is None)
     if failure is not None:
         why = DISK_FULL_ADVICE if disk_full(failure) else "See the loadout-manager log"
