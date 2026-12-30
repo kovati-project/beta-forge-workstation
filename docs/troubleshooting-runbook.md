@@ -59,6 +59,19 @@ changed since the last deploy:
 docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-web dify-plugin-daemon dify-sandbox dify-ssrf-proxy dify-db dify-redis
 ```
 
+### A Loadout Switch Was Interrupted
+
+**Symptom:** after a restart, a power cut or a crash of the Loadout Manager, the
+Dashboard says that a switch or a Stop was interrupted, the
+[SwitchInterrupted](runbooks/alerts.md#switchinterrupted) alert is firing, and no
+loadout is active or the active one is only partly running.
+
+**Cause:** the switch was cut off half way. At its start the Loadout Manager only
+records what is running; it does not finish or undo the switch.
+
+**Fix:** press **Stop All**, then activate the loadout you want. Until the manager
+has checked what was left (up to 2 minutes after its start), activating is refused.
+
 ### Services Start But Don't Respond
 
 **Symptom:** Container running but HTTP checks timeout

@@ -1597,6 +1597,33 @@ tests:
           - exp_labels: *scheduled_switch_labels
             exp_annotations: *scheduled_switch_annotations
 
+  # ── Interrupted switch ───────────────────────────────────────────────────────
+  # Cut off at minute 5, repaired by a successful switch at minute 20.
+  - name: switch_interrupted_fires_until_repaired
+    interval: 1m
+    input_series:
+      - series: 'loadout_switch_interrupted{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '0+0x4 1+0x14 0+0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SwitchInterrupted
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SwitchInterrupted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: loadout
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "A loadout switch was interrupted by a restart"
+              description: "A loadout switch or Stop was cut off by a restart, so the loadout that should be running may be missing or only partly started. Nothing was started or stopped to repair it. /status on loadout-manager says which switch; the alert ends with the next successful switch or a Stop."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#switchinterrupted"
+      - eval_time: 25m
+        alertname: SwitchInterrupted
+        exp_alerts: []
+
   # A notification given up on every 5 minutes (group_interval) from 5m on.
   - name: alertmanager_notifications_failing
     interval: 1m

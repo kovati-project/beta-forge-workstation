@@ -719,6 +719,35 @@ API (Tools, Operations, an image update, a rollback, a secret rotation or a conf
 change) is no longer watched; the line then names the others. None of this sets
 `last_error` or changes `loadout_scheduled_switches_total`.
 
+**A switch or Stop that a restart cut off.** Before anything is taken down the
+manager saves what it is about to do. When it starts and finds that unfinished, it
+records what Docker shows, and starts, stops and removes nothing:
+
+- the loadout whose containers can exist then (the old one during the teardown and
+  a rollback, the new one while it starts) is active, with the services that run, if
+  one of its GPU services runs; otherwise no loadout is active;
+- it compares two looks 30 seconds apart, and waits up to 2 minutes for containers
+  that exist and do not run yet (after a reboot). Meanwhile `busy` in `/status` says
+  so, and activating a loadout, a scheduled switch and starting a GPU service are
+  answered **409**. `/stop` works. While Docker does not answer, nothing is changed
+  or refused, and it looks again every 30 seconds;
+- unless the old loadout still runs, all of it, `last_error` and an Activity line
+  say which switch was interrupted, and `switch_interrupted` in `/status`
+  (`{"from", "to", "started", "loadout", "not_running"}`, `to` null for a Stop) and
+  the [SwitchInterrupted](runbooks/alerts.md#switchinterrupted) alert stay until the
+  next successful switch or a Stop. A Stop with `keep_resume=true` does not count.
+
+A loadout can then be only partly started: stop it, then activate it again.
+`scripts/start-all.sh` waits for that check and says when the loadout it finds
+running is incomplete.
+
+If the state file could not be written (`state_not_saved`) and the manager restarts,
+the record is the older one. It is given up when one of its GPU services has no
+container while a GPU service outside it runs: the loadout that matches what runs is
+recorded, or none, and `last_error` then names what runs. Not covered: after an
+orderly reboot no GPU container is left, so the older record stays and that loadout
+is started.
+
 ### A schedule change that cannot be saved is 500
 
 `POST /schedule` and `DELETE /schedule/{id}` answer **500** with the body above

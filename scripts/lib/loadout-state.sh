@@ -42,6 +42,9 @@ LOADOUT_SOURCE=""            # "api", "state-file" or "" (neither readable)
 LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if none
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
+# Of a switch or Stop that a restart of the manager cut off (switch_interrupted):
+LOADOUT_INTERRUPTED_LOADOUT="" # the loadout recorded after it, "" if none
+LOADOUT_NOT_RUNNING=""       # its services that did not run, space separated
 
 # Set by loadout_wait_idle: what it last saw running and waited for.
 LOADOUT_IDLE_WHAT=""
@@ -139,6 +142,12 @@ _json_list() {
         | sed 's/^ *//;s/ *$//;s/  */ /g'
 }
 
+# _json_object <key>  (JSON on stdin) -> what is between the braces of an object
+# that holds no other object, or nothing for null.
+_json_object() {
+    tr -d '\n' | sed -n 's/.*"'"$1"'": *{\([^{}]*\)}.*/\1/p'
+}
+
 # loadout_read_state: fill the LOADOUT_* variables. Returns 0 when either the
 # API or the state file could be read, 1 when neither could.
 loadout_read_state() {
@@ -150,7 +159,9 @@ loadout_read_state() {
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
-    local body rc=0
+    LOADOUT_INTERRUPTED_LOADOUT=""
+    LOADOUT_NOT_RUNNING=""
+    local body interrupted rc=0
     body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || rc=$?
     LOADOUT_API_EXIT=$rc
     if (( rc == 0 )) && [[ -n "$body" ]]; then
@@ -167,6 +178,9 @@ loadout_read_state() {
     LOADOUT_LAST_STOPPED=$(printf '%s' "$body" | _json_number last_stopped)
     LOADOUT_BUSY=$(printf '%s' "$body" | _json_string busy)
     LOADOUT_RESTART_STOPS=$(printf '%s' "$body" | _json_string restart_stops)
+    interrupted=$(printf '%s' "$body" | _json_object switch_interrupted)
+    LOADOUT_INTERRUPTED_LOADOUT=$(printf '%s' "$interrupted" | _json_string loadout)
+    LOADOUT_NOT_RUNNING=$(printf '%s' "$interrupted" | _json_list not_running)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi
@@ -186,7 +200,7 @@ loadout_idle_wait() {
     LOADOUT_IDLE_WAIT=$((10#$LOADOUT_IDLE_WAIT))
 }
 
-# loadout_wait_idle: before the manager is restarted, wait for a running loadout switch
+# loadout_wait_idle [<what comes next>]: before the manager is restarted, wait for a running loadout switch
 # to end (#405), and for its other work that a restart cuts off: `busy` of GET /status
 # (an image update, a secret rotation, ...; a manager that does not report it is only
 # asked about switches). A restart during a switch kills its background `down`/`up`,
@@ -200,11 +214,13 @@ loadout_idle_wait() {
 # asked three times. The limit is LOADOUT_IDLE_WAIT seconds for everything together,
 # slept or elapsed, whichever comes first. LOADOUT_IDLE_WHAT names what was waited
 # for. What a restart stops without being waited for (`restart_stops`) is said when
-# the wait ends. Returns
+# the wait ends. With an argument the caller restarts nothing: it names what it
+# waits to do, and `restart_stops` is not said. Returns
 #   0  nothing to wait for is running
 #   1  a switch or other work is not known to have ended: do not restart it
 loadout_wait_idle() {
     local waited=0 began=$SECONDS seen=0 slow=0 said=""
+    local before=${1:-restarting loadout-manager}
     LOADOUT_IDLE_WHAT=""
     loadout_load_api_key
     while :; do
@@ -214,7 +230,7 @@ loadout_wait_idle() {
             LOADOUT_IDLE_WHAT="a loadout switch"
         elif [[ "$LOADOUT_SOURCE" == "api" ]]; then
             if [[ -z "$LOADOUT_BUSY" ]]; then
-                [[ -z "$LOADOUT_RESTART_STOPS" ]] \
+                [[ -z "$LOADOUT_RESTART_STOPS" || -n "${1:-}" ]] \
                     || echo "  NOTE: $LOADOUT_RESTART_STOPS is running, and a restart of loadout-manager stops it: if it has stopped, start it again afterwards (what was downloaded is kept)."
                 return 0
             fi
@@ -235,7 +251,7 @@ loadout_wait_idle() {
         fi
         if (( waited % 30 == 0 )) || [[ "$LOADOUT_IDLE_WHAT" != "$said" ]]; then
             said=$LOADOUT_IDLE_WHAT
-            echo "  ${said^} is in progress; waiting for it to finish before restarting loadout-manager (${waited}/${LOADOUT_IDLE_WAIT}s)..."
+            echo "  ${said^} is in progress; waiting for it to finish before $before (${waited}/${LOADOUT_IDLE_WAIT}s)..."
         fi
         sleep 5
         waited=$((waited + 5))

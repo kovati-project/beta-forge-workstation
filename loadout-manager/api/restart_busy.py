@@ -14,7 +14,7 @@ claim's label, which can name a setting or a service.
 
 from typing import Dict, List, Optional
 
-from . import models, service_locks, setup
+from . import models, service_locks, setup, switch_recovery
 
 # A maintenance label (main._claim_maintenance), by how it starts.
 _MAINTENANCE = (
@@ -35,7 +35,8 @@ _CLAIMS = {"a start": "a service start", "a stop": "a service stop",
 
 def fields(rotating: bool, maintenance: List[str]) -> Dict[str, Optional[str]]:
     """``busy`` and ``restart_stops`` of GET /status, each a short text or None."""
-    work = ["a secret rotation"] if rotating else []
+    work = [switch_recovery.BUSY] if switch_recovery.checking() else []
+    work += ["a secret rotation"] if rotating else []
     work += [next((text for start, text in _MAINTENANCE if label.startswith(start)), _OTHER)
              for label in list(maintenance)]     # a copy: /status runs in a worker thread
     work += [_CLAIMS[action] for action in service_locks.actions() if action in _CLAIMS]

@@ -195,7 +195,10 @@ def status(w):
     w.lm.make_active("inference-4gpu")
     w.lm.main.state.update(phase="pulling", last_stopped="idle", last_error="boom",
                            last_error_at=1.0,
-                           skipped_services=[{"service": "nothing-of-that-name", "reason": "r"}])
+                           skipped_services=[{"service": "nothing-of-that-name", "reason": "r"}],
+                           switch_interrupted={"from": "idle", "to": "inference-4gpu",
+                                               "started": 1.0, "loadout": "inference-4gpu",
+                                               "not_running": ["vllm-embed"]})
     from api import models, switch_outcome
     with w.monkeypatch.context() as m:
         m.setattr(switch_outcome, "_health",                                # health

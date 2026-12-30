@@ -350,6 +350,15 @@
   ],
   "state_not_read": "value",
   "state_not_saved": "value",
+  "switch_interrupted": {
+   "from": "value",
+   "loadout": "value",
+   "not_running": [
+    "value"
+   ],
+   "started": "value",
+   "to": "value"
+  },
   "switching": "value",
   "system_mode": "value"
  },

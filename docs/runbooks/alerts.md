@@ -716,6 +716,35 @@ second, which the Activity feed also reports
 
 **Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
 
+## SwitchInterrupted
+
+**Means:** loadout-manager (or the machine) restarted in the middle of a loadout
+switch or a Stop. At its start the manager recorded what was running then. It
+started, stopped and removed nothing, so no loadout may be active, or one that is
+only partly started. The alert stays until the next successful switch or a Stop,
+also over further restarts.
+
+With no loadout recorded as active, [ProfileServiceDown](#profileservicedown) has
+nothing to watch: this alert is what says that the machine may be sitting idle.
+
+**Check:**
+```bash
+curl -s http://localhost:8800/status | jq '{active_profile, running_services, switch_interrupted, last_error}'
+docker ps --format '{{.Names}}\t{{.Status}}'
+```
+`switch_interrupted` has the switch (`from`, `to`; `to` is null for a Stop), when
+it began (`started`, a Unix time), the loadout recorded since (`loadout`) and its
+services that did not run then (`not_running`).
+
+**Fix:** press **Stop All** (or `curl -X POST http://localhost:8800/stop`), then
+activate the loadout you want
+([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
+With `LOADOUT_REQUIRE_AUTH=true` add `-H "Authorization: Bearer $LOADOUT_API_KEY"`
+to the POST.
+
+**Escalate:** if it happens without a deploy, a reboot or a power cut, find out why
+loadout-manager restarted: `docker logs --since 1h loadout-manager`.
+
 ## AlertmanagerNotificationsFailing
 
 **Means:** for 15 minutes Alertmanager has kept failing to send notifications of one

@@ -285,7 +285,8 @@ case "$url" in
   */status)
     # STUB_STATUS_SEQ="switching slow idle ...": before any activation, one word per
     # read and the last one repeats. slow: no answer in time (curl 28); down: refused;
-    # busy: not switching, but a secret rotation in progress.
+    # busy: not switching, but a secret rotation in progress; checking: the check of
+    # what an interrupted switch left, with a record that is not decided yet.
     if [ -n "${STUB_STATUS_SEQ:-}" ] && ! grep -q /activate/ "$STUB_CURL_LOG"; then
       read -ra seq <<< "$STUB_STATUS_SEQ"
       n=$(grep -c '^status-read' "$STUB_COMPOSE_LOG")
@@ -300,6 +301,7 @@ case "$url" in
       case "$word" in
         switching) echo '{"active_profile":"inference-4gpu","switching":true,"running_services":[]}'; exit 0 ;;
         busy) echo '{"active_profile":"inference-4gpu","switching":false,"busy":"a secret rotation","running_services":["vllm-4gpu","vllm-embed"]}'; exit 0 ;;
+        checking) echo '{"active_profile":"inference-4gpu","switching":false,"busy":"a check of what an interrupted switch left","running_services":["vllm-4gpu","vllm-embed"]}'; exit 0 ;;
         slow) exit 28 ;;
         down) exit 7 ;;
       esac   # idle: STUB_STATUS_JSON, below
@@ -2496,6 +2498,39 @@ run start-all.sh STUB_STATUS_SEQ="busy down" STUB_CONTAINERS="vllm-4gpu vllm-emb
 check "gone mid-work: the manager is not recreated"                manager_up_args '-d --no-recreate'
 check "gone mid-work: says it stopped answering"                   err_has 'stopped answering during a secret rotation'
 check "gone mid-work: no activation, no docker start"              eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+
+# ── start-all.sh after an interrupted switch ──────────────────────────────────
+# The manager that was just (re)started checks what the switch left before its
+# record can be used, and a loadout it left partly running is said to be so.
+echo "start-all.sh after an interrupted switch"
+seed_env
+run start-all.sh STUB_STATUS_SEQ="idle checking checking idle" STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "check under way after the start: waited for"                out_has 'A check of what an interrupted switch left is in progress; waiting for it to finish before reading which loadout to restore'
+check "check under way after the start: the old record is not acted on" eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+check "check under way after the start: exit 0"                    rc_is 0
+run start-all.sh STUB_STATUS_SEQ="idle checking" STUB_CONTAINERS="" STUB_RUNNING="" DEPLOY_UI_SWITCH_WAIT=10
+check "check that does not end: nothing started on the GPUs"       eval 'no_post && ! gpu_up_issued && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+check "check that does not end: says so, exits 1"                  eval 'rc_is 1 && out_has "interrupted switch left is already in progress; leaving the GPUs alone"'
+
+# interrupted <loadout> <running> <not_running>: GET /status after the correction
+interrupted() {
+    printf '{"active_profile":"%s","switching":false,"running_services":[%s],"switch_interrupted":{"from":"training-unsloth","to":"inference-4gpu","started":1700000000.5,"loadout":"inference-4gpu","not_running":[%s]},"gpus":[]}' "$1" "$2" "$3"
+}
+PARTLY=$(interrupted inference-4gpu '"vllm-4gpu"' '"vllm-embed","whisper"')
+incomplete_said() { err_has "Loadout 'inference-4gpu' is incomplete after an interrupted switch; not running: vllm-embed whisper\$"; }
+run start-all.sh STUB_STATUS_JSON="$PARTLY" STUB_CONTAINERS="vllm-4gpu" STUB_RUNNING="vllm-4gpu"
+check "partly started: says it is incomplete"                      incomplete_said
+check "partly started: nothing is started or activated"            eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+check "partly started: exit 0"                                     rc_is 0
+# the same from state.json, as json.dumps writes it
+printf '%s\n' '{"active_profile": "inference-4gpu", "running_services": ["vllm-4gpu"], "switch_in_progress": null, "switch_interrupted": {"from": null, "to": "inference-4gpu", "started": 1.5, "loadout": "inference-4gpu", "not_running": ["vllm-embed", "whisper"]}}' > "$WORK/state.json"
+run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="vllm-4gpu" STUB_RUNNING="vllm-4gpu" LOADOUT_STATE_FILE="$WORK/state.json"
+check "partly started, from state.json: says it is incomplete"     incomplete_said
+run start-all.sh STUB_STATUS_JSON="$PARTLY" STUB_CONTAINERS="vllm-4gpu vllm-embed whisper" STUB_RUNNING="vllm-4gpu vllm-embed whisper"
+check "the missing ones run meanwhile: no word of it"              bash -c '! grep -q incomplete "$WORK/err"'
+run start-all.sh STUB_STATUS_JSON="$(interrupted inference-huihui-4gpu '"vllm-huihui"' '"vllm-embed"')" \
+    STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
+check "another loadout recorded since: no word of it"              bash -c '! grep -q incomplete "$WORK/err"'
 
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger

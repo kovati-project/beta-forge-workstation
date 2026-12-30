@@ -13,6 +13,8 @@
 # of other work a restart would cut off (an image update, a secret rotation, ...):
 # the script waits for it (DEPLOY_UI_SWITCH_WAIT, default 600 s, never more than
 # the boot unit's time limit leaves), then leaves the manager as it is.
+# It waits again before it reads which loadout to restore: a manager that has just
+# started may still be checking what an interrupted switch left.
 #
 # Usage: bash scripts/start-all.sh
 
@@ -301,6 +303,13 @@ loadout_load_api_key
 # The whole value is taken (quotes and a trailing comment aside): "2m" is not 2.
 LOADOUT_SWITCH_WAIT="${LOADOUT_SWITCH_WAIT:-$(env_file_value "$BASE/.env" LOADOUT_SWITCH_WAIT)}"
 GPU_NOTE=""
+# The manager that was just started may be checking what an interrupted switch left
+# (`busy`): what it has on record is not decided until then.
+switch_left=$((UNIT_START_TIMEOUT - SWITCH_WAIT_RESERVE - SECONDS))
+(( switch_left > 0 )) || switch_left=0
+(( LOADOUT_IDLE_WAIT <= switch_left )) || LOADOUT_IDLE_WAIT=$switch_left
+STILL_BUSY=0
+loadout_wait_idle "reading which loadout to restore" || STILL_BUSY=1
 STATE_READ=1
 loadout_read_state || STATE_READ=0
 # A loadout that update-system.sh stopped for a driver update (#406). Used only when
@@ -323,13 +332,15 @@ fi
 if [ "$STATE_READ" = 0 ]; then
     GPU_NOTE="loadout state unreadable (no /status, no $LOADOUT_STATE_FILE)"
     log_step "No GPU loadout restored: $GPU_NOTE. Nothing started on the GPUs."
-elif [ "$LOADOUT_SWITCHING" = "true" ] || { [ "$WAIT_UNFINISHED" = 1 ] && { [ "$LOADOUT_SOURCE" != api ] || [ -n "$LOADOUT_BUSY" ]; }; }; then
+elif [ "$LOADOUT_SWITCHING" = "true" ] || { [ $((WAIT_UNFINISHED + STILL_BUSY)) != 0 ] && { [ "$LOADOUT_SOURCE" != api ] || [ -n "$LOADOUT_BUSY" ]; }; }; then
     # state.json records neither a switch nor other work: without the manager's answer
     # what was seen above may still be running
     in_progress="a loadout switch"
     [ "$LOADOUT_SWITCHING" = "true" ] || in_progress=${LOADOUT_BUSY:-$LOADOUT_IDLE_WHAT}
     GPU_NOTE="$in_progress is already in progress"
     log_step "Loadout manager: $GPU_NOTE; leaving the GPUs alone."
+    # a switch restores the GPUs itself; other work that did not end leaves them unrestored
+    [ "$LOADOUT_SWITCHING" = "true" ] || START_FAILED=1
 elif [ -z "$LOADOUT_ACTIVE_PROFILE" ]; then
     GPU_NOTE="no active loadout recorded (source: $LOADOUT_SOURCE)"
     log_step "No active loadout recorded; nothing started on the GPUs."
@@ -366,6 +377,19 @@ else
     elif [ -z "$down_svcs" ]; then
         GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' already running, left as is"
         log_step "Loadout '$LOADOUT_ACTIVE_PROFILE' is already running ($LOADOUT_RUNNING_SERVICES); not restarting it."
+        # A switch that was interrupted can leave a loadout partly started: what it
+        # does not have is not in running_services.
+        if [ "$LOADOUT_INTERRUPTED_LOADOUT" = "$LOADOUT_ACTIVE_PROFILE" ]; then
+            incomplete=""
+            for svc in $LOADOUT_NOT_RUNNING; do
+                if ! container_running "$svc" && ! service_disabled "$svc"; then incomplete="$incomplete $svc"; fi
+            done
+            if [ -n "$incomplete" ]; then
+                log_error "Loadout '$LOADOUT_ACTIVE_PROFILE' is incomplete after an interrupted switch; not running:$incomplete"
+                log_error "  Stop it (Stop All in the UI), then activate it again."
+                GPU_NOTE="loadout '$LOADOUT_ACTIVE_PROFILE' INCOMPLETE; not running:$incomplete"
+            fi
+        fi
     else
         # Partly up (for example vllm-embed exited and the model is healthy).
         # Re-activating would take down every managed stack and reload the
