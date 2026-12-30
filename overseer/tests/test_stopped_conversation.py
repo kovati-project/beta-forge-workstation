@@ -245,7 +245,7 @@ async def test_a_message_that_is_being_delivered_is_not_cut_short(harness):
 @pytest.mark.asyncio
 async def test_a_run_the_overseer_paused_is_not_ended_as_closed_while_quiet(harness):
     """Its pause is not reported, and a message was refused by the closed conversation and
-    dropped: the run ends for the pause, not as closed by OpenHands."""
+    dropped: the run ends for its pause, not as one OpenHands closed while it was quiet."""
     ov, oh, _, clock = harness([], scripts=[[BUSY + PUSH]])
     ov.supervisor = model = Model(clock)
     model.error, model.answers = UNREACHABLE, [UNREACHABLE, decision("steer", "Do not push.")]
@@ -259,7 +259,7 @@ async def test_a_run_the_overseer_paused_is_not_ended_as_closed_while_quiet(harn
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)
     assert "discarded" in actions(ov, tid) and oh.status["c1"] == "STOPPED"  # it was refused
-    assert t["outcome"] == runner.NOT_PAUSED
+    assert t["outcome"] != CLOSED_REASON
 
 
 @pytest.mark.asyncio

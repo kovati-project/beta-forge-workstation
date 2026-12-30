@@ -1075,9 +1075,9 @@ def test_a_change_within_a_masked_value_shows_as_a_change(separator, old, new):
 
 def test_a_blank_line_of_a_diff_stays_blank():
     """Also one between form feeds, in a line whose other parts are blanked."""
-    old = 'password="x1x1\x0c\x0cx2x2"\nq: 1\n'
+    old = 'password="x1x1\x0c\x0cx2x2"\nq: 1\n\n'
     diff = _diff_text({"original": old, "modified": old.replace("q: 1", "q: 2")}, "f")
-    assert "\n [redacted]\x0c \x0c [redacted]\n-q: 1\n+q: 2\n" in diff
+    assert "\n [redacted]\x0c \x0c [redacted]\n-q: 1\n+q: 2\n \n" in diff
 
 
 def test_an_added_first_line_is_masked_as_any_other():
