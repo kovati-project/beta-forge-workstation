@@ -6,7 +6,7 @@ Extends with Kovati OS backend API for all frontend operations.
 """
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 import subprocess
 import threading
@@ -46,6 +46,7 @@ from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
+from api.caller_left import CallerLeft, unless_gone
 from api import container_watch
 from api import job_watch
 from api import alert_ends
@@ -1826,17 +1827,19 @@ async def test_assistant_config(name: str, body: Optional[Dict] = None):
 
 
 @app.post("/api/assistant/chat")
-async def assistant_chat(body: Dict):
+async def assistant_chat(body: Dict, request: Request):
     """One user turn: body.messages is the [{role, content}] history, last one
     from the user. The assistant may call loadout tools; see api/assistant.py.
-    Activate/stop come back as `proposals` for the user to confirm."""
+    Activate/stop come back as `proposals` for the user to confirm. The turn stops
+    when the caller disconnects."""
     cfg = await asyncio.to_thread(assistant_api.load_config)   # the store lock: not on the loop
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg,
-                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
-                                        catalog, custom_loadouts.GPU_COUNT,
-                                        custom_loadouts.CARD_VRAM_GB)
+        return await unless_gone(request, assistant_api.chat(
+            body.get("messages"), cfg, _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
+            catalog, custom_loadouts.GPU_COUNT, custom_loadouts.CARD_VRAM_GB))
+    except CallerLeft:
+        return Response(status_code=499)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except assistant_api.AssistantUnavailable as e:

@@ -1,12 +1,11 @@
 """LLM trace and observability API endpoints."""
 
-import asyncio
 import json
 import logging
 import os
 import re
 from datetime import date
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -18,6 +17,7 @@ except ImportError:
 
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
+from .caller_left import CallerLeft, unless_gone
 from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .json_depth import MAX_DEPTH, TOO_DEEP, too_deep
@@ -229,38 +229,6 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
     return found, False, meta, read
 
 
-class _CallerLeft(Exception):
-    """The caller disconnected before the answer was ready."""
-
-
-async def _caller_gone(request: Request) -> None:
-    """Returns once the caller has disconnected (a GET has no body to read)."""
-    try:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-    except Exception as e:      # says nothing about the caller: never give up on it
-        logger.warning("traces: cannot watch for a disconnect: %s", type(e).__name__)
-        await asyncio.get_running_loop().create_future()
-
-
-async def _unless_gone(request: Request, work: Awaitable[Dict]) -> Dict:
-    """The result of `work`; _CallerLeft, with `work` cancelled (and the request
-    to Langfuse it was waiting for closed), once the caller has gone. A latency
-    filter can read 20 of Langfuse's pages, and a filter typed in the UI starts
-    a new search at each pause, cancelling the one before."""
-    answer = asyncio.ensure_future(work)
-    gone = asyncio.ensure_future(_caller_gone(request))
-    try:
-        await asyncio.wait((answer, gone), return_when=asyncio.FIRST_COMPLETED)
-        if not answer.done():
-            raise _CallerLeft()
-        return answer.result()
-    finally:
-        gone.cancel()
-        answer.cancel()     # if already done, this only keeps asyncio from logging it
-        await asyncio.wait((answer, gone))
-
-
 @router.get("/traces")
 async def get_traces(
     request: Request,
@@ -372,8 +340,10 @@ async def get_traces(
             }
 
     try:
-        return await _unless_gone(request, answer())
-    except _CallerLeft:
+        # A latency filter can read 20 of Langfuse's pages, and a filter typed in the UI
+        # starts a new search at each pause, cancelling the one before.
+        return await unless_gone(request, answer())
+    except CallerLeft:
         logger.info("traces: the caller left, search stopped")
         return Response(status_code=499)
     except HTTPException:
