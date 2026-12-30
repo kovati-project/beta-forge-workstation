@@ -26,12 +26,15 @@ Without FILEs, only regular files that resolve inside their directory are read,
 and linked subfolders are not followed; what is passed over is listed.
 A file larger than --max-file-mb, a PDF of more than --max-pages pages, or a text
 of more than --max-chunks chunks is passed over with a SKIP line and keeps its
-earlier version (0 turns a limit off). The text is chunked as it is embedded, so
-memory stays a few times the file's size.
+earlier version (0 turns a limit off). So is a file whose reading and chunking
+take longer than --max-file-seconds: that work is done in a child process, which
+is ended at the limit. The text is chunked as it is embedded, so memory stays a
+few times the file's size.
 Output is written line by line, also into a pipe or through ssh. If its reader goes
 away (| head, a closed connection), it goes to stderr or is dropped, and the run
 goes on; so it does after SIGHUP. Ctrl-C or SIGTERM stops the run with a short
-summary of what was done.
+summary of what was done; when stdout is no terminal, the summary goes to stderr
+as well, since a reader such as | tee gets the same Ctrl-C.
 
 Exit: 0 ok, 1 a service, package or collection is missing, a file was not ingested,
       the run was stopped, or none of the directories exists, 2 usage,
@@ -45,6 +48,7 @@ import codecs
 import io
 import itertools
 import json
+import multiprocessing
 import os
 import re
 import signal
@@ -90,11 +94,13 @@ PROBE_TEXT = "test"
 MAX_TIMEOUTS = 3
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
-# Defaults of --max-file-mb, --max-pages and --max-chunks. 5000 chunks are about
-# 2.3 million words, some 5000 requests to the embedding server.
+# Defaults of --max-file-mb, --max-pages, --max-chunks and --max-file-seconds. 5000
+# chunks are about 2.3 million words, some 5000 requests to the embedding server.
+# The seconds are for reading and chunking a file, not for embedding it.
 MAX_FILE_MB = 100
 MAX_PAGES = 2000
 MAX_CHUNKS = 5000
+MAX_FILE_SECONDS = 120
 # Words can be any length (minified code, base64, Chinese), and vllm-embed answers
 # HTTP 400 to more than --max-model-len 8192 tokens. Its BERT tokenizer makes at
 # most one token per character of the NFD form, plus 2 of its own, so this many
@@ -139,13 +145,14 @@ class Run:
     """What the files of one run share."""
 
     def __init__(self, max_file_mb: int = MAX_FILE_MB, max_pages: int = MAX_PAGES,
-                 max_chunks: int = MAX_CHUNKS):
+                 max_chunks: int = MAX_CHUNKS, max_file_seconds: int = MAX_FILE_SECONDS):
         self.client = QdrantClient(url=QDRANT_URL, timeout=QDRANT_TIMEOUT)
         self.failures = 0  # embeddings failed in a row
         self.timeouts = 0  # requests to Qdrant in a row not answered in time
         self.skipped = 0  # entries a directory run did not read
         self.over_limit = 0  # files passed over for a limit
         self.max_file_mb, self.max_pages, self.max_chunks = max_file_mb, max_pages, max_chunks
+        self.max_file_seconds = max_file_seconds
         # What a summary after Ctrl-C reports.
         self.done = self.chunks = self.failed = 0
         self.current: Optional[Path] = None  # the file being ingested
@@ -325,7 +332,8 @@ class IngestError(Exception):
     """A file that could not be ingested (completely)."""
 
 class OverLimit(IngestError):
-    """A file over --max-file-mb, --max-pages or --max-chunks: passed over, not read on."""
+    """A file over --max-file-mb, --max-pages, --max-chunks or --max-file-seconds: passed
+    over, not read on."""
 
 def read_bytes(path: Path, max_mb: int = 0) -> bytes:
     """Content of a regular file. Opened once, without blocking, and then checked, so
@@ -477,9 +485,68 @@ def read_text(filepath: Path, source: Optional[Path] = None) -> str:
     """Text of a file (source: where filepath leads, if the caller has resolved it)."""
     return "\n".join(read_parts(filepath, source))
 
+class ReadError(Exception):
+    """Any other error of the child process that read a file, by its message."""
+
 def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int]:
+    """The parts of a file's text and how many chunks they make, read in a child process
+    that is ended after run.max_file_seconds (0: read here, without a time limit)."""
+    limits = (run.max_file_mb, run.max_pages, run.max_chunks)
+    if not run.max_file_seconds:
+        return count_chunks(filepath, source, *limits)
+    # fork on Linux: the child needs nothing sent to it, and the script need not be
+    # importable by name. Elsewhere (Windows; macOS, where fork is not safe) the child
+    # starts anew and runs the script again.
+    context = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
+    receive, send = context.Pipe(duplex=False)
+    child = context.Process(target=read_in_child, args=(send, filepath, source, limits),
+                            daemon=True)
+    child.start()
+    send.close()  # now only the child holds it: if the child ends, the pipe does too
+    try:
+        # Waits for the start of the answer; the rest comes from a child that is done.
+        if not receive.poll(run.max_file_seconds):
+            raise OverLimit(f"took longer than {run.max_file_seconds} s, the limit of "
+                            "--max-file-seconds")
+        try:
+            output, (kind, *result) = receive.recv()
+        except EOFError:
+            kind, result, output = "ended", [], ""
+    finally:
+        receive.close()
+        if child.is_alive():
+            child.kill()
+        child.join()
+    sys.stdout.write(output)  # its NOTE lines
+    if kind == "ok":
+        parts, count = result
+        return parts, count
+    if kind == "ended":
+        raise IngestError(f"the process reading it ended without an answer (exit code "
+                          f"{child.exitcode})")
+    raise {"over": OverLimit, "ingest": IngestError, "error": ReadError}[kind](*result)
+
+def read_in_child(send, filepath: Path, source: Path, limits: Tuple[int, int, int]):
+    """read_chunked's child process: sends (its output, ("ok", parts, count)), or the
+    kind and message of the error."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is for the run; it ends this
+    set_signal("SIGTERM", signal.SIG_DFL)
+    sys.stdout = output = io.StringIO()
+    try:
+        result = ("ok", *count_chunks(filepath, source, *limits))
+    except OverLimit as e:
+        result = ("over", str(e))
+    except IngestError as e:
+        result = ("ingest", str(e))
+    except Exception as e:
+        result = ("error", one_line(e) or type(e).__name__)
+    send.send((output.getvalue(), result))
+    send.close()
+
+def count_chunks(filepath: Path, source: Path, max_file_mb: int = 0, max_pages: int = 0,
+                 max_chunks: int = 0) -> Tuple[List[str], int]:
     """The parts of a file's text and how many chunks they make. A PDF is read only
-    until it is found to make more than run.max_chunks."""
+    until it is found to make more than max_chunks."""
     parts = []
 
     def kept(texts):
@@ -488,10 +555,10 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
             yield text
 
     count = 0
-    for _ in iter_chunks(kept(read_parts(filepath, source, run.max_file_mb, run.max_pages))):
+    for _ in iter_chunks(kept(read_parts(filepath, source, max_file_mb, max_pages))):
         count += 1
-        if run.max_chunks and count > run.max_chunks:
-            raise OverLimit(f"more than {run.max_chunks} chunks, the limit of --max-chunks")
+        if max_chunks and count > max_chunks:
+            raise OverLimit(f"more than {max_chunks} chunks, the limit of --max-chunks")
     return parts, count
 
 def point_id(source: str, chunk_index: int) -> str:
@@ -825,6 +892,9 @@ def parse_args(argv=None):
                     help=f"pass over PDFs of more pages (default {MAX_PAGES}; 0: no limit)")
     ap.add_argument("--max-chunks", type=limit, default=MAX_CHUNKS, metavar="N",
                     help=f"pass over files of more chunks (default {MAX_CHUNKS}; 0: no limit)")
+    ap.add_argument("--max-file-seconds", type=limit, default=MAX_FILE_SECONDS, metavar="N",
+                    help="pass over files whose reading and chunking take longer "
+                         f"(default {MAX_FILE_SECONDS}; 0: no limit)")
     args = ap.parse_args(argv)
     if args.collection and not args.files:
         ap.error("--collection needs at least one FILE")
@@ -846,26 +916,41 @@ def stopped_summary(run: Optional[Run], why: str):
 class Output:
     """stdout that a reader who went away (`| head`, a closed ssh connection, a `| tee`
     stopped by Ctrl-C) cannot stop: the lines then go to stderr, and once that fails
-    too, nowhere. The files are ingested all the same."""
+    too, nowhere. The files are ingested all the same.
+
+    copy: also write to stderr while stdout is still used (the summary of a stop)."""
 
     def __init__(self, stream, fallback):
         self.stream = stream
         self.streams = [stream, fallback]
+        self.line = ""  # written since the last line end: a stream given up may have lost it
+        self.copy = False
 
     def write(self, text: str) -> int:
-        while self.streams:
+        self.send(text, lambda stream, lost: stream.write(lost + text))  # flushed at "\n"
+        if self.copy and len(self.streams) == 2:
             try:
-                return self.streams[0].write(text)  # a line is flushed as it ends
+                self.streams[1].write(text)
             except (OSError, ValueError):
-                self.drop()
+                pass
+        end = text.rfind("\n")
+        self.line = text[end + 1:] if end != -1 else self.line + text
         return len(text)
 
     def flush(self):
+        self.send("", lambda stream, lost: (stream.write(lost), stream.flush()))
+
+    def send(self, text: str, action):
+        """action(stream, lost) on the first stream that takes it. lost is the start of
+        the line in a stream that failed: what print wrote before the line end, which
+        is still in its buffer, so that the next stream gets the whole line."""
+        lost = ""
         while self.streams:
             try:
-                return self.streams[0].flush()
+                return action(self.streams[0], lost)
             except (OSError, ValueError):
                 self.drop()
+                lost = "" if self.copy else self.line  # a copy has it already
 
     def drop(self):
         """Give up the first stream. Its descriptor is pointed at the null device, so
@@ -880,6 +965,19 @@ class Output:
 
     def __getattr__(self, name):  # encoding and the like
         return getattr(self.stream, name)
+
+def summary_copy_wanted(stdout, stderr) -> bool:
+    """Whether a stop's summary goes to stderr as well: when stdout is no terminal. A
+    reader such as `| tee` or `| cat` gets the same Ctrl-C and is mostly gone before it
+    has passed the summary on; stderr then still reaches the terminal. Not when both
+    are the same file or pipe (2>&1), which would show it twice."""
+    try:
+        if stdout.isatty():
+            return False
+        out, err = os.fstat(stdout.fileno()), os.fstat(stderr.fileno())
+    except (OSError, ValueError, AttributeError):
+        return False
+    return (out.st_dev, out.st_ino) != (err.st_dev, err.st_ino)
 
 def set_signal(name: str, handler):
     """signal.signal for a signal this system may lack; returns the old handler or None."""
@@ -916,6 +1014,8 @@ def main(argv=None):
         old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
+            if isinstance(sys.stdout, Output):
+                sys.stdout.copy = summary_copy_wanted(stdout, sys.stderr)
             stopped_summary(runs[0] if runs else None, why)
         finally:
             signal.signal(signal.SIGINT, old_int)
@@ -952,7 +1052,7 @@ def ingest(args, runs: List[Run]):
     print("✓ Embedding server available")
     print("✓ Qdrant available\n")
     
-    run = Run(args.max_file_mb, args.max_pages, args.max_chunks)
+    run = Run(args.max_file_mb, args.max_pages, args.max_chunks, args.max_file_seconds)
     runs.append(run)
     try:
         if args.files:

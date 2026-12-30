@@ -10,7 +10,9 @@ Usage: python3 scripts/tests/test_ingest_documents.py      (exit 0 = all passed)
 import contextlib
 import importlib.util
 import io
+import itertools
 import json
+import multiprocessing
 import os
 import queue
 import re
@@ -136,6 +138,12 @@ def pypdf_stub(*pages):
 
 class Hung(BaseException):
     pass
+
+
+def end_process(pid):
+    """Kill a process that should have ended already."""
+    with contextlib.suppress(OSError):
+        os.kill(pid, signal.SIGKILL)
 
 
 class IngestTest(unittest.TestCase):
@@ -1262,13 +1270,13 @@ class IngestTest(unittest.TestCase):
     def test_pdf_of_too_many_pages_is_not_read(self):
         pypdf, read = self.pages_pdf(5)
         path = self.write("a.pdf", "%PDF-1.7")
-        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
-            rc, out = self.run_main(path, "--max-pages", "4")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):  # read here, to see the pages read
+            rc, out = self.run_main(path, "--max-pages", "4", "--max-file-seconds", "0")
             self.assertEqual(rc, 1, out)
             self.assertIn(f"SKIP {path}: 5 pages, more than --max-pages 4", out)
             self.assertEqual(read, [])
             self.assertEqual(self.store.count("documents"), 0)
-            rc, out = self.run_main(path, "--max-pages", "5")
+            rc, out = self.run_main(path, "--max-pages", "5", "--max-file-seconds", "0")
         self.assertEqual(rc, 0, out)
         self.assertEqual(read, [0, 1, 2, 3, 4])
 
@@ -1287,8 +1295,9 @@ class IngestTest(unittest.TestCase):
     def test_pdf_is_read_only_until_it_is_over_the_chunk_limit(self):
         pypdf, read = self.pages_pdf(1000, words=448)  # about a chunk a page
         sent = self.server()
-        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
-            rc, out = self.run_main(self.write("a.pdf", "%PDF-1.7"), "--max-chunks", "5")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):  # read here, to see the pages read
+            rc, out = self.run_main(self.write("a.pdf", "%PDF-1.7"), "--max-chunks", "5",
+                                    "--max-file-seconds", "0")
         self.assertEqual(rc, 1, out)
         self.assertIn("more than 5 chunks", out)
         self.assertLess(len(read), 10)
@@ -1318,6 +1327,108 @@ class IngestTest(unittest.TestCase):
         self.assertIn("Skipped for a limit: 1 (see the SKIP lines above)", out)
         self.assertEqual(self.texts("research"), ["small"])
 
+    def slow_pdf(self, work):
+        """pypdf whose extract_text writes the reading process's id to a file, then calls
+        work(); returns it and that file."""
+        pid = self.dir / f"reader-{len(list(self.dir.glob('reader-*')))}"
+
+        def extract_text():
+            pid.write_text(str(os.getpid()))
+            work()
+            return "late text"
+
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda data: Obj(pages=[Obj(extract_text=extract_text)])
+        return module, pid
+
+    def assert_ended(self, pid_file):
+        pid = int(pid_file.read_text())
+        self.assertNotEqual(pid, os.getpid())
+        with self.assertRaises(ProcessLookupError):  # ended, and waited for
+            os.kill(pid, 0)
+        self.assertEqual(multiprocessing.active_children(), [])
+
+    def test_file_that_takes_too_long_is_passed_over_and_the_run_goes_on(self):
+        old = self.write("a.pdf", "%PDF-1.7")
+        earlier = pypdf_stub(" ".join(f"old{i}" for i in range(449)))  # 2 chunks
+        with mock.patch.dict(sys.modules, {"pypdf": earlier}):
+            rc, out = self.run_main(old)
+        self.assertEqual((rc, self.versions_of("a.pdf")), (0, {0: "old", 1: "old"}), out)
+
+        def blocked():
+            time.sleep(600)
+
+        def busy():
+            sum(range(10 ** 15))
+
+        self.no_hang(60)
+        for work in (blocked, busy):
+            pypdf, pid = self.slow_pdf(work)
+            sent = self.server()
+            started = time.monotonic()
+            with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+                rc, out = self.run_main(old, self.write("b.md", "next"), "--max-file-seconds", "1")
+            self.assertLess(time.monotonic() - started, 30, out)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"SKIP {old}: took longer than 1 s, the limit of --max-file-seconds; "
+                          "not read on, any earlier version of it was left as it was", out)
+            self.assertIn("b.md: 1 chunks", out)
+            self.assertEqual(sent, ["next"])
+            self.assertEqual(self.versions_of("a.pdf"), {0: "old", 1: "old"})
+            self.assert_ended(pid)
+
+    def test_directory_run_counts_a_file_that_took_too_long(self):
+        (self.dir / "research").mkdir()
+        self.write_bytes("research/slow.pdf", b"%PDF-1.7")
+        self.write("research/small.md", "small")
+        pypdf, pid = self.slow_pdf(lambda: time.sleep(600))
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}), \
+                mock.patch.object(self.ingest, "MAX_FILE_SECONDS", 1):
+            rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("slow.pdf: took longer than 1 s", out)
+        self.assertIn("Skipped for a limit: 1 (see the SKIP lines above)", out)
+        self.assertEqual(self.texts("research"), ["small"])
+        self.assert_ended(pid)
+
+    def test_file_read_in_time_is_ingested_as_before(self):
+        pypdf, pid = self.slow_pdf(lambda: time.sleep(0.2))
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(path, "--max-file-seconds", "30")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts(), ["late text"])
+        self.assert_ended(pid)
+
+    def test_errors_and_notes_of_the_reading_process_are_shown(self):
+        broken = types.ModuleType("pypdf")
+        broken.PdfReader = mock.Mock(side_effect=ValueError("no xref table"))
+        for pages, message in ((pypdf_stub("half \ud800"), "NOTE"),
+                               (broken, "ERROR reading")):
+            path = self.write("a.pdf", "%PDF-1.7")
+            with mock.patch.dict(sys.modules, {"pypdf": pages}):
+                rc, out = self.run_main(path)
+            self.assertIn(f"{message} {path}", out)
+        self.assertIn(f"ERROR reading {path}: no xref table\n", out)
+
+    def test_reading_process_that_dies_fails_its_file_only(self):
+        pypdf, pid = self.slow_pdf(lambda: os._exit(3))
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(path, self.write("b.md", "next"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR {path}: the process reading it ended without an answer "
+                      "(exit code 3)", out)
+        self.assertEqual(self.texts(), ["next"])
+
+    def test_time_limit_has_a_default_and_refuses_bad_values(self):
+        self.assertEqual(self.ingest.parse_args([]).max_file_seconds,
+                         self.ingest.MAX_FILE_SECONDS)
+        self.assertGreater(self.ingest.MAX_FILE_SECONDS, 0)
+        for bad in ("-1", "x", "1.5"):
+            rc, out = self.run_main("a.md", "--max-file-seconds", bad)
+            self.assertEqual(rc, 2, out)
+
     def test_memory_stays_a_few_times_the_file_size(self):
         size = 4 * 1024 * 1024
         words = self.dir / "words.txt"
@@ -1330,11 +1441,13 @@ class IngestTest(unittest.TestCase):
         with mock.patch.object(self.store, "upsert", lambda collection_name, points:
                                written.append(len(points))), \
                 mock.patch.object(self.ingest.requests, "post", lambda *a, **k: small):
-            for path in (str(words), line):
+            # Read here, and in a child process: then this one holds only what it sent.
+            for path, seconds in itertools.product((str(words), line), ("0", "60")):
                 written.clear()
                 tracemalloc.start()
                 try:
-                    rc, out = self.run_main(path, "--max-chunks", "0")
+                    rc, out = self.run_main(path, "--max-chunks", "0",
+                                            "--max-file-seconds", seconds)
                     peak = tracemalloc.get_traced_memory()[1]
                 finally:
                     tracemalloc.stop()
@@ -1596,6 +1709,102 @@ finally:
         self.assertIn("=== Stopped by Ctrl-C ===", err)
         self.assertIn("Before that: 5 file(s) ingested (5 chunks)", err)
         self.assertNotIn("Traceback", err)
+
+    def run_stopped(self, stderr):
+        """CHILD stopped by Ctrl-C while it embeds its second file; returns its output."""
+        first, slow = self.write("a.md", "first"), self.write("b.md", "slow")
+        waiting = Path(tempfile.mkdtemp(dir=self.dir)) / "waiting"
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD, str(SCRIPT.parent / "tests"), str(waiting),
+             first, slow],
+            stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while not waiting.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGINT)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 130, out + (err or ""))
+        return out, err
+
+    def test_summary_of_a_stop_goes_to_stderr_too_when_stdout_is_no_terminal(self):
+        # | tee or | cat get the same Ctrl-C and mostly lose what is sent to them
+        out, err = self.run_stopped(subprocess.PIPE)
+        for stream in (out, err):
+            self.assertIn("=== Stopped by Ctrl-C ===", stream)
+            self.assertIn("Before that: 1 file(s) ingested (1 chunks)", stream)
+            self.assertIn("Run the same command again to finish.\n", stream)
+        self.assertNotIn("a.md: 1 chunks", err)  # only the summary
+        self.assertNotIn("Traceback", err)
+
+    def test_summary_of_a_stop_comes_once_when_stderr_is_stdout(self):
+        out, _ = self.run_stopped(subprocess.STDOUT)  # 2>&1
+        self.assertEqual(out.count("=== Stopped by Ctrl-C ==="), 1, out)
+        self.assertEqual(out.count("Run the same command again to finish."), 1, out)
+
+    def test_whole_line_goes_to_stderr_when_stdout_fails(self):
+        read, write = os.pipe()
+        os.close(read)  # the reader went away
+        stdout = io.TextIOWrapper(io.FileIO(write, "w"), line_buffering=True)
+        self.addCleanup(stdout.close)
+        stderr = io.StringIO()
+        out = self.ingest.Output(stdout, stderr)
+        print("  ERROR a.md: the first line after the reader went away", file=out)
+        print("next", file=out)
+        out.write("no line end yet")
+        out.flush()
+        self.assertEqual(stderr.getvalue(), "  ERROR a.md: the first line after the reader "
+                         "went away\nnext\nno line end yet")
+        class Gone(io.StringIO):
+            def flush(self):
+                raise BrokenPipeError(32, "Broken pipe")
+
+        stderr = io.StringIO()
+        out = self.ingest.Output(Gone(), stderr)
+        out.write("started, ")
+        out.flush()
+        self.assertEqual(stderr.getvalue(), "started, ")
+
+    CHILD_READING = """
+import signal, sys, time, types, os
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+ingest = t.load(t.Store())
+def extract_text():
+    Path(sys.argv[2]).write_text(str(os.getpid()))
+    time.sleep(600)
+pypdf = types.ModuleType("pypdf")
+pypdf.PdfReader = lambda data: t.Obj(pages=[t.Obj(extract_text=extract_text)])
+sys.modules["pypdf"] = pypdf
+ingest.main(sys.argv[3:])
+"""
+
+    def test_stop_while_a_file_is_read_ends_the_reading_process(self):
+        path = self.write("a.pdf", "%PDF-1.7")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        for sig, rc in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            pid_file = Path(tempfile.mkdtemp(dir=self.dir)) / "pid"
+            proc = subprocess.Popen(
+                [sys.executable, "-c", self.CHILD_READING, str(SCRIPT.parent / "tests"),
+                 str(pid_file), path],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            self.addCleanup(proc.kill)
+            deadline = time.monotonic() + 30
+            while not pid_file.exists() or not pid_file.read_text():
+                self.assertLess(time.monotonic(), deadline, "the file was not read")
+                time.sleep(0.05)
+            reader = int(pid_file.read_text())
+            self.addCleanup(end_process, reader)
+            proc.send_signal(sig)  # to the run only, not to its group as Ctrl-C would
+            out, _ = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, rc, out)
+            self.assertIn(f"While ingesting {path}", out)
+            self.assertNotIn("Traceback", out)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(reader, 0)
 
 
 if __name__ == "__main__":
