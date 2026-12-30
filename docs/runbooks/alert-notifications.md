@@ -45,11 +45,34 @@ default is `configs/alertmanager/alertmanager.yml`, and Alertmanager runs a copy
 it under `/data/loadout-manager/alertmanager/`
 ([configs/alertmanager/README.md](../../configs/alertmanager/README.md)).
 
-Sending runs in the background and cannot fail the Alertmanager webhook call. A
-delivery is tried up to 3 times in all for transient errors (5xx, 408, 429,
-connection problems) and only once for permanent ones (401, 403, 404,
-rejected SMTP login). The final failure is logged as an `alert_notify` event in
-the Dashboard activity feed, and shown by `GET /api/alerts/channels`.
+Sending runs in the background and cannot fail the Alertmanager webhook call. For
+transient errors (5xx, 408, 429, connection problems) a message is tried 3 times within
+about 12 seconds (longer when the channel doesn't answer at all), then after 1 and 2 more
+minutes, and from then on every 5 minutes for up to 24 hours. An attempt that takes longer
+than a minute is ended and counts as such an error. When any message gets through, the test
+message included, all that wait are sent at once. Permanent errors (401, 403, 404, rejected
+SMTP login) are not tried again. The activity feed on the Dashboard says when a channel
+starts to fail, when it works again, and when a message is lost (`alert_notify` events);
+the last result is shown by `GET /api/alerts/channels`.
+
+While a message waits:
+
+- Only the newest state of an alert is kept. If the alert ends before its start could be
+  sent, you get only the "resolved" message, never a "firing" after it. With
+  `ALERT_NOTIFY_RESOLVED=false` you then get nothing; the alert is in the history.
+- It is in `/data/loadout-manager/alert-queue.json`, so a restart doesn't lose it. While the
+  disk is full that file can't be written: a restart then can lose a message, or send one
+  again that is out of date.
+- A message that arrives more than a minute late starts with
+  `Sent late: this message is from <time> UTC`. That is when Alertmanager sent it: for a
+  reminder, the time of the reminder and not of the alert's start. The JSON format has no
+  such line, but each alert's `startsAt`.
+- If `GET /api/alerts/channels` shows an `error` for the channel (settings that can't be used, such as
+  an unreadable or empty `_FILE`), its messages are kept in the same way. Correct the settings and
+  recreate loadout-manager within 24 hours, and they are sent. A token or URL that the
+  other side refuses (401, 404) is a permanent error: those messages are lost.
+- At most 100 messages wait for each channel.
+
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.
 
@@ -79,7 +102,7 @@ docker compose -f docker/compose.loadout.yml up -d loadout-manager
 
 Any secret can instead be a file: set `<NAME>_FILE` to a path as seen inside the
 container (`/data/loadout-manager/` is mounted from the host) and the file wins
-over `<NAME>`. If a `_FILE` path is set but unreadable, the channel is reported
+over `<NAME>`. If a `_FILE` path is set but the file is unreadable or empty, the channel is reported
 as not configured and nothing is sent; it never falls back to sending without
 the credential.
 
@@ -156,9 +179,9 @@ One mail is sent per notification, with the alert names in the subject.
 If the mail server refuses some of the recipients, the others still get the mail, and
 the last result is a failure with the number, for example
 `1 of 3 recipients not reached (SMTP 550)`. The addresses are not shown. A temporary
-refusal (4xx) is tried twice more within about 12 seconds, only for the recipients that
-don't have the mail yet. A server that wants a longer wait (greylisting) still ends in a
-failure.
+refusal (4xx) is tried again like any transient error, only for the recipients that
+don't have the mail yet, so a server that wants a wait first (greylisting) gets it. After
+a restart in between, the mail goes to all recipients again.
 
 ### API (pull)
 

@@ -306,6 +306,81 @@ gets Caddy's `SAMEORIGIN` unless its frame rule is turned off here too.
 `loadout-manager/tests/test_caddy_security_headers.py` expects the rules as they are in the
 repo. If you commit one of these changes, change that test with it.
 
+## Time limits
+
+Set in the global block of `Caddyfile.security`, except the sign-in check's, which is in
+`(authentik_forward_auth)`.
+
+| What is waited for | Limit | Setting |
+|---|---|---|
+| A client that stops sending its upload | 10 min | `servers { timeouts { read_body_idle } }` |
+| A client that stops taking an answer, for example a paused download | 1 h | `servers { timeouts { write_idle } }` |
+| The request headers | 1 min | Caddy's default |
+| Authentik's answer to the sign-in check | 90 s | `response_header_timeout` on `forward_auth` |
+| Open requests when Caddy stops or restarts | 5 s | `grace_period` |
+
+The first two count only the time in which nothing gets through, on each read or write. A
+large upload or download that keeps moving, a quiet SSE stream, a WebSocket and a slow
+model answer are not cut by them, however long they take. Caddy sets no limit on how long
+an app takes to answer. The apps behind it may have limits of their own.
+
+So a client that stalls in an upload is held for 10 minutes before it is let go, and one
+that does not read its answer for 1 hour, each with its connection to the app. Caddy's
+default for both is 1 minute.
+
+**Authentik accepts the connection but does not answer.** Every page behind sign-in loads
+for 90 s, then shows an empty `504`. Access stays refused, and recovers as soon as
+Authentik answers. `docker logs caddy` says `timeout awaiting response headers`; look at
+`docker logs authentik`. An app that is merely down gives an empty `502` at once.
+
+**Stop and restart.** Caddy stops accepting connections, waits up to 5 s for open requests
+and exits, which cuts what is still running (uploads and streams included). It has to be
+below Docker's stop time (10 s).
+
+**Reload.** `caddy reload` with an unchanged file does nothing. With a changed file,
+uploads, downloads, SSE streams and requests waiting for their answer go on until they are
+done, but **every open WebSocket is closed at once** (code 1001): Jupyter kernels and
+terminals, the n8n editor's push channel, Open WebUI, OpenHands, ComfyUI and Loadout live
+views drop, and rely on the page to reconnect. So reload when a dropped terminal does not
+matter. If a request from before the reload outlives the 5 s, Caddy logs an error,
+`server graceful shutdown 5s timeout`; nothing was cut.
+
+`loadout-manager/tests/test_caddy_time_limits.py` runs the file under a real Caddy and checks
+these numbers.
+
+## What the logs leave out
+
+The access log (`/var/log/caddy/access.log`, every site with `import access_log`) and Caddy's
+own log (`docker logs caddy`) write `REDACTED` in place of:
+
+* **Headers,** of a request or an answer: `Authorization`, `Proxy-Authorization`, `Cookie`
+  and `Set-Cookie` (Caddy does this itself), and `X-API-Key`, `X-N8N-API-KEY`, `Api-Key`,
+  `Apikey`, `X-Api-Token`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Access-Token`,
+  `Private-Token`, `X-Gitlab-Token`, `X-Webhook-Secret`, `X-Session-API-Key`,
+  `X-App-Passport`, `X-Amz-Security-Token`, `Sec-WebSocket-Protocol` and the CSRF token
+  headers. Those with a `-` also when written with `_`, `Set-Cookie` aside.
+* **Query and fragment values** of parameters named like a credential (`token`, `code`,
+  `state`, `sign`, `key`, `api_key`, `password`, `session_id`, `sid`, `cookie`, `otp`,
+  anything with `token` or `secret` in the name, ...), in any letter case.
+* **A user name and password** written into an address (`http://user:password@host`).
+* **Dify's URL secrets:** the id or code after `/e/`, `/triggers/...` and `/mcp/...`. This goes
+  by the path, so the same paths on another hostname are treated alike.
+
+That holds for the request URI and for the headers that repeat a URL (`Referer`,
+`X-Forwarded-Uri`, `X-Original-Url`, `X-Original-Uri`, `X-Authentik-Redirect-Uri`,
+`Dify-Hook-Url`, the response's `Location`, `Content-Location` and `Refresh`).
+Method, host, the rest of the path, status, size, duration and client address are logged as
+before, in the same JSON fields.
+
+When reading a log: a value that is or carries an escaped URL or query is replaced as a
+whole, because what is inside cannot be told apart. That includes some harmless ones, such
+as a value starting with `%2F` or containing `%3D` (a Grafana query with a label filter).
+
+Anything else is written as the client or the app sent it. A new credential header goes in
+`(log_filter)`, a new parameter name in the first expression of `(log_redact_url)`, both at
+the top of `Caddyfile.security`. A new site gets `import access_log`, not a `log` block of its
+own. `loadout-manager/tests/test_caddy_log_fields.py` checks all of this with made-up values.
+
 ## One-time host steps
 
 Do these in this order. The Caddyfile can be deployed first. The app hostnames need step 1,
@@ -343,6 +418,8 @@ Langfuse's `/api/public`) do not need step 2.
    sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile     # cp keeps the bind-mounted inode
    docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
    ```
+   A reload with a changed file closes every open WebSocket (Jupyter terminals, live
+   views); uploads, downloads and streams go on. See [Time limits](#time-limits).
 
 4. **Recreate the services whose env changed** (their config is read at start):
    `grafana`, `prometheus`, `alertmanager` (`docker compose -f docker/compose.monitoring.yml up -d`),
