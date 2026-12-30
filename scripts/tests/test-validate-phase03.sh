@@ -65,6 +65,7 @@ echo "docker \$*" >> "$LOG"
 case "\$*" in
   "ps --format {{.Names}}") for n in \${STUB_RUNNING:-}; do echo "\$n"; done ;;
   "ps -aq") [ "\${STUB_OLLAMA:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
+  "ps -q") ;;   # the script asks Docker first
   "inspect --type container ollama") [ "\${STUB_OLLAMA:-0}" = 1 ] && { echo '[{}]'; exit 0; }; echo '[]'; exit 1 ;;
   "inspect ollama") { [ "\${STUB_OLLAMA:-0}" = 1 ] || [ "\${STUB_OLLAMA_OTHER:-0}" = 1 ]; } && { echo '[{}]'; exit 0; }; exit 1 ;;
   # As the real container: compose sets no CUDA_VISIBLE_DEVICES for pair A.
@@ -149,9 +150,9 @@ check "an ollama image or volume is not an ollama container" says "✓ Ollama co
 check "  exit 0"                               rc_is 0
 
 run STUB_DOCKER_DOWN=1
-check "docker daemon down: the 3 docker checks fail" crosses 3
+check "docker daemon down: the 3 docker checks fail, and the line that says why" crosses 4
 check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
-check "  exit 3"                               rc_is 3
+check "  exit 4"                               rc_is 4
 
 # docker missing: a PATH without any docker (bash runs by its full path).
 NODOCKER="$WORK/nodocker"
@@ -167,10 +168,10 @@ OUT=$(env -i HOME="$WORK/home" PATH="$NODOCKER" LOADOUT_STATE_FILE="$WORK/state.
     "$BASH_BIN" "$REPO/scripts/validate-phase03.sh" 2>&1 </dev/null)
 RC=$?
 OUT=$(plain <<<"$OUT")
-check "docker missing: the 3 docker checks fail" crosses 3
+check "docker missing: the 3 docker checks fail, and the line that says why" crosses 4
 check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
-check "  still prints the summary"             says "Result: 4 passed, 3 failed"
-check "  exit 3"                               rc_is 3
+check "  still prints the summary"             says "Result: 4 passed, 4 failed"
+check "  exit 4"                               rc_is 4
 
 rm -rf "${DATA:?}/models/hf-cache"
 run

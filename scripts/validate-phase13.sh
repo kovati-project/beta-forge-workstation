@@ -22,6 +22,11 @@ Environment:
 
 Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
 argument.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -43,6 +48,7 @@ source "$REPO_ROOT/scripts/lib/caddy-ca.sh"          # caddy_ca_state
 source "$REPO_ROOT/scripts/lib/caddy-checks.sh"      # check_container, check_authentik_ready, check_caddy
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"   # time limit, Ctrl-C, docker_ask
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -72,8 +78,7 @@ echo ""
 
 # A tool that does not answer says nothing about what it was asked: still a failed
 # check, but not one that reports a container down or a file broken.
-DOCKER_ANSWERS=1
-docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
+docker_ask || check_fail "$DOCKER_WHY"
 COMPOSE_ANSWERS=1
 docker compose version >/dev/null 2>&1 || COMPOSE_ANSWERS=0
 
