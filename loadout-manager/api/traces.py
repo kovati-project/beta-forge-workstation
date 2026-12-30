@@ -1,5 +1,6 @@
 """LLM trace and observability API endpoints."""
 
+import asyncio
 import json
 import logging
 import os

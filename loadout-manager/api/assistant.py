@@ -1382,21 +1382,20 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
     history = _sanitize_history(messages)
     self_info = resolve_self(cfg, catalog)
     refusal = switch_refusal(self_info, catalog)
-    if not cfg.get("model"):
-        if cfg.get("provider") == "bedrock":
-            raise ValueError("This Bedrock config has no model. Enter a model or inference "
-                             "profile ID in the assistant settings.")
-        models = await list_models(cfg)
-        if not models:
-            raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
-        cfg = {**cfg, "model": models[0]}
-
     convo = [{"role": "system",
               "content": _system_prompt(catalog, self_info, refusal, gpu_count, card_gb)},
              *history]
     actions: List[Dict] = []
     proposals: List[Dict] = []
     try:
+        if not cfg.get("model"):
+            if cfg.get("provider") == "bedrock":
+                raise ValueError("This Bedrock config has no model. Enter a model or inference "
+                                 "profile ID in the assistant settings.")
+            models = await list_models(cfg)
+            if not models:
+                raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
+            cfg = {**cfg, "model": models[0]}
         reply = await _steps(cfg, convo, ops, refusal, actions, proposals)
     except asyncio.CancelledError:
         for proposal in proposals:

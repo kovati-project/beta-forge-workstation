@@ -95,11 +95,54 @@ def test_nothing_more_happens_once_the_caller_has_gone(outside, monkeypatch, cap
 
 def test_what_it_proposed_is_withdrawn(outside, monkeypatch, caplog):
     lm = outside
+    other = lm.main.assistant_api.create_proposal("stop", None, "from another tab")
     with caplog.at_level(logging.INFO, logger="api.assistant"):
         _leave(lm, monkeypatch, [[_call("activate_loadout", {"name": "image-studio"})], "press Confirm"],
                leave_at=2)
-    assert lm.main.assistant_api._proposals == {}
+    assert list(lm.main.assistant_api._proposals) == [other["id"]]
     assert "already done: nothing" in caplog.text
+
+
+def test_leaving_while_the_model_list_is_read_is_logged_too(outside, monkeypatch, caplog):
+    a = outside.main.assistant_api
+
+    async def run():
+        asked = asyncio.Event()
+
+        async def list_models(cfg):
+            asked.set()
+            await asyncio.sleep(HANG)
+        monkeypatch.setattr(a, "list_models", list_models)
+        turn = asyncio.ensure_future(a.chat(
+            [{"role": "user", "content": "hi"}],
+            {**a.default_config(), "base_url": "https://api.example.com/v1", "model": ""},
+            None, {}, 4, 24))
+        await asyncio.wait({asked_task := asyncio.ensure_future(asked.wait()), turn}, timeout=HANG,
+                           return_when=asyncio.FIRST_COMPLETED)
+        asked_task.cancel()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    with caplog.at_level(logging.INFO, logger="api.assistant"):
+        asyncio.run(run())
+    assert "turn stopped; already done: nothing" in caplog.text
+
+
+def test_a_fault_of_the_watcher_does_not_stop_the_work(caplog):
+    from api.caller_left import unless_gone
+
+    class Request:
+        url = type("Url", (), {"path": "/x"})
+
+        async def receive(self):
+            raise RuntimeError("no more messages")
+
+    async def work():
+        await asyncio.sleep(0.05)
+        return {"ok": True}
+
+    assert asyncio.run(unless_gone(Request(), work())) == {"ok": True}
+    assert "/x: cannot watch for a disconnect: RuntimeError" in caplog.text
 
 
 def test_a_caller_that_waits_gets_the_whole_turn(outside, monkeypatch):
