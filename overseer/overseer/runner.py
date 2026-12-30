@@ -20,7 +20,7 @@ from .config import Config
 from .digest import (IDLE_STATES, Flags, Signals, is_pause, is_sent_message, is_state, one_line, redact,
                      render, scan, visible)
 from .openhands import UnusableAnswer
-from .report import UNREAD, Changes, compose, file_line, read_changes, short_report
+from .report import UNREAD, Changes, compose, file_line, file_list, read_changes, short_report
 from .store import Store
 from .supervisor import REVIEW_TIMEOUT, Decision, ModelRefused, ModelUnreachable, ReviewInput
 
@@ -63,6 +63,9 @@ STOP_CHECK_SECONDS = 3    # a stop takes effect within this long during a backof
 # still be working, so a stop waits no longer than this. After `done` it has finished.
 REPORT_SECONDS = 5
 REPORT_DONE_SECONDS = 20
+# For the events of the last seconds, read once the agent is stopped: from a file store.
+LAST_EVENTS_SECONDS = 2
+CLOSED_UNREAD = "the conversation was closed, and reading it can start its sandbox again"
 # The database cannot be used (disk full, locked, read-only): the call that failed is
 # tried again after this many seconds, doubling.
 DB_BACKOFF = 1
@@ -703,8 +706,12 @@ class TaskRun:
         # For the report: what a conversation changed, read before it is stopped, and the
         # commands flagged in all of the run, reviewed or not.
         self.changes: Changes | None = None
+        # (conversation, lines) as last read for a digest or review: for when that fails.
+        self.seen_files: tuple[str, list[str]] | None = None
+        self.closed: str | None = None  # a conversation known to be closed: it is not read
         self.flagged = Flags()
         self.flags_before = False  # resumed: those of earlier conversations are not in it
+        self.flags_missed = False  # the events of its last seconds could not be read
         self.oh_errors = 0    # OpenHands errors in a row
         self.undelivered = 0  # tries in a row to carry out a decision that failed
         self.delivery: Delivery | None = None  # as in the store: a decision being carried out
@@ -922,6 +929,10 @@ class TaskRun:
         before = self.changes if self.changes and self.changes.cid == cid else None
         if cid == self.stopped or (before and before.final):
             return
+        if cid == self.closed:  # asking could start its old sandbox again
+            if before and before.files is not None:
+                before.stale = CLOSED_UNREAD
+            return
         got, hurry = Changes(cid), None
         try:
             async with asyncio.timeout(seconds) as limit:
@@ -936,8 +947,22 @@ class TaskRun:
         if got.files is None:
             got.why = got.why or "no answer in time"
             log.warning("task %s: the changed files could not be read for the report: %s", self.tid, got.why)
-        if got.files is not None or before is None:  # an earlier reading is better than none
+        if got.files is not None or before is None or before.files is None:
             self.changes = got
+        else:  # an earlier reading is better than none, but the agent may have gone on since
+            before.stale = got.why
+
+    async def _read_last_events(self, cid: str) -> None:
+        """What the agent did since the last poll, so that the report lists the commands flagged
+        in that too. OpenHands answers from its file store and starts nothing for it."""
+        if self.rebuild:  # none were read at all, which the report says
+            return
+        try:
+            async with asyncio.timeout(LAST_EVENTS_SECONDS):
+                self._add_events(await self.oh.events_since(cid, self.seen_id), self.ov.clock())
+        except Exception as e:  # noqa: BLE001 - it must not fail the end
+            self.flags_missed = True
+            log.warning("task %s: its last events could not be read: %s", self.tid, type(e).__name__)
 
     async def _hurry(self, limit: asyncio.Timeout) -> None:
         await self.stop_event.wait()
@@ -1051,10 +1076,14 @@ class TaskRun:
             # From memory where possible: the agent is stopped before the database is needed.
             cid = self.live or (await db(self.store.task, self.tid))["conversation"]
             seconds = REPORT_DONE_SECONDS if status == "done" else None
-            if stop_conversation and cid and not await self._stop_once(cid, seconds):
-                await db(self.ov.remember_unstopped, cid)
-                self.ov.stop_leftovers_later()
-                reason += "; its conversation could not be stopped yet, retrying"
+            if stop_conversation and cid:
+                stopped = await self._stop_once(cid, seconds)
+                if not stopped:
+                    await db(self.ov.remember_unstopped, cid)
+                    self.ov.stop_leftovers_later()
+                    reason += "; its conversation could not be stopped yet, retrying"
+                await self._read_last_events(cid)
+                self.flags_missed = self.flags_missed or not stopped  # it may still be working
             await self._drop_review(f"the run ended ({status})")  # after the agent is stopped
             row = await db(self.store.task, self.tid)
             recorded, fields = row["conversation"], {"delivery": None}
@@ -1080,7 +1109,7 @@ class TaskRun:
             self.ov.unrecorded = True
             log.error("task %s: its end cannot be recorded, the database is damaged: %s", self.tid, e)
         self.ended = True
-        self.changes = None  # ended runs stay in `runs`; their diffs need not
+        self.changes = self.seen_files = None  # ended runs stay in `runs`; these need not
         self.due_event.set()  # wake anyone waiting on a digest
         log.info("task %s ended: %s (%s)", self.tid, status, one_line(redact(reason)))
 
@@ -1155,7 +1184,9 @@ class TaskRun:
         if self.rebuild:
             await self._rebuild(cid, t["last_event_id"], now)
             self.rebuild = False
-        new = await self.oh.events_since(cid, self.seen_id)
+        self._add_events(await self.oh.events_since(cid, self.seen_id), now)
+
+    def _add_events(self, new: list[dict], now: float) -> None:
         if new:
             flagged = len(self.sig.risky)
             scan(new, self.sig)
@@ -1583,13 +1614,24 @@ class TaskRun:
         return False
 
     async def _status(self, cid: str) -> str:
-        """The conversation's status; one that OpenHands does not have is STOPPED."""
+        """The conversation's status; one that OpenHands does not have is STOPPED. Notes
+        whether OpenHands said that it is closed."""
         try:
-            return (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
+            info = await self.oh.conversation(cid)
         except httpx.HTTPStatusError as e:
             if e.response.status_code not in (404, 410):
                 raise
+            self.closed = cid
             return "STOPPED"
+        # null: no such conversation, or one that 0.59 failed to say anything about.
+        if not info:
+            return "STOPPED"
+        status = info.get("status", "STOPPED")
+        if info.get("status") in CLOSED:
+            self.closed = cid
+        elif self.closed == cid:  # started again from elsewhere
+            self.closed = None
+        return status
 
     async def _end_paused(self, reason: str) -> bool:
         await self._end("stopped", reason, "limit", stop_conversation=True)
@@ -1782,6 +1824,8 @@ class TaskRun:
             return True
         await self.oh.send_message(cid, text)
         dv.out = True
+        if self.closed == cid:  # it took a message: it runs again
+            self.closed = None
         # At once: the records may have to wait for the database, and the agent works now.
         self._release_pause(dv)
         if dv.source == "operator":
@@ -1857,7 +1901,11 @@ class TaskRun:
         except httpx.HTTPError as e:
             log.warning("task %s: the changed files could not be read: %s", self.tid, redact(repr(e)))
             return None
-        return None if changes is None else [file_line(c) for c in changes]
+        if changes is None:
+            return None
+        if not self.ended:  # kept, shortened, for a report that cannot read the list itself
+            self.seen_files = (cid, file_list(changes))
+        return [file_line(c) for c in changes]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -1917,6 +1965,7 @@ class TaskRun:
             if self.changes and self.changes.cid == old:
                 self.changes.final = True
         dv.stopped = True
+        await self._read_last_events(old)
         token = await asyncio.to_thread(self.ov.mint_token)
         handoff = (
             f"{d.message_to_agent.strip()}\n\n"
@@ -2017,11 +2066,17 @@ class TaskRun:
         try:
             records = await self.ov.db(self.store.decisions, self.tid)
             changes = self.changes if self.changes and self.changes.cid == cid else None
+            unread = "it was not read" if cid else "no conversation was running"
+            if cid and cid == self.closed:
+                unread = CLOSED_UNREAD
+            older = self.seen_files[1] if self.seen_files and self.seen_files[0] == cid else None
+            missing = [note for note, applies in (
+                ("(those of conversations before a restart are not listed)", self.flags_before),
+                ("(what was run in the last seconds may be missing)", self.flags_missed)) if applies]
             return compose(
                 self.tid, status, reason, task, records, self.cfg.max_steers,
-                None if self.rebuild else self.flagged.listed(),
-                "(those of conversations before a restart are not listed)" if self.flags_before else "",
-                changes, "it was not read" if cid else "no conversation was running")
+                None if self.rebuild else self.flagged.listed(), "\n".join(missing),
+                changes, unread, older)
         except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
             raise
         except Exception:  # noqa: BLE001

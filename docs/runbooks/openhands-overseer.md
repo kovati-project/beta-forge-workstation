@@ -87,16 +87,31 @@ notes and the last review, the steers, the flagged commands, the changed files a
 diffs. This holds for `done` and `stop`, a limit, a failure and a `stop <id>`.
 
 - The files are read before the conversation is stopped, because a stopped one cannot
-  be asked without starting its sandbox again. This takes at most 5 seconds (20 after
-  `done`, when the agent has finished), so a `stop` can take that much longer. The run
-  ends all the same: a list that was not read is shown as `could not be read`, with the
-  reason, and diffs as `N of M diffs could not be read`. `(none)` means an empty list was
-  read.
+  be asked without starting its sandbox again. OpenHands runs one action at a time, so
+  while the agent's command runs, the git call waits behind it. **For an agent that is
+  stopped while busy this is the normal case:** the read is given up after 5 seconds (20
+  after `done`, when the agent has finished), so a `stop` can take up to 5 seconds to
+  stop the agent.
+- The run ends all the same: a list that was not read is shown as `could not be read`,
+  with the reason. Below it is the list that an earlier review or digest of the same
+  conversation was given, if one was, marked as older: it may be out of date and has no
+  diffs. Diffs that could not be read are counted (`N of M diffs could not be read`).
+  `(none)` means an empty list was read.
+- A conversation that is known to be closed (its status was seen to be `STOPPED`,
+  `ARCHIVED` or `ERROR`, or OpenHands no longer has it) is not read, because that can
+  start its old sandbox again. The report says so and shows the older list.
+- Once the agent is stopped, its events are read once more, for at most 2 seconds, so
+  that a command it ran since the last poll is flagged too. If that fails, or the
+  conversation could not be stopped, the report says that what was run in the last
+  seconds may be missing.
 - The list is what OpenHands shows for the git repositories in the workspace. Files
   outside a repository are not in it, and the workspace is shared, so changes of earlier
   tasks can be.
-- At most 500 files are listed by name and about 40,000 characters of diffs are kept. A
-  file whose old and new text exceed 400,000 characters together is not compared.
+- At most 500 files are listed by name, in at most 20,000 characters, and about 40,000
+  characters of diffs are kept. A file whose old and new text exceed 400,000 characters
+  together is not compared. A file name over 200 characters, a reason over 2,000 and
+  notes over 10,000 are shortened, which says how many characters are left out. A report
+  stays under 100,000 characters.
 - A run that ends without a conversation, such as a queued task you stop, says that none
   was running. After a restart, the flagged commands of an escalated run's earlier
   conversations are not listed. A task whose end an older version recorded without a

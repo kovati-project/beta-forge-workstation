@@ -12,11 +12,16 @@ from overseer.runner import START_KEY, UNSTOPPED_KEY
 from overseer.supervisor import ReviewInput, SupervisorError, render_review
 
 from conftest import decision, ev, make_config, state
+from test_apply_once import closes_on_stop
 from test_keeps_going import READS, WRITES, Disk, actions, after, finish, restart, until
 from test_review_wait import UNREACHABLE, Model
 
 TASK = "Create hello.py that prints hello, with a test."
 UNREAD = "(could not be read)"
+OLDER = "Older list, from the last review; it may be out of date:"
+CLOSED = "(could not be read: the conversation was closed, and reading it can start its sandbox again)"
+NOT_READ = "(could not be read: the run ended before its events were read)"
+MISSED = "(what was run in the last seconds may be missing)"
 WORK = [state(1, "running"), ev(2, "run", args={"command": "python hello.py"}),
         ev(3, "obs:run", extras={"metadata": {"exit_code": 0}}, content="hello")]
 ASK = [ev(4, "message", args={"content": "Should I add tests?"}), state(5, "awaiting_user_input")]
@@ -329,7 +334,7 @@ async def test_a_stop_cuts_the_longer_reading_after_done_short(harness, monkeypa
     assert await ov.stop_task(tid)
     [t] = await finish(ov, tid)
     assert t["status"] == "done" and oh.stopped == ["c1"]
-    assert section(t["report"], "Changed files") == "(could not be read: no answer in time)"
+    assert section(t["report"], "Changed files") == f"(could not be read: no answer in time)\n{OLDER}\n- A hello.py"
 
 
 @pytest.mark.asyncio
@@ -423,7 +428,8 @@ async def test_an_unread_list_of_files_is_not_none(harness, answer):
             raise httpx.ConnectError("refused", request=request)
         if answer == "page":
             return httpx.Response(200, text="<html>")
-        return httpx.Response(200, json=None) if answer == "null" else httpx.Response(answer, json={})
+        # `json=None` would send no body at all, which is another case
+        return httpx.Response(200, content=b"null") if answer == "null" else httpx.Response(answer, json={})
 
     real = OpenHands("http://oh", transport=httpx.MockTransport(handler), retry_delays=(0, 0))
     ov, oh, sup, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
@@ -434,6 +440,8 @@ async def test_an_unread_list_of_files_is_not_none(harness, answer):
     prompt = review_prompt(sup.reviews[0].changed_files)
     assert f"<changed_files>\n{UNREAD}\n</changed_files>" in prompt
     assert t["status"] == "done" and section(t["report"], "Changed files").startswith("(could not be read: ")
+    if answer == "null":  # an answer without a list, not one that is retried as unusable
+        assert section(t["report"], "Changed files") == "(could not be read: OpenHands answered with an error)"
 
 
 @pytest.mark.asyncio
@@ -569,3 +577,310 @@ async def test_a_start_without_an_answer_is_looked_for_after_the_last_task(harne
     await until(lambda: oh.stopped)
     assert oh.stopped == ["c1"]
     await until(lambda: not ov.store.get_meta(UNSTOPPED_KEY) and not ov.store.get_meta(START_KEY))
+
+
+# ── a busy agent: the list an earlier review was given ──────────────────────
+
+async def review_is_due(ov, tid):
+    await asyncio.wait_for(ov.runs[tid].due_event.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["hangs", "fails", "error"])
+@pytest.mark.parametrize("files, listed", [([{"status": "A", "path": "hello.py"}], "- A hello.py"),
+                                           ([], "(it was empty then)")])
+async def test_an_older_list_is_shown_as_older(harness, mode, files, listed):
+    ov, oh, _, _ = harness(None, scripts=[[WORK, ASK]])
+    oh.changes = files
+    tid = ov.submit(TASK)
+    await review_is_due(ov, tid)
+    await ov.digest(tid)
+    watch_git(oh, mode)
+    assert await ov.stop_task(tid)
+    [t] = await finish(ov, tid)
+    why, *older = section(t["report"], "Changed files").split("\n")
+    assert why.startswith("(could not be read: ") and older == [OLDER, listed]
+
+
+@pytest.mark.asyncio
+async def test_an_ended_run_keeps_no_list_also_from_a_digest_that_answers_late(harness):
+    ov, oh, _, _ = harness(None, scripts=[[WORK, ASK]])
+    tid = ov.submit(TASK)
+    await review_is_due(ov, tid)
+    changes, asked, answer = oh.git_changes, [], asyncio.Event()
+
+    async def first_is_slow(cid):
+        asked.append(cid)
+        if len(asked) > 1:
+            raise httpx.ConnectError("busy")
+        await answer.wait()
+        return await changes(cid)
+
+    oh.git_changes = first_is_slow
+    run = ov.runs[tid]
+    digest = asyncio.create_task(ov.digest(tid))
+    await until(lambda: asked)
+    assert await ov.stop_task(tid)
+    await finish(ov, tid)
+    answer.set()
+    assert (await digest)["changed_files"] == ["A hello.py"]
+    assert run.seen_files is None and run.changes is None
+
+
+@pytest.mark.asyncio
+async def test_the_list_a_model_review_was_given_is_kept(harness):
+    ov, oh, _, _ = harness([decision("stop")], scripts=[[WORK, ASK]])
+    changes, asked = oh.git_changes, []
+
+    async def once(cid):
+        asked.append(cid)
+        if len(asked) > 1:
+            raise httpx.ConnectError("busy")
+        return await changes(cid)
+
+    oh.git_changes = once
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert section(t["report"], "Changed files") == (
+        f"(could not be read: ConnectError)\n{OLDER}\n- A hello.py")
+
+
+@pytest.mark.asyncio
+async def test_the_list_of_an_earlier_conversation_is_not_shown(harness):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("stop")],
+                           scripts=[[WORK, ASK], [[state(1, "running")], FINISH]])
+    changes = oh.git_changes
+
+    async def first_only(cid):
+        if cid != "c1":
+            raise httpx.ConnectError("busy")
+        return await changes(cid)
+
+    oh.git_changes = first_only
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert len(oh.created) == 2
+    assert section(t["report"], "Changed files") == "(could not be read: ConnectError)"
+
+
+@pytest.mark.asyncio
+async def test_a_worse_second_reading_keeps_the_first_marked_older(harness):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it.")], scripts=[[WORK, ASK]])
+    changes, diff, stop, asked = oh.git_changes, oh.git_diff, oh.stop, []
+
+    async def twice(cid):  # for the review, and before the first try to stop it
+        asked.append(cid)
+        if len(asked) > 2:
+            raise httpx.ConnectError("busy")
+        return await changes(cid)
+
+    async def refused(cid):
+        raise httpx.ConnectError("OpenHands is restarting")
+
+    oh.git_changes, oh.git_diff, oh.stop = twice, diff, refused
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    oh.stop = stop
+    await until(lambda: not ov.store.get_meta(UNSTOPPED_KEY))
+    assert t["status"] == "failed" and len(asked) > 2
+    files = section(t["report"], "Changed files")
+    assert files == ("(could not be read: ConnectError)\nOlder, read at an earlier try to stop it; "
+                     "the list and the diffs below may be out of date:\n- A hello.py")
+    assert "+print('hello')" in t["report"]
+
+
+# ── a conversation known to be closed is not read ───────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["STOPPED", "ERROR", 404, None])
+async def test_a_paused_task_whose_conversation_closed_is_not_read(harness, answer):
+    ov, oh, _, clock = harness([], scripts=[[WORK]])
+    ov.supervisor = model = Model(clock)
+    model.error = UNREACHABLE
+    order, conversation, closed = watch_git(oh), oh.conversation, []
+
+    async def closes(cid):
+        if not closed:
+            return await conversation(cid)
+        if answer == 404:
+            raise status_error(404)
+        return None if answer is None else {"conversation_id": cid, "status": answer}
+
+    oh.conversation = closes
+    tid = ov.submit(TASK)
+    await until(lambda: ov.runs[tid].pause_recorded)
+    read = [o for o in order if o[0] == "git"]
+    assert read  # for the review that could not be had
+    closed.append(True)
+    [t] = await finish(ov, tid)
+    assert t["outcome"] == "OpenHands closed the conversation while the task was paused"
+    later = [o for o in order if o[0] == "git"][len(read):]
+    files = section(t["report"], "Changed files")
+    if answer is None:  # OpenHands failed to say: not known to be closed, so it is asked
+        assert later and files == "- A hello.py"
+    else:
+        assert not later and files == f"{CLOSED}\n{OLDER}\n- A hello.py"
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_that_takes_no_message_is_not_read_at_the_end(harness):
+    ov, oh, sup, _ = harness([decision("steer", "Add a test."), decision("done")], scripts=[[WORK, ASK]])
+    order = watch_git(oh)
+    refused = closes_on_stop(oh)
+    after(oh, "events_since", lambda: oh.stopped.append("c1"), nth=2)  # closed from elsewhere
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == "done" and len(refused) == 1
+    # One read for each review, none for the report
+    assert len([o for o in order if o[0] == "git" and o[1] == "c1"]) == len(sup.reviews) == 2
+    assert section(t["report"], "Changed files") == f"{CLOSED}\n{OLDER}\n- A hello.py"
+
+
+# ── what the agent did last ─────────────────────────────────────────────────
+
+LATE = ev(200, "run", args={"command": "git push origin main"})
+
+
+def then_after_stop(oh, *events):
+    """What the agent still did when it was stopped: no poll has seen it."""
+    stop = oh.stop
+
+    async def stopping(cid):
+        await stop(cid)
+        if cid == "c1" and oh.stopped.count(cid) == 1:
+            oh.served[cid].extend(events)
+
+    oh.stop = stopping
+
+
+@pytest.mark.asyncio
+async def test_the_report_flags_what_was_run_up_to_the_stop(harness):
+    ov, oh, _, _ = harness([decision("stop")], scripts=[[WORK, ASK]])
+    then_after_stop(oh, LATE)
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert section(t["report"], "Flagged commands") == "- #200 git push: git push origin main"
+    assert MISSED not in t["report"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["fails", "hangs", "stop fails"])
+async def test_the_report_says_when_the_last_seconds_may_be_missing(harness, monkeypatch, how):
+    monkeypatch.setattr(runner, "LAST_EVENTS_SECONDS", 0.05, raising=False)
+    ov, oh, _, _ = harness([decision("stop")], scripts=[[WORK, ASK]])
+    works = None
+    if how == "stop fails":
+        works = cannot_stop(oh)
+    else:
+        async def lost(cid, after_id):
+            if how == "hangs":
+                await asyncio.Event().wait()
+            raise httpx.ConnectError("OpenHands is restarting")
+
+        after(oh, "stop", lambda: setattr(oh, "events_since", lost))
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == "stopped" and t["outcome"].startswith("because stop")
+    assert section(t["report"], "Flagged commands") == f"(none seen)\n{MISSED}"
+    if works:
+        works()
+        await until(lambda: not ov.store.get_meta(UNSTOPPED_KEY))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("starts", [True, False])
+async def test_an_escalation_flags_what_the_old_agent_ran_up_to_the_stop(harness, starts):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("stop")],
+                           scripts=[[WORK, ASK], [[state(1, "running")], FINISH]])
+    then_after_stop(oh, LATE)
+    if not starts:
+        create = oh.create_conversation
+
+        async def once(*a, **kw):
+            if oh.created:
+                raise RuntimeError("create failed")
+            return await create(*a, **kw)
+
+        oh.create_conversation = once
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == ("stopped" if starts else "failed")
+    assert section(t["report"], "Flagged commands") == "- #200 git push: git push origin main"  # once
+
+
+# ── a run that is resumed ───────────────────────────────────────────────────
+
+async def left_running(harness):
+    ov, oh, _, _ = harness(None, scripts=[[WORK + PUSH]])
+    tid = ov.submit(TASK)
+    await watching(ov, tid)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    return ov, oh, tid
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_stopped_before_its_events_are_read_does_not_say_none(harness):
+    ov, oh, tid = await left_running(harness)
+    oh.event_errors = 10**9
+    again = restart(ov, oh)
+    await again.resume()
+    assert await again.stop_task(tid)  # before the run had its turn
+    [t] = await finish(again, tid)
+    assert section(t["report"], "Flagged commands") == NOT_READ
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_says_that_flags_of_earlier_conversations_are_not_listed(harness):
+    ov, oh, tid = await left_running(harness)
+    ov.store.update(tid, conversations=["c0", "c1"])  # it had been escalated
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert section(t["report"], "Flagged commands").endswith(
+        "\n(those of conversations before a restart are not listed)")
+
+
+# ── the report stays small ──────────────────────────────────────────────────
+
+LIMIT = 100_000  # what a report stays below, whatever goes into it
+
+
+@pytest.mark.asyncio
+async def test_long_names_and_reasons_leave_the_diffs_their_room(harness, monkeypatch):
+    monkeypatch.setattr(runner, "REPORT_SECONDS", 5, raising=False)
+    long = decision("stop", notes="n" * 200_000).model_copy(update={"reason": "r" * 100_000})
+    ov, oh, _, _ = harness([long], scripts=[[WORK, ASK]])
+    oh.changes = [{"status": "A", "path": f"{'d' * 4000}/{n}.txt"} for n in range(500)]
+
+    async def diff(cid, path):
+        return {"original": "", "modified": "x\n" * 1000}
+
+    oh.git_diff = diff
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    report = t["report"]
+    assert len(report) < LIMIT
+    assert report.count("\n```diff\n") >= 10 and "(diffs truncated at 40000 characters)" in report
+    files = section(report, "Changed files").split("\n")
+    assert all(len(line) < 250 for line in files) and "characters left out ...]" in files[0]
+    assert files[0].endswith("/0.txt")  # the end of a name is kept
+    listed = len(files) - 1
+    assert files[-1] == f"and {500 - listed} more"
+    for title in ("Supervisor notes", "Last review"):
+        assert "characters left out ...]" in section(report, title)
+    assert "r" * 2100 not in report and "n" * 10_100 not in report
+
+
+@pytest.mark.asyncio
+async def test_thousands_of_empty_diffs_do_not_fill_the_report_with_headings(harness, monkeypatch):
+    monkeypatch.setattr(runner, "REPORT_SECONDS", 5, raising=False)
+    ov, oh, _, _ = harness([decision("stop")], scripts=[[WORK, ASK]])
+    oh.changes = [{"status": "M", "path": f"f{n}.bin"} for n in range(5000)]
+
+    async def empty(cid, path):
+        return {"original": "", "modified": ""}
+
+    oh.git_diff = empty
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert len(t["report"]) < LIMIT and "(diffs truncated at 40000 characters)" in t["report"]
