@@ -496,6 +496,7 @@ keyed() { # keyed [VAR=value]...: phase 06 against a manager that wants KEY
     run 06 STUB_PS="$UP06" STUB_KEY="$KEY" "$@"
     check "...the key is not in the output"               lacks 'not-a-real'
     check "...nor in any curl argument"                   eval '! grep -q "not-a-real" "$LOG.argv"'
+    check "...and no request goes through a proxy"        eval '[[ -s "$LOG.argv" ]] && ! grep -vqF -- "--noproxy *" "$LOG.argv"'
 }
 healthy
 keyed

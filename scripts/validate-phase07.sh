@@ -28,7 +28,7 @@ USAGE
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$REPO_ROOT/scripts/lib/optional-services.sh"  # DISABLED_SERVICES (#385)

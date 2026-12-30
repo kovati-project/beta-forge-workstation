@@ -1,5 +1,6 @@
 - `validate-phase06.sh` sends `LOADOUT_API_KEY` (from the environment or `docker/.env`) to the Loadout Manager. When the manager refuses it, the script says that the key is missing or not accepted, no longer that profiles do not exist.
-- `validate-phase07.sh`, `08`, `09`, `10` and `12` can be started from any folder. Without the Docker compose plugin they name it, instead of reporting a syntax error.
+- `validate-phase07.sh`, `08`, `09`, `10` and `12` can be started from any folder, also with `CDPATH` set. Without the Docker compose plugin they name it, instead of reporting a syntax error.
 - The validate scripts say at the start which tool is missing (`curl`, `jq`, `python3`) and report what needs it as "not checked", not as a broken service.
 - `validate-phase07.sh` without a readable `docker/.env` says so and does not end READY when it cannot judge JupyterLab.
 - `validate-phase08.sh` says why an MCP check failed (no container, no answer, the status with and without the token) and what to do next. The token is never printed.
+- What the scripts ask the Loadout Manager on this machine with a key goes past a proxy set in the environment.

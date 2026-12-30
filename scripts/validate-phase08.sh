@@ -27,7 +27,7 @@ USAGE
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
 source "$REPO_ROOT/scripts/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
@@ -151,6 +151,8 @@ mcp_why() {
     local recreate="recreate it: docker compose -f docker/compose.agentic.yml up -d --force-recreate $name"
     if [[ "$ok" == notoken ]]; then
         echo "the container has no MCP_AUTH_TOKEN ($recreate)"
+    elif [[ "$ok" == none && "$denied" != none ]]; then
+        echo "no answer to the request with the token, without it HTTP $denied: is MCP_AUTH_TOKEN one line of plain ASCII? ($logs)"
     elif [[ "$ok" == none ]]; then
         echo "no answer on :$port inside the container; $seen ($logs)"
     elif [[ "$ok" == 401 || "$ok" == 403 ]]; then

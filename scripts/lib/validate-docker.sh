@@ -127,7 +127,7 @@ http_check() { tool_check "curl" "$@"; }
 http_answer() {
     local out code body
     ANSWER_WHY=""
-    out=$(curl -sf --max-time "${3:-10}" -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
+    out=$(curl -sf --max-time "${3:-10}" --noproxy '*' -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
     code=${out##*$'\n'}
     body=${out%$'\n'*}
     [[ "$code" != 3?? || -n "${2:-}" ]] || return 0

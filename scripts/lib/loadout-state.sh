@@ -332,18 +332,19 @@ compose_config_drifted() {
 # _loadout_curl <max-time> <curl argument>...: curl's exit status. LOADOUT_API_KEY,
 # when set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
 # printf is a builtin, so the key is never in any process's argv (`ps`). Inside
-# the quoted config value, backslash and double quote are escaped.
+# the quoted config value, backslash and double quote are escaped. Not through a proxy:
+# the manager is on this machine.
 _loadout_curl() {
     local max_time="$1" key
     shift
     if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
-        curl --max-time "$max_time" "$@"
+        curl --max-time "$max_time" --noproxy '*' "$@"
         return
     fi
     key=${LOADOUT_API_KEY//\\/\\\\}
     key=${key//\"/\\\"}
     printf 'header = "Authorization: Bearer %s"\n' "$key" \
-        | curl --max-time "$max_time" -K - "$@"
+        | curl --max-time "$max_time" --noproxy '*' -K - "$@"
 }
 
 # _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
