@@ -727,3 +727,89 @@ def test_a_lone_surrogate_already_in_the_file_is_served(alerts):
     assert _names(_history(alerts)) == ["Old\ufffd"]
     r = alerts.client.get("/api/alerts")
     assert r.status_code == 200 and _names(r.json()) == ["Old\ufffd"]
+
+
+# ── found unnoticed by mutation-pass-5 ───────────────────────────────────────
+
+def _odd(status, ends="0001-01-01T00:00:00Z"):
+    """An alert whose start cannot be read."""
+    return {**_alert(status, ends=ends), "startsAt": "not a time"}
+
+
+def _post_ok(alerts, alert):
+    r = alerts.client.post("/api/alerts/webhook", json=_payload(alert["status"], [alert]))
+    assert r.status_code == 200, r.text
+
+
+def test_a_retried_resolve_of_an_alert_without_a_readable_start_is_one_record(alerts):
+    """Alertmanager sends the resolve again after a 503: that is not a new occurrence."""
+    _post_ok(alerts, _odd("firing"))
+    _post_ok(alerts, _odd("resolved", ends=ENDS))
+    _post_ok(alerts, _odd("resolved", ends=ENDS))
+    assert [r["status"] for r in _history(alerts)] == ["resolved"]
+
+
+def test_every_occurrence_of_an_alert_without_a_readable_start_keeps_its_record(alerts):
+    """Each record set aside on a new firing has an id of its own, so a third
+    occurrence does not overwrite the first."""
+    ends2 = f"{DAY}T12:05:30Z"
+    _post_ok(alerts, _odd("firing"))
+    _post_ok(alerts, _odd("resolved", ends=ENDS))
+    _post_ok(alerts, _odd("firing"))
+    _post_ok(alerts, _odd("resolved", ends=ends2))
+    _post_ok(alerts, _odd("firing"))
+    records = _history(alerts)
+    assert sorted(r["status"] for r in records) == ["firing", "resolved", "resolved"]
+    assert len({r["id"] for r in records}) == 3
+    assert sorted(r["resolved_at"] for r in records if r["resolved_at"]) == [
+        f"{DAY}T10:05:30.500000Z", f"{DAY}T12:05:30Z"]
+
+
+def test_the_duration_of_an_alert_without_a_readable_start_runs_from_its_first_receipt(
+        alerts, monkeypatch):
+    """With no start to read, it fired when it was first received; the resolve,
+    received later, does not restart the count."""
+    class Clock(datetime):
+        at = datetime.fromisoformat(f"{DAY}T10:00:00+00:00")
+
+        @classmethod
+        def now(cls, tz=None):
+            return cls.at
+
+    monkeypatch.setattr(alerts.mod, "datetime", Clock)
+    _post_ok(alerts, _odd("firing"))
+    Clock.at = datetime.fromisoformat(f"{DAY}T10:06:00+00:00")
+    _post_ok(alerts, _odd("resolved", ends=ENDS))         # ended 10:05:30.5
+    [rec] = _history(alerts)
+    assert rec["fired_at"] == f"{DAY}T10:00:00Z" and rec["duration"] == 330
+
+
+def test_while_saving_fails_one_alert_of_a_group_resolving_is_passed_on(unsaved):
+    """The group stays firing; what changed is the one alert's status."""
+    unsaved.post(_payload("firing", [_hot("firing", 90, gpu="0"), _hot("firing", 90, gpu="1")]))
+    unsaved.post(_payload("firing", [_hot("resolved", 80, gpu="0", ends=ENDS),
+                                     _hot("firing", 91, gpu="1")]), after=5 * 60)
+    assert [[a["status"] for a in s["alerts"]] for s in unsaved.sent] == [
+        ["firing", "firing"], ["resolved", "firing"]]
+
+
+def test_while_saving_fails_the_same_alerts_for_another_receiver_or_group_are_passed_on(unsaved):
+    body = _payload("firing", [_hot("firing", 90)])
+    unsaved.post(body)
+    unsaved.post({**body, "receiver": "default"}, after=60)
+    unsaved.post({**body, "groupKey": '{}/{severity="warning"}:{alertname="GPUHighTemp"}'}, after=60)
+    assert len(unsaved.sent) == 3
+
+
+def test_while_saving_fails_the_oldest_remembered_notification_is_forgotten_first(
+        unsaved, alerts, monkeypatch):
+    """The memory of what was passed on is bounded; a repeat counts as recent."""
+    monkeypatch.setattr(alerts.mod, "_NOTIFIED_UNSAVED_MAX", 2)
+
+    def post(gpu):
+        unsaved.post(_payload("firing", [_hot("firing", 90, gpu=gpu)]), after=60)
+
+    for gpu in ("0", "1", "0", "2", "0", "1"):
+        post(gpu)
+    # "0" repeated before "2" came, so "1" was the oldest and was forgotten
+    assert [s["alerts"][0]["labels"]["gpu"] for s in unsaved.sent] == ["0", "1", "2", "1"]
