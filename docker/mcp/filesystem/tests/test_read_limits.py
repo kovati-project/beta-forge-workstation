@@ -59,14 +59,14 @@ def data(tmp_path):
 
 
 @contextlib.asynccontextmanager
-async def server(data, script="limited.mjs", node=(), turn_seconds=60):
+async def server(data, script="limited.mjs", node=(), turn_seconds=30):
     """Calls the server's tools: `await call(tool, **arguments)` is (is it an error, its text)."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     dist = Path(PACKAGE) / "dist"
     text = LIMITED.read_text(encoding="utf-8")
-    assert text.count("TURN_SECONDS = 60;") == 1
-    (dist / "limited.mjs").write_text(text.replace("TURN_SECONDS = 60;", f"TURN_SECONDS = {turn_seconds};"), encoding="utf-8")
+    assert text.count("TURN_SECONDS = 30;") == 1
+    (dist / "limited.mjs").write_text(text.replace("TURN_SECONDS = 30;", f"TURN_SECONDS = {turn_seconds};"), encoding="utf-8")
     async with stdio_client(StdioServerParameters(command="node", args=[*node, str(dist / script), str(data)])) as streams, \
             ClientSession(*streams) as session:
         await session.initialize()
@@ -265,7 +265,27 @@ def test_calls_take_turns_until_their_answer_has_left(data, tmp_path):
 
 
 @real
-def test_links_without_a_target_do_not_read_the_folder_again_and_again(data, tmp_path):
+def test_searches_take_turns_and_so_do_their_answers(data, tmp_path):
+    (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
+    log = tmp_path / "log"
+    search, read = ("search_files", {"path": str(data), "pattern": "*.png"}), ("read_text_file", {"path": f"{data}/a.txt"})
+
+    async def run():
+        async with server(data, node=["--import", str(tmp_path / "probe.mjs")]) as call:
+            await call.session.list_tools()
+            await asyncio.sleep(0.2)
+            for asked, expected in (([search] * 3, "begin answer " * 3),
+                                    # the search begins beside the first read, and its answer waits for the second
+                                    ([read, search, read], "begin begin answer begin answer answer")):
+                log.write_text("")
+                assert not any(failed for failed, _ in await asyncio.gather(*(call(tool, **a) for tool, a in asked)))
+                await asyncio.sleep(0.2)
+                assert log.read_text().split() == expected.split()
+    asyncio.run(run())
+
+
+@real
+def test_names_and_links_without_a_target_do_not_read_the_folder_again_and_again(data, tmp_path):
     (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
     (data / "links").mkdir()
     for n in range(50):
@@ -277,6 +297,9 @@ def test_links_without_a_target_do_not_read_the_folder_again_and_again(data, tmp
                 (tmp_path / "log").write_text("")
                 failed, _ = await call(tool, path=f"{data}/links", **more)
                 assert not failed and (tmp_path / "log").read_text().split().count("begin") <= 3, tool       # the listing, and each folder once
+            (tmp_path / "log").write_text("")
+            _, text = await call("read_multiple_files", paths=[f"{data}/links/none{n}" for n in range(50)])
+            assert text.count("none") >= 50 and (tmp_path / "log").read_text().split().count("begin") <= 50 + 2     # each file, and each folder once
     asyncio.run(run())
 
 
@@ -334,6 +357,8 @@ def test_large_files_and_folders_do_not_stop_the_container():
                 listed = await session.call_tool(tool, {"path": "/data/datasets/ci-many"})
                 assert listed.isError and "files and folders to list" in listed.content[0].text
             assert not (await session.call_tool("list_directory_with_sizes", {"path": "/data/datasets/ci-links"})).isError
+            missing = [f"/data/datasets/ci-many/none{n}" for n in range(200)]
+            assert "none199" in (await session.call_tool("read_multiple_files", {"paths": missing})).content[0].text
             assert await read(session, "ci-large.jsonl", tail=1) == (False, LINE.rstrip("\n"))      # still the same session
     try:
         asyncio.run(asyncio.wait_for(run(), 120))

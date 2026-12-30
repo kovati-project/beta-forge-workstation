@@ -35,7 +35,7 @@ export const MAX_MEDIA = 3 * MB;        // it is encoded, so the answer is longe
 export const MAX_EDIT = 32 * 1024;      // the file and the edits of one edit_file call together
 export const MAX_ENTRIES = 10000;       // of all folders one listing shows
 export const MAX_SEARCHED = 50000;      // search_files answers with the matches only, up to MAX_TEXT
-export const TURN_SECONDS = 60;         // then the next call starts all the same: a folder on a dead disk may never answer
+export const TURN_SECONDS = 30;         // then the next call starts all the same: a folder on a dead disk may never answer
 
 const LISTINGS = ['list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files'];
 
@@ -102,12 +102,14 @@ fs.promises.open = async (file, flags, ...mode) => {
 // tree every line is indented, so an entry deep down counts more than once.
 fs.promises.readdir = async (folder, ...options) => {
   const call = calls.getStore();
-  if (!call || !LISTINGS.includes(call.tool)) return readdir(folder, ...options);
+  if (!call) return readdir(folder, ...options);
   if (!options[0]?.withFileTypes) {
-    // The package does this for every link without a target, for all of a folder at once, and it reads each folder above too.
+    // The package does this for every name that does not exist and every link without a
+    // target, for all of a call at once, and it reads each folder above too.
     if (!call.names.has(folder)) call.names.set(folder, readdir(folder, ...options));
     return call.names.get(folder);
   }
+  if (!LISTINGS.includes(call.tool)) return readdir(folder, ...options);
   if (call.refused) throw call.refused;
   call.root ??= folder;
   const depth = path.relative(call.root, folder).split(path.sep).length;
@@ -177,7 +179,7 @@ McpServer.prototype.registerTool = function limited(name, config, handler) {
   };
   const call = (...args) => calls.run(
     { tool: name, left: MAX_TEXT, names: new Map(), entries: name === 'search_files' ? MAX_SEARCHED : MAX_ENTRIES }, () => work(...args));
-  const waits = name.startsWith('read_') || name === 'edit_file' || LISTINGS.includes(name);
+  const waits = name.startsWith('read_') || ['edit_file', 'get_file_info'].includes(name) || LISTINGS.includes(name);
   const search = (...args) => inTurn(() => call(...args).then((answer) => inTurn(() => answer)), 'search');
   const turn = name === 'search_files' ? search : (...args) => inTurn(() => call(...args));
   return registerTool.call(this, name, config, waits ? turn : call);
