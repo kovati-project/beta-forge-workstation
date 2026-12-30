@@ -122,6 +122,7 @@ class CaddySite:
         parts = [block(text, f"({s})") for s in snippets] + [block(text, h) for h in self.hostnames]
         cfg = "\n\n".join(parts)
         cfg = re.sub(r"\n\tlog \{.*?\n\t\}\n", "\n", cfg, flags=re.S)          # access log file
+        cfg = re.sub(r"^\timport access_log\n", "", cfg, flags=re.M)
         cfg = re.sub(r"^\ttls internal\n", "", cfg, flags=re.M)
         for host in self.hostnames:
             # "ai.local, localhost" runs as its first name only

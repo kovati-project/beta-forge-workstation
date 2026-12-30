@@ -348,6 +348,39 @@ matter. If a request from before the reload outlives the 5 s, Caddy logs an erro
 `loadout-manager/tests/test_caddy_time_limits.py` runs the file under a real Caddy and checks
 these numbers.
 
+## What the logs leave out
+
+The access log (`/var/log/caddy/access.log`, every site with `import access_log`) and Caddy's
+own log (`docker logs caddy`) write `REDACTED` in place of:
+
+* **Headers,** of a request or an answer: `Authorization`, `Proxy-Authorization`, `Cookie`
+  and `Set-Cookie` (Caddy does this itself), and `X-API-Key`, `X-N8N-API-KEY`, `Api-Key`,
+  `Apikey`, `X-Api-Token`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Access-Token`,
+  `Private-Token`, `X-Gitlab-Token`, `X-Webhook-Secret`, `X-Session-API-Key`,
+  `X-App-Passport`, `X-Amz-Security-Token`, `Sec-WebSocket-Protocol` and the CSRF token
+  headers. Those with a `-` also when written with `_`, `Set-Cookie` aside.
+* **Query and fragment values** of parameters named like a credential (`token`, `code`,
+  `state`, `sign`, `key`, `api_key`, `password`, `session_id`, `sid`, `cookie`, `otp`,
+  anything with `token` or `secret` in the name, ...), in any letter case.
+* **A user name and password** written into an address (`http://user:password@host`).
+* **Dify's URL secrets:** the id or code after `/e/`, `/triggers/...` and `/mcp/...`. This goes
+  by the path, so the same paths on another hostname are treated alike.
+
+That holds for the request URI and for the headers that repeat a URL (`Referer`,
+`X-Forwarded-Uri`, `X-Original-Url`, `X-Original-Uri`, `X-Authentik-Redirect-Uri`,
+`Dify-Hook-Url`, the response's `Location`, `Content-Location` and `Refresh`).
+Method, host, the rest of the path, status, size, duration and client address are logged as
+before, in the same JSON fields.
+
+When reading a log: a value that is or carries an escaped URL or query is replaced as a
+whole, because what is inside cannot be told apart. That includes some harmless ones, such
+as a value starting with `%2F` or containing `%3D` (a Grafana query with a label filter).
+
+Anything else is written as the client or the app sent it. A new credential header goes in
+`(log_filter)`, a new parameter name in the first expression of `(log_redact_url)`, both at
+the top of `Caddyfile.security`. A new site gets `import access_log`, not a `log` block of its
+own. `loadout-manager/tests/test_caddy_log_fields.py` checks all of this with made-up values.
+
 ## One-time host steps
 
 Do these in this order. The Caddyfile can be deployed first. The app hostnames need step 1,
