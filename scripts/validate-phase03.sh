@@ -11,10 +11,13 @@ Checks Phase 03, text inference: vllm-4gpu, vllm-embed, that no ollama
 container is left, pair A when it runs or the active loadout has it, and the
 model directories. Changes nothing.
 vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
-the Loadout Manager does not say what should run (vllm-4gpu then not while another
-vllm-* chat server runs). The loadout's other vllm-* services must have a healthy
-container; when the manager does not say what should run, every other chat server
-that does run. During a loadout switch the check fails: run it again.
+the Loadout Manager does not say what should run. Then vllm-4gpu, when it is not
+running, is left out while another vllm-* chat server runs, and vllm-embed, when
+neither it nor vllm-4gpu is running, while vllm-pair-b runs (no room for it on
+GPU 1). The loadout's other vllm-*
+services must have a healthy container; when the manager does not say what should
+run, every other chat server that does run. During a loadout switch the check
+fails: run it again.
 Exit status: the number of failed checks.
 USAGE
 }
@@ -85,11 +88,17 @@ else
     fi
     # One that is broken is not fine for being unlisted (restarting, loading: unhealthy).
     for service in $OTHER_CHAT; do loadout_check_vllm_health "$service"; done
-    if wanted vllm-embed; then
+    # Pair B takes 0.92 of GPU 1 and vllm-embed, on that GPU, asks for 0.08: there is
+    # no room for both. (inference-4gpu-large leaves vllm-embed out by choice, and
+    # its containers look like those of inference-4gpu: still checked.)
+    if ! wanted vllm-embed; then
+        skip "vllm-embed not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
+    elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-b \
+            && ! container_running vllm-embed && ! container_running vllm-4gpu; then
+        skip "vllm-embed not checked: vllm-pair-b leaves no room for it on GPU 1"
+    else
         check "vllm-embed container running"     "container_running vllm-embed"
         check "vllm-embed serving nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
-    else
-        skip "vllm-embed not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     (( LOADOUT_RC != 0 )) || loadout_check_other_vllm vllm-4gpu vllm-embed vllm-pair-a
 fi

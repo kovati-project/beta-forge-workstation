@@ -357,6 +357,63 @@ run STUB_RUNNING="$DEFAULT_RUNNING vllm-huihui" STUB_SICK=vllm-huihui \
     STUB_METRICS="$(metrics inference-4gpu vllm-4gpu vllm-embed)"
 check "manager up: only the loadout's servers" says "Result: 7 passed, 0 failed, 0 manual checks"
 
+echo "validate-phase03.sh: the manager does not say what should run, pair B runs"
+# The script leaves vllm-embed out beside vllm-pair-b only. It holds while pair B
+# asks for so much of GPU 1 that both do not fit, and no other chat server does.
+# shellcheck disable=SC2016  # awk program, not shell expansions
+NO_ROOM=$(awk '
+    /^ *#/ { next }
+    /^  [a-z0-9-]+:( *#.*)?$/ { svc = $1; sub(/:$/, "", svc); next }
+    $1 == "--gpu-memory-utilization" { util[svc] = $2 }
+    $1 == "device_ids:" && /[^0-9]1[^0-9]/ { gpu1[svc] = 1 }
+    END { for (s in util)
+              if (s != "vllm-embed" && s in gpu1 && util[s] + util["vllm-embed"] > 0.999) print s }
+' "$ROOT/docker/compose.inference.yml")
+check "compose: only pair B leaves no room on GPU 1" test "$NO_ROOM" = vllm-pair-b
+# shellcheck disable=SC2016  # awk program, not shell expansions
+check "profiles.yaml: no loadout has pair B and vllm-embed" awk '
+    /^  [a-z0-9-]+:( *#.*)?$/ { p = $1 }
+    /^ +- vllm-pair-b( *#.*)?$/ { b[p] = 1 }
+    /^ +- vllm-embed( *#.*)?$/  { e[p] = 1 }
+    END { for (p in b) { n++; if (p in e) exit 1 }; exit !n }' "$ROOT/loadout-manager/profiles.yaml"
+
+NO_ROOM_SAID="vllm-embed not checked: vllm-pair-b leaves no room for it on GPU 1"
+PAIR_B=(STUB_RUNNING=vllm-pair-b STUB_CURL_DOWN="8002 8003")
+run "${PAIR_B[@]}"
+check "pair B alone: exits 0"                  rc_is 0
+check "  says READY"                           says "Phase 03 READY"
+check "  says why vllm-embed is left out"      says "$NO_ROOM_SAID"
+check "  pair B's container health is checked" says "✓ vllm-pair-b container healthy (state: healthy)"
+check "  4 checks"                             says "Result: 4 passed, 0 failed"
+run STUB_RUNNING="comfyui rembg vllm-pair-b" STUB_CURL_DOWN="8002 8003"
+check "what image-studio runs: exits 0"        rc_is 0
+run "${PAIR_B[@]}" STUB_SICK=vllm-pair-b
+check "pair B unhealthy: fails"                says "✗ vllm-pair-b container healthy (state: unhealthy)"
+check "  only that"                            rc_is 1
+for loadout in "" gone-loadout; do
+    run "${PAIR_B[@]}" STUB_METRICS="$(metrics "$loadout")"
+    check "loadout '$loadout': the same rule"  says "$NO_ROOM_SAID"
+    check "  exits 0"                          rc_is 0
+done
+run STUB_RUNNING="vllm-pair-b vllm-embed" STUB_CURL_DOWN="8002 8003"
+check "vllm-embed runs beside pair B: checked" says "✗ vllm-embed serving nomic-embed-text"
+check "  only that"                            rc_is 1
+run STUB_RUNNING="vllm-4gpu vllm-pair-b"
+check "vllm-4gpu runs too: vllm-embed is wanted" says "✗ vllm-embed container running"
+check "  not left out"                         lacks "vllm-embed not checked"
+run STUB_RUNNING=vllm-4gpu STUB_CURL_DOWN=8003
+check "vllm-4gpu without vllm-embed: fails"    says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING=vllm-huihui-fp8 STUB_CURL_DOWN="8002 8003"
+check "another server on GPU 1: vllm-embed is wanted" says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING=vllm-pair-a STUB_CURL_DOWN="8002 8003"
+check "pair A without vllm-embed: fails"       says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run "${PAIR_B[@]}" STUB_METRICS="$(metrics my-custom vllm-pair-b vllm-embed)"
+check "manager up: the loadout decides"        says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+
 echo ""
 echo "$PASSES passed, $FAILS failed"
 [[ "$FAILS" -eq 0 ]]
