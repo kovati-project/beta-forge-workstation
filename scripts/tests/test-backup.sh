@@ -62,6 +62,9 @@ mkdir -p "$STUB"
 #   STUB_HANG_SOURCE=src      `docker run` for <src> writes half an archive, puts its pid
 #   STUB_HANG_PIDFILE=file    into <file> and hangs until `docker rm -f` ends it, also when
 #                             the docker client is killed
+#   STUB_HANG_LS=1            the first `docker volume ls` takes 3 s (STUB_HANG_PIDFILE as above)
+#   STUB_RM_SIGNAL=1          `docker rm` sends SIGTERM to the script: a second signal
+#   STUB_CORRUPT_SOURCE=src   `docker run` for <src> succeeds, but its archive is not readable
 #   STUB_BLOCK_UPDATE=src     `docker run` for <src> makes the manifest unreplaceable
 #   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
 #                             directory is locked at that moment
@@ -82,7 +85,9 @@ case "$1" in
   volume)
     case "$2" in
       inspect) in_list "$3" "${STUB_VOLUMES:-}" ;;
-      ls) for v in ${STUB_VOLUMES:-}; do echo "$v"; done ;;
+      ls)
+        if [ -n "${STUB_HANG_LS:-}" ] && [ ! -e "$STUB_HANG_PIDFILE" ]; then echo $$ > "$STUB_HANG_PIDFILE"; sleep 3; fi
+        for v in ${STUB_VOLUMES:-}; do echo "$v"; done ;;
     esac ;;
   ps)
     # `docker ps -a --format {{.Names}}`: the containers in STUB_CONTAINERS (any state)
@@ -147,6 +152,9 @@ case "$1" in
       echo $! > "$STUB_HANG_PIDFILE.tmp" && mv "$STUB_HANG_PIDFILE.tmp" "$STUB_HANG_PIDFILE"
       wait "$!"; exit
     fi
+    if [ -n "${STUB_CORRUPT_SOURCE:-}" ] && [ "$src" = "$STUB_CORRUPT_SOURCE" ]; then
+      echo "not gzip" > "$out"; exit 0
+    fi
     if [ -n "${STUB_BLOCK_UPDATE:-}" ] && [ "$src" = "$STUB_BLOCK_UPDATE" ]; then
       mkdir "$dst/.MANIFEST.txt.new"
     fi
@@ -170,6 +178,8 @@ case "$1" in
     exit $rc ;;
   rm)   # docker rm -f <name>
     echo "docker rm $3" >> "${STUB_DOCKER_LOG:-/dev/null}"
+    # the parent is `timeout`, its parent the script
+    [ -z "${STUB_RM_SIGNAL:-}" ] || kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"
     # "ended" is logged only if the container was still running
     [ -s "${STUB_HANG_PIDFILE:-}" ] && kill "$(cat "$STUB_HANG_PIDFILE")" 2>/dev/null &&
       echo "ended $3" >> "${STUB_DOCKER_LOG:-/dev/null}" ;;
@@ -605,21 +615,30 @@ check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 
 # stop_during <signal> <source> <mode> [NAME=value...]: send <signal> to the script (and to
 # nothing else) while the container for <source> writes its archive. Sets RC, OUT, RUN,
-# TOOK (seconds until the script had ended) and LOG.
+# TOOK (seconds until the script had ended) and LOG. With DEAD_READER=1 the output goes to
+# a pipe whose reader is gone by then, as with Ctrl-C on `backup.sh | tee`; OUT is empty.
+DEAD_READER=""
 stop_during() {
+    local sink="$WORK/case$N/out" reader=""
     local signal=$1 source=$2 mode=$3 pidfile="$WORK/case$N/hang.pid" script_pid began
     shift 3
     LOG="$WORK/case$N/docker.log"
     stamp
-    # setsid: a background job of this shell ignores INT, and Ctrl-C has to be tried too
+    : > "$sink"
+    if [ -n "$DEAD_READER" ]; then
+        sink="$WORK/case$N/pipe"; mkfifo "$sink"
+        cat "$sink" > /dev/null & reader=$!
+    fi
+    # python3: a background job of this shell ignores INT, and Ctrl-C has to be tried too
     env DISABLED_SERVICES= BACKUP_INCLUDE_DATASETS= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
         BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
         STUB_HANG_SOURCE="$source" STUB_HANG_PIDFILE="$pidfile" "$@" \
         python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' \
-        "$SCRIPT" "$mode" > "$WORK/case$N/out" 2>&1 &
+        "$SCRIPT" "$mode" > "$sink" 2>&1 &
     script_pid=$!
     while [ ! -s "$pidfile" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
     RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+    if [ -n "$reader" ]; then kill "$reader"; wait "$reader" 2>/dev/null; fi
     began=$SECONDS
     kill "-$signal" "$script_pid" 2>/dev/null
     wait "$script_pid" 2>/dev/null
@@ -650,6 +669,64 @@ for signal in INT TERM; do
         [ "$(manifest_section "## Not reached" | tr '\n' ' ')" = "dify-db dify-storage dify-plugin-storage postgres-dump dify-db-dump authentik-db-dump grafana alertmanager comfyui-custom-nodes qdrant " ]
     check "keeps the old run" [ -d "$ROOT/20200101-000000" ]
 done
+
+for signal in INT HUP; do
+    echo "backup.sh: SIG$signal while nobody reads the output any more -> cleans up all the same"
+    new_env
+    DEAD_READER=1 stop_during "$signal" ai-storage_postgres-data volumes
+    check "exits with the signal's code" [ "$RC" -eq "$([ "$signal" = INT ] && echo 130 || echo 129)" ]
+    check "leaves no container" [ "$CONTAINER_LEFT" -eq 0 ]
+    check "and no half archive" bash -c '[ -z "$(find "$1" -name "postgres*")" ]' _ "$RUN"
+    check "manifest FAILED says aborted and names the source" [ "$(manifest_failed | tr '\n' ' ')" = "aborted postgres " ]
+done
+echo "backup.sh: the same during the datasets of mode 'all'"
+new_env
+mkdir -p "$DATA/datasets"
+DEAD_READER=1 stop_during INT "$DATA/datasets" all BACKUP_INCLUDE_DATASETS=true
+check "exits 130" [ "$RC" -eq 130 ]
+check "leaves no container" [ "$CONTAINER_LEFT" -eq 0 ]
+check "and no half archive" bash -c '[ -z "$(find "$1" -name "datasets*")" ]' _ "$RUN"
+check "manifest FAILED lists datasets" [ "$(manifest_failed)" = datasets ]
+
+echo "backup.sh: a second signal during the cleanup does not stop it"
+new_env
+stop_during TERM ai-storage_postgres-data volumes STUB_RM_SIGNAL=1
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED says aborted and names the source" [ "$(manifest_failed | tr '\n' ' ')" = "aborted postgres " ]
+
+echo "backup.sh: stopped while it looks for the first volume -> that one is listed as missing"
+new_env
+stop_during TERM none volumes STUB_HANG_LS=1
+check "exits 143" [ "$RC" -eq 143 ]
+check "manifest FAILED names it" [ "$(manifest_failed | tr '\n' ' ')" = "aborted open-webui " ]
+check "the next one was not reached" [ "$(manifest_section "## Not reached" | head -1)" = label-studio ]
+
+echo "backup.sh: SIGTERM while a service directory is archived"
+new_env
+mkdir -p "$DATA/n8n"
+stop_during TERM "$DATA/n8n" volumes
+check "manifest FAILED names it" [ "$(manifest_failed | tr '\n' ' ')" = "aborted n8n " ]
+check "the next one was not reached" [ "$(manifest_section "## Not reached" | head -1)" = authentik ]
+
+echo "backup.sh: an archive that cannot be read back -> FAILED, not kept"
+new_env
+stamp
+STUB_CORRUPT_SOURCE=ai-storage_postgres-data STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only postgres" [ "$(manifest_failed)" = postgres ]
+check "no file of it is left" bash -c '[ -z "$(find "$1" -name "postgres.*")" ]' _ "$RUN"
+
+echo "backup.sh: an archive that cannot get its final name -> FAILED, the rest goes on"
+new_env
+NO_MV="$WORK/case$N/bin"; mkdir -p "$NO_MV"
+printf '#!/bin/sh\ncase "$*" in *postgres.tar.gz.partial*) echo "mv: Input/output error" >&2; exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" > "$NO_MV/mv"
+chmod +x "$NO_MV/mv"
+stamp
+PATH="$NO_MV:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only postgres" [ "$(manifest_failed)" = postgres ]
+check "no file of it is left" bash -c '[ -z "$(find "$1" -name "postgres.*")" ]' _ "$RUN"
+check "the volumes after it are archived" [ -s "$RUN/qdrant.tar.gz" ]
 
 echo "backup.sh: SIGKILL while a volume is archived -> no file that looks like the archive"
 new_env

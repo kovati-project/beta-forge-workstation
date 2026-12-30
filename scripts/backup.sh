@@ -479,11 +479,22 @@ abort_unfinished_run() {
     update_manifest || true
 }
 
+# Is the source the run is at not in this run, while nothing says so yet? It counts as
+# there only with its file under the final name, so stopping between two copies of one
+# source (<name>.<volume>.tar.gz) marks that source as FAILED.
+current_is_missing() {
+    [ -n "$CURRENT" ] || return 1
+    [[ " ${FAILED[*]} " != *" $CURRENT "* ]] || return 1
+    ! grep -q "^SKIPPED $CURRENT:" <<< "$(printf '%s\n' "${SKIPPED[@]}")" || return 1
+    [ ! -e "$BACKUP_DIR/$CURRENT" ] && [ ! -e "$BACKUP_DIR/$CURRENT.tar.gz" ] && [ ! -e "$BACKUP_DIR/$CURRENT.sql.gz" ]
+}
+
 # Fill NOT_REACHED with the sources after the one the run is at. With the test hook
 # BACKUP_ONLY_VOLUMES the names are others, and nothing is listed.
 set_not_reached() {
     local name found=""
-    if [ -z "$CURRENT" ] && [ -z "${BACKUP_ONLY_VOLUMES:-}" ]; then found=1; fi
+    [ -z "${BACKUP_ONLY_VOLUMES:-}" ] || return 0
+    if [ -z "$CURRENT" ]; then found=1; fi
     for name in "${SOURCES[@]}"; do
         if [ -n "$found" ]; then
             case "$name" in
@@ -508,8 +519,11 @@ CHECKPOINTS_TMP=""
 ERR_LINE=""
 on_exit() {
     local rc=$?
+    # Nothing may stop the cleanup: not a second signal, and not a log line that cannot
+    # be written (Ctrl-C ends the `tee` behind this script too, a hang-up the terminal).
+    set +e
+    trap '' INT TERM HUP PIPE
     trap - EXIT
-    trap '' INT TERM    # a second signal must not stop the cleanup
     if [ -n "$ARCHIVE_CONTAINER" ]; then
         log_error "backup.sh is stopping: ending the archive that is being written ($(basename "$IN_PROGRESS" .tar.gz.partial))"
         stop_archive
@@ -525,8 +539,8 @@ on_exit() {
         FAILED+=("aborted")
         if [ -n "$IN_PROGRESS" ]; then
             rm -f "$IN_PROGRESS"
-            [[ -z "$CURRENT" || " ${FAILED[*]} " == *" $CURRENT "* ]] || FAILED+=("$CURRENT")
         fi
+        if current_is_missing; then FAILED+=("$CURRENT"); fi
         set_not_reached
         write_manifest || log_error "Could not write $manifest"
     elif [ -n "$MINIO_STEP$DATASETS_PENDING$DATASETS_STEP" ]; then
@@ -539,6 +553,7 @@ trap 'ERR_LINE=$LINENO' ERR
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 log_step "=== AI Workstation Backup ==="
 log_step "Backup directory: $BACKUP_DIR"
@@ -563,7 +578,13 @@ finish_archive() {
         return 0
     fi
     if [ -n "$dest" ]; then
-        mv -f "$file" "$dest"
+        if ! mv -f "$file" "$dest"; then
+            log_error "Could not give the archive its final name: $name"
+            rm -f "$file"
+            IN_PROGRESS=""
+            FAILED+=("$name")
+            return 0
+        fi
         file=$dest
     fi
     IN_PROGRESS=""
@@ -638,6 +659,7 @@ tar_in_container() {
 
     log_step "Backing up: $name..."
     IN_PROGRESS=$partial
+    ARCHIVE_PID=""
     ARCHIVE_CONTAINER="ai-backup-${name//[^a-zA-Z0-9_.-]/-}-$DATE-$$"
     docker run --rm --name "$ARCHIVE_CONTAINER" \
         -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
@@ -646,6 +668,10 @@ tar_in_container() {
         alpine sh -c "$TAR_IN_CONTAINER_SH" sh "${name}.tar.gz.partial" "$@" &
     ARCHIVE_PID=$!
     wait "$ARCHIVE_PID" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        # Usually gone already; not when only the docker client died
+        timeout -k 5 30 docker rm -f "$ARCHIVE_CONTAINER" >/dev/null 2>&1 || true
+    fi
     ARCHIVE_CONTAINER=""
     if [ "$rc" -ne 0 ]; then
         log_error "Failed to backup: $name"
@@ -662,10 +688,13 @@ tar_in_container() {
 # dockerd and would go on filling the disk. Its client goes first: it could still be
 # about to start the container.
 stop_archive() {
+    local pid=${ARCHIVE_PID:-${!:-}}    # empty: stopped just before it was set
     [ -n "$ARCHIVE_CONTAINER" ] || return 0
-    kill -KILL "$ARCHIVE_PID" 2>/dev/null || true
-    wait "$ARCHIVE_PID" 2>/dev/null || true
-    timeout 30 docker rm -f "$ARCHIVE_CONTAINER" >/dev/null 2>&1 \
+    if [ -n "$pid" ]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    fi
+    timeout -k 5 30 docker rm -f "$ARCHIVE_CONTAINER" >/dev/null 2>&1 \
         || log_error "Could not end the container $ARCHIVE_CONTAINER; if it is still there: docker rm -f $ARCHIVE_CONTAINER"
     ARCHIVE_CONTAINER=""
 }
@@ -956,7 +985,7 @@ backup_checkpoints() {
     local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
     local why=""
 
-    CURRENT=$name
+    if [ -d "$src" ]; then CURRENT=$name; fi    # without the folder it is not missing
     ! leads_nowhere "$src" "$name" || return 0
     [ -d "$src" ] || return 0
     # find -H: $src may be a symlink to another disk
