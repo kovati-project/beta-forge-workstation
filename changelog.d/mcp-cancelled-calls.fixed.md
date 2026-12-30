@@ -1,0 +1,1 @@
+- `mcp-fetch` and `mcp-filesystem`: a call that is cancelled just as its answer arrives no longer makes every later call fail until a restart.

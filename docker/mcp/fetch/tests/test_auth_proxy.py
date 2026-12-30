@@ -190,19 +190,26 @@ def test_the_message_after_each_answer_never_reaches_a_client(proxy):
             pytest.fail("the stream was closed")
 
 
-@pytest.mark.parametrize("stuck", [False, True])
-def test_a_cancel_while_the_message_is_sent_does_not_reach_the_session(monkeypatch, stuck):
-    import anyio
+@pytest.fixture
+def entry(monkeypatch):
+    """The entry point as a module. Loading it replaces parts of the packages; monkeypatch puts them back."""
     import mcp_proxy.mcp_server
+    from mcp.client.session import ClientSession
     from mcp.server.streamable_http import StreamableHTTPServerTransport
-    # Loading the entry point replaces these two; monkeypatch puts them back.
     monkeypatch.setattr(mcp_proxy.mcp_server, "Starlette", mcp_proxy.mcp_server.Starlette)
     monkeypatch.setattr(StreamableHTTPServerTransport, "connect", StreamableHTTPServerTransport.connect)
+    monkeypatch.setattr(ClientSession, "_handle_response", ClientSession._handle_response)
     monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
     monkeypatch.syspath_prepend(str(COMMON))
     spec = importlib.util.spec_from_file_location("entry_point_under_test", ENTRY)
-    entry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(entry)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+def test_a_cancel_while_the_message_is_sent_does_not_reach_the_session(entry, stuck):
+    import anyio
     sent, finished = [], []
 
     async def run():
@@ -233,6 +240,46 @@ def test_a_cancel_while_the_message_is_sent_does_not_reach_the_session(monkeypat
                 taken.set()
     asyncio.run(asyncio.wait_for(run(), 10))
     assert finished and len(sent) == 2
+
+
+def test_a_call_cancelled_as_its_answer_arrives_does_not_stop_the_others(entry):
+    """The cancel comes 0 to 9 steps of the event loop after the answer, so one hits the moment it is handed on."""
+    import anyio
+
+    async def connection_survives(steps):
+        to_client, from_server = anyio.create_memory_object_stream(0)
+        to_server, from_client = anyio.create_memory_object_stream(0)
+        answering = anyio.Event()
+
+        async def server():
+            async for message in from_client:
+                answering.set()
+                await to_client.send(entry.SessionMessage(entry.JSONRPCMessage(
+                    entry.JSONRPCResponse(jsonrpc="2.0", id=message.message.root.id, result={}))))
+
+        async def first(scope):
+            with scope:
+                await session.send_ping()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(server)
+            async with entry.ClientSession(from_server, to_server) as session:
+                scope = anyio.CancelScope()
+                group.start_soon(first, scope)
+                await answering.wait()
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                scope.cancel()
+                try:
+                    with anyio.fail_after(2):
+                        await session.send_ping()
+                except Exception:
+                    return False
+                finally:
+                    group.cancel_scope.cancel()
+        return True
+
+    assert [steps for steps in range(10) if not asyncio.run(connection_survives(steps))] == []
 
 
 def test_without_the_token_the_mcp_client_cannot_connect(proxy):
