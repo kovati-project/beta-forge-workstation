@@ -169,7 +169,7 @@ def _job(workflow, start, end=None):
      "pip install --require-hashes -r docker/mcp/requirements-ci.txt"),
     ("caddy.yml", "routes", "non-root", ".github/requirements/lock.sh caddy", ".github/requirements/caddy.txt",
      "pip install --require-hashes -r .github/requirements/caddy.txt"),
-    ("tests.yml", "scripts", "fp8-convert", ".github/requirements/lock.sh ci-scripts",
+    ("tests.yml", "scripts-checks", "fp8-convert", ".github/requirements/lock.sh ci-scripts",
      ".github/requirements/ci-scripts.txt", "-r .github/requirements/ci-scripts.txt"),
     ("tests.yml", "fp8-convert", "psscriptanalyzer", ".github/requirements/lock.sh fp8-convert",
      ".github/requirements/fp8-convert.txt", "-r .github/requirements/fp8-convert.txt"),
@@ -245,7 +245,7 @@ def test_ci_installs_no_python_package_without_a_version():
 
 
 def test_ci_yaml_tests_run_on_the_locked_pyyaml():
-    job = _job("tests.yml", "scripts", "fp8-convert")
+    job = _job("tests.yml", "scripts-checks", "fp8-convert")
     assert 'uv pip install --python "$RUNNER_TEMP/yaml/bin/python" --require-hashes' in job
     for script in ("test-searxng-settings.sh", "test-phase13-networks.sh"):
         assert f'PYTHON="$RUNNER_TEMP/yaml/bin/python" bash scripts/tests/{script}' in job
