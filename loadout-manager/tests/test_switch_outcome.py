@@ -219,19 +219,16 @@ async def test_a_restart_on_the_host_passes_through_exited_and_is_no_alarm(watch
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("exit_code,end", [
-    (0, "loadout 'training-lora-text': all services healthy after 10 s"),
-    (1, "loadout 'training-lora-text' started, but axolotl has exited (last exit code 1)"),
-])
-async def test_a_batch_job_may_end_but_not_fail(watched, exit_code, end):
+@pytest.mark.parametrize("exit_code", [0, 1])
+async def test_how_a_job_ended_is_left_to_the_job_watch(watched, exit_code):
+    """api/job_watch.py has the line (test_job_watch.py); two would be one too many."""
     await watched.switch("training-lora-text")
     watched.containers["axolotl"].set("exited", None, exit_code=exit_code)
 
     await watched.look()
-    if exit_code:
-        await watched.look(after=60)
 
-    assert watched.lines()[1:] == [end]
+    assert watched.lines()[1:] == []
+    assert not watched.watching() and watched.health() is None
 
 
 @pytest.mark.anyio

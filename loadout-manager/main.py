@@ -47,6 +47,7 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import container_watch
+from api import job_watch
 from api import alert_ends
 from api import notify
 from api import llm_proxy
@@ -1304,7 +1305,8 @@ def get_status():
     `health` is about the start of the active loadout (api/switch_outcome.py):
     null, or {state, services} with state "waiting" (started, not healthy yet),
     "not_healthy" (a service keeps restarting or has exited) or "unknown"
-    (Docker did not answer). null says that there is nothing to report: all were
+    (Docker did not answer). Later "job_finished" or "job_failed" say how its
+    training job ended (api/job_watch.py). null says that there is nothing to report: all were
     healthy when last looked, or nothing is watched, as after a restart of
     loadout-manager. It is what the watch last saw; nothing is asked for here.
     """
@@ -2569,6 +2571,17 @@ async def _stop_alert_ends():
 @app.on_event("shutdown")
 async def _stop_alert_queue():
     await notify.stop()
+
+
+@app.on_event("startup")
+async def _start_job_watch():
+    """How a training job of the active loadout ends; it only reads from Docker."""
+    job_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_job_watch():
+    await job_watch.stop()
 
 
 @app.on_event("shutdown")

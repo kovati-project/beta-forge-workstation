@@ -16,6 +16,8 @@ describe('the active loadout\'s health', () => {
     ['waiting', 'Started, not healthy yet: vllm-4gpu, vllm-embed'],
     ['not_healthy', 'Keeps restarting or has exited: vllm-4gpu, vllm-embed'],
     ['unknown', 'Started, but Docker did not say whether this is healthy: vllm-4gpu, vllm-embed'],
+    ['job_finished', 'Training job finished: vllm-4gpu, vllm-embed'],
+    ['job_failed', 'Training job failed or was stopped: vllm-4gpu, vllm-embed'],
   ])('says %s in one sentence', async (state, text) => {
     const line = await banner({ state, services: ['vllm-4gpu', 'vllm-embed'] });
     expect(line.textContent).toBe(text);

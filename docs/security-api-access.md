@@ -714,10 +714,21 @@ is for the [alerts](runbooks/alerts.md#loadoutservicedegraded) to say), nothing
 was started, or loadout-manager has restarted since.
 
 The watch ends without a line when a switch or Stop takes the containers down, or
-loadout-manager stops. A service that is started, stopped or recreated through the
+loadout-manager stops. It leaves a training job (`axolotl`) that has ended to the
+watch below. A service that is started, stopped or recreated through the
 API (Tools, Operations, an image update, a rollback, a secret rotation or a config
 change) is no longer watched; the line then names the others. None of this sets
 `last_error` or changes `loadout_scheduled_switches_total`.
+
+**How a training job ended.** While the active loadout has a job (`axolotl`),
+loadout-manager looks at its container every 15 seconds and writes one line per run:
+`loadout 'training-lora-text': axolotl finished after 3 h 12 min`, or `failed (exit
+code 1)`, `failed (out of memory)`, `was stopped or killed (exit code 137)`, or that
+it has no container any more. This goes on after a restart of loadout-manager; a job
+that ended meanwhile is reported then. `health` is then `{"state": "job_finished" |
+"job_failed", "services": ["axolotl"]}` until the next switch or Stop, and Tools shows
+the same reason on the service's card. The loadout stays active: press Stop, or
+switch, to free its GPUs for another one.
 
 **A switch or Stop that a restart cut off.** Before anything is taken down the
 manager saves what it is about to do. When it starts and finds that unfinished, it

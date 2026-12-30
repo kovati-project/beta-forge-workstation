@@ -13,6 +13,7 @@ the started services are watched in the background, without the switch slot:
 
 After either of the last two the watch goes on for /status. It writes a further line
 only if everything becomes healthy after all, or when Docker answers again.
+A training job that has ended is left to api/job_watch.py, which says how.
 It ends silently when a switch or Stop takes the containers down, and a service
 that is started, stopped or recreated through the API (every such path claims it,
 api/service_locks.py) is no longer watched. last_error is never set from here:
@@ -30,7 +31,7 @@ import logging
 import time
 from typing import Dict, List, Optional, Tuple
 
-from . import runtime, service_locks
+from . import job_watch, runtime, service_locks
 from . import services as services_api
 from .activity import log_event
 from .log_limit import warn_occasionally
@@ -203,10 +204,10 @@ service_locks.listeners.append(_taken_over)
 
 def status_health(active_profile: Optional[str]) -> Optional[Dict]:
     """`health` of GET /status: what the watch of the active loadout last saw,
-    None when there is nothing to report."""
+    None when there is nothing to report. After it: how a training job ended."""
     health = _health
     if health is None or health[0] != active_profile:
-        return None
+        return job_watch.status_health(active_profile)
     return {"state": health[1], "services": list(health[2])}
 
 
@@ -215,9 +216,9 @@ def _publish(w: _Watch, state: str, services: List[str]) -> None:
     _health = (w.profile, state, tuple(services))
 
 
-def _judge(container, batch: bool) -> Tuple[str, str]:
+def _judge(container) -> Tuple[str, str]:
     """("ok" | "wait" | "loop" | "down", what to say of it). `container` is None
-    when there is none; `batch`: a job that ends by itself."""
+    when there is none."""
     if container is None:
         return "down", "has no container"
     uptime = services_api._get_uptime(container)
@@ -226,8 +227,6 @@ def _judge(container, batch: bool) -> Tuple[str, str]:
         return "loop", f"keeps restarting ({detail})"
     state = (container.attrs or {}).get("State") or {}
     if container.status in ("exited", "dead"):
-        if batch and state.get("ExitCode") == 0:
-            return "ok", ""
         last = services_api._last_exit(container)
         return "down", f"has exited ({last})" if last else "has exited"
     if container.status == "running":
@@ -246,7 +245,8 @@ def _duration(seconds: float) -> str:
 
 def _look(w: _Watch, found: Optional[Dict]) -> bool:
     """Judge one read of Docker (`found`: name -> container, None when it did not
-    answer). True when every service is healthy, which ends the watch."""
+    answer). True when every service is healthy, or none is left to watch, which
+    ends the watch."""
     now = _now()
     waiting: List[str] = []
     problems: Dict[str, str] = {}
@@ -254,8 +254,14 @@ def _look(w: _Watch, found: Optional[Dict]) -> bool:
         w.down_since.clear()
         waiting = list(w.containers)
     else:
+        for service in [s for s, c in w.containers.items() if s in config.BATCH_SERVICES
+                        and job_watch.how_it_ended(found.get(c))]:
+            del w.containers[service]
+            w.taken_over = True
+        if not w.containers:
+            return True
         for service, container in w.containers.items():
-            kind, said = _judge(found.get(container), service in config.BATCH_SERVICES)
+            kind, said = _judge(found.get(container))
             if kind == "down":
                 # A restart by hand passes through "exited" and "no container":
                 # only one that stays so is reported.
