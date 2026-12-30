@@ -17,7 +17,7 @@ from . import access as api_access
 from . import keys as api_keys
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal,
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_back,
                       reference_line, set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503
 
@@ -32,6 +32,9 @@ MASKED = "••••••"
 ALLOWED_VALUES = {
     api_access.SYSTEM_MODE_SETTING: api_access.SYSTEM_MODES,
 }
+
+# The settings that say which Authentik sign-in is an admin's.
+ADMIN_SIGN_IN_SETTINGS = (api_access.ADMIN_GROUP_SETTING, api_access.TRUSTED_PROXIES_SETTING)
 
 
 class UpdateConfigRequest(BaseModel):
@@ -147,16 +150,33 @@ def _lockout_refusal(has_admin_key: Optional[bool]) -> str:
             f"'{api_access.admin_group()}'.")
 
 
+def _sign_in_refusal(has_admin_key: Optional[bool]) -> str:
+    why = ("the API key file cannot be read, so it is not known whether there is an admin "
+           "API key (see the loadout-manager log). Repair the file first, or use a value "
+           "with which your sign-in still counts as admin"
+           if has_admin_key is None else
+           "there is no admin API key. Use a value with which your sign-in still counts as "
+           "admin, or create an admin API key first (Expose > API Keys, scope Full access) "
+           "and keep it")
+    return ("The check that an admin can still get in did not pass: with this value your "
+            f"sign-in does not count as admin, and {why}.")
+
+
 @contextlib.contextmanager
 def _admin_can_get_in(key: str, value: str, request: Request) -> Iterator[None]:
-    """409, with nothing written, when saving ``value`` would turn sign-in on and
-    no admin could get in then. No key is revoked before the block ends."""
-    if not api_access.would_turn_sign_in_on(key, value) or api_access.signs_in_as_admin(request):
+    """409, with nothing written, when the check that an admin can still get in
+    after saving ``value`` does not pass. It is made for a change that turns
+    sign-in on and, while sign-in is on, for ADMIN_SIGN_IN_SETTINGS. No key is
+    revoked before the block ends."""
+    turns_on = api_access.would_turn_sign_in_on(key, value)
+    checked = turns_on or (key in ADMIN_SIGN_IN_SETTINGS and api_access.auth_enforced())
+    if not checked or api_access.signs_in_as_admin(request, (key, read_back(value))):
         yield
         return
     with api_keys.admin_key_check() as has_admin_key:
         if not has_admin_key:
-            raise HTTPException(status_code=409, detail=_lockout_refusal(has_admin_key))
+            refusal = _lockout_refusal if turns_on else _sign_in_refusal
+            raise HTTPException(status_code=409, detail=refusal(has_admin_key))
         yield
 
 
@@ -165,7 +185,9 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
     """Update a single user-configurable setting and apply it.
 
     409 for a change that turns sign-in on (LOADOUT_REQUIRE_AUTH, or
-    KOVATI_OS_MODE=appliance) while no admin could get in afterwards.
+    KOVATI_OS_MODE=appliance) while no admin could get in afterwards. While
+    sign-in is on, LOADOUT_ADMIN_GROUP and LOADOUT_TRUSTED_PROXIES get a check
+    that an admin can still get in before saving (409).
 
     The value is written to docker/.env, then every affected service that is
     running is recreated and the outcome awaited. If a recreate fails, or a

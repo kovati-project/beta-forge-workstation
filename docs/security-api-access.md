@@ -335,6 +335,17 @@ process environment overrides is saved without this check, as it has no effect.
 Editing `docker/.env` on the host is not checked either. The page asks for
 confirmation before it saves either change.
 
+While sign-in is on, the same call also checks that an admin can still get in
+before saving `LOADOUT_ADMIN_GROUP` or `LOADOUT_TRUSTED_PROXIES`, clearing them
+included (409, nothing saved). One of these is needed:
+
+* an admin API key in the key file, as above;
+* your own Authentik sign-in still counting as admin with the new value: you are
+  a member of the group, and your requests come from a trusted proxy.
+
+To change either one on the host, edit its line in `docker/.env` (removing the
+line restores the default). It applies at the next request, without a restart.
+
 Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
 `scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,
 `scripts/update-system.sh driver`) send `Authorization: Bearer $LOADOUT_API_KEY`,

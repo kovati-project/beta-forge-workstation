@@ -10,7 +10,7 @@ import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
-import { busyText, noticeKind } from '../utils/apiErrors';
+import { busyText, isAdminOnly, noticeKind } from '../utils/apiErrors';
 import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
@@ -32,6 +32,9 @@ const SIGN_IN_SETTINGS = {
     warning: 'Appliance mode requires sign-in. From then on, to use this page you must sign in through https://ai.local/loadout/, and anything else needs an API key. Opened any other way, this page stops working. Of these settings, only the mode can then be changed here, by an admin.',
   },
 };
+
+// With these the API checks that an admin can still get in before saving.
+const ADMIN_SETTINGS = ['LOADOUT_ADMIN_GROUP', 'LOADOUT_TRUSTED_PROXIES'];
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
@@ -144,7 +147,8 @@ export function ConfigSection({ isAppliance }) {
           : mayBeSaved ? `${key} may not have been saved: ${err.message}`
             : `Failed to save ${key}: ${err.message}`;
         // A refusal about sign-in says what to do first: shown at the field.
-        setError({ text, mayBeSaved, field: signIn && !mayBeSaved ? key : undefined });
+        const atField = (signIn || ADMIN_SETTINGS.includes(key)) && !mayBeSaved;
+        setError({ text, mayBeSaved, field: atField ? key : undefined });
         notifyIfGone(text, { kind: saidSaved ? 'error' : noticeKind(err) });
       }
     } finally {
@@ -157,9 +161,11 @@ export function ConfigSection({ isAppliance }) {
 
   // Appliance mode leaves one thing to change here, the mode itself, and only for
   // an admin. The settings are read by admins only (the API answers others 403),
-  // so having the mode's entry is what tells the two apart.
+  // so having the mode's entry is what tells the two apart. A read that failed
+  // for another reason says so below, with Refresh.
   const shown = isAppliance ? entries.filter((e) => e.key === MODE_SETTING) : entries;
-  if (isAppliance && shown.length === 0) {
+  const unread = loadError && !isAdminOnly(loadError);
+  if (isAppliance && shown.length === 0 && !unread) {
     return (
       <div className="config-section appliance">
         {banner}
@@ -176,6 +182,7 @@ export function ConfigSection({ isAppliance }) {
     return (
       <div className="config-section">
         {refresh}
+        {banner}
         <Unavailable key={failed.key('config')} role={failed.role('config')} what="configuration" reason={loadError} />
       </div>
     );
