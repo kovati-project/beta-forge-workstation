@@ -289,6 +289,8 @@ jobs:
       - run: PYTHON="$RUNNER_TEMP/yaml/bin/python" bash scripts/tests/test-phase13-networks.sh
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
+      # validate-phase12: speech and Whisper verdicts; docker and curl are stubs.
+      - run: bash scripts/tests/test-validate-phase12.sh
       - run: bash scripts/tests/test-curl-timeouts.sh
       # validate-phase03.sh, host-consolidate-checkouts.sh (scratch git repos, HOME
       # and copies), convert-fp8-block.sh (the docker run line) and whisper-realtime.py

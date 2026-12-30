@@ -627,6 +627,7 @@ while [ $# -gt 0 ]; do
 done
 case "$url" in
     */transcriptions) body='The quick brown fox' ;;
+    */audio/speech) body='RIFF0000WAVE, more than the 44 bytes of a WAV header' ;;
     */status) body="{\"active_profile\": null, \"switching\": ${STUB_SWITCHING:-false}, \"running_services\": []}" ;;
     *) body='{"status":"ok"}' ;;
 esac
@@ -857,7 +858,7 @@ rm -rf "$D"
 urun validate-phase09 STUB_CURL_FAIL=1 STUB_BAD_COMPOSE=compose.storage.yml
 check "09 with everything failing" ran 1 "compose.storage.yml syntax error"
 urun validate-phase12 STUB_CURL_FAIL=1 STUB_BAD_COMPOSE=compose.voice.yml STUB_PY_RC=1
-check "12 with everything failing" ran 1 "Could not generate test audio"
+check "12 with everything failing" ran 1 "Piper TTS request failed: no connection"
 mkdir -p "$D/models/whisper/hub/models--Systran--faster-whisper-large-v3/snapshots" "$D/models/piper" "$D/audio"
 : > "$D/models/piper/voice.onnx"
 urun validate-phase12 STUB_PS="whisper piper piper-openai"

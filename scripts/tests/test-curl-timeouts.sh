@@ -220,11 +220,12 @@ cat > "$WORK/bin/curl" <<EOF
 REAL_CURL='$REAL_CURL' PORT='$PORT' WORK='$WORK'
 EOF
 cat >> "$WORK/bin/curl" <<'EOF'
-args=() url="" max=none out="" prev=""
+args=() url="" max=none out="" prev="" status=""
 for a in "$@"; do
     case "$prev" in
         --max-time|-m) max=$a; a=0.2 ;;
         -o) out=$a; [[ "$a" == /dev/null ]] || a="$WORK/curl.out" ;;
+        -w) status=1 ;;
     esac
     case "$a" in
         http://localhost:*) url=$a ;;
@@ -244,7 +245,7 @@ fi
 case "$url" in
     */v1/models) body='{"data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
     */health) body='{"status":"ok"}' ;;
-    */audio/speech) body='RIFF' ;;
+    */audio/speech) body='RIFF0000WAVE, more than the 44 bytes of a WAV header' ;;
     */audio/transcriptions) body='the quick brown fox' ;;
     */loadouts) body='{}' ;;
     *) body='<div id="root"></div>' ;;
@@ -253,6 +254,12 @@ case "$out" in
     "") echo "$body" ;;
     /dev/null) ;;
     *) echo "$body" > "$WORK/curl.out" ;;
+esac
+# validate-phase12.sh reads the file it names with -o, and asks for the status (-w)
+case "$url" in
+    http://localhost:5000/*|http://localhost:9099/*)
+        [[ -z "$out" || "$out" == /dev/null ]] || echo "$body" > "$out"
+        [[ -z "$status" ]] || printf 200 ;;
 esac
 EOF
 # STUB_PS: the running containers. Before a compose `up` there is no container to
@@ -363,12 +370,11 @@ expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' 
     '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
 limit_was 60 :8002/v1/completions
 run . validate-phase12.sh STUB_PS="whisper piper piper-openai"
-expect "phase 12" fail '✗ Piper API not responding' '⊘ Whisper API not responding' \
-    '⊘ Whisper transcription test inconclusive' '⊘ Piper TTS test inconclusive' \
-    '⊘ Round trip skipped (TTS failed)' 'Phase 12 has '
+expect "phase 12" fail '✗ Piper API not responding' '✗ Whisper API not responding' \
+    '✗ Piper TTS request failed: no answer in 120 s' '✗ Round trip mismatch: no response' 'Phase 12 has '
 run ':9099/(v1|api)' validate-phase12.sh STUB_PS="whisper piper piper-openai"
-expect "phase 12, only transcription hangs" fail '⊘ Whisper transcription test inconclusive' \
-    '✗ Round trip mismatch: no response' 'loaded whisper model(s): no answer'
+expect "phase 12, only transcription hangs" fail '✓ Piper TTS API working' \
+    '✗ Whisper transcription failed: no answer in 600 s' '⊘ Round trip skipped (the first transcription'
 limit_was 600 :9099/v1/audio/transcriptions
 limit_was 120 :5000/v1/audio/speech
 run . validate-phase13.sh STUB_PS="authentik"
