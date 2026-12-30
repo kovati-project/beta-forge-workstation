@@ -232,6 +232,8 @@ def next_review(tid: str, wait: int, as_json: bool) -> None:
         emit("\nFlagged commands:\n" + "\n".join(f"  ! {r}" for r in d["risky"]))
     emit("\nChanged files:\n" + ("\n".join(f"  {c}" for c in d["changed_files"]) or "  (none)"))
     emit("\nNew activity:\n" + d["log"])
+    if d.get("log_stops_short"):  # an older overseer does not say
+        emit("\nThis is not all of it. `decide ... continue` (or steer) shows the rest; `done` is not accepted yet.")
     emit(f"\nDecide with: --cursor {d['cursor']}")
 
 
