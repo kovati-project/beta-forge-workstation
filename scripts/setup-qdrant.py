@@ -12,8 +12,8 @@ Usage: python3 scripts/setup-qdrant.py [--check] [--url URL]
   --url     Qdrant REST URL (default $QDRANT_URL or http://localhost:6333)
 
 Exit: 0 ok, 1 missing (--check), a failed create or a collection that does not match,
-      2 usage, 3 Qdrant unreachable, at the start or on the way, or an answer
-      that is not Qdrant's
+      2 usage, 3 Qdrant unreachable, at the start or on the way, an answer
+      that is not Qdrant's, or no access (HTTP 401 or 403)
 """
 import argparse
 import http.client
@@ -46,6 +46,10 @@ class NoAnswer(Exception):
 
 class NotQdrant(NoAnswer):
     """Something answered, but not as Qdrant does: the URL is probably wrong."""
+
+
+class NoAccess(NoAnswer):
+    """HTTP 401 or 403: a Qdrant with an API key, or another server with a login."""
 
 
 def request(method, url, body=None, timeout=10):
@@ -99,7 +103,8 @@ def wait_for_qdrant(base, timeout):
                     raise NotQdrant(NOT_QDRANT)
                 return None
             # a 5xx can be a Qdrant in trouble; below that, another server or the wrong path
-            problem = (NoAnswer if status >= 500 else NotQdrant)(f"HTTP {status}")
+            kind = NoAnswer if status >= 500 else NoAccess if status in (401, 403) else NotQdrant
+            problem = kind(f"HTTP {status}")
         except NoAnswer as e:
             problem = e
         if time.time() >= deadline:
@@ -167,6 +172,13 @@ def main(argv=None):
 
     print(f"Qdrant collections ({base}):")
     problem = wait_for_qdrant(base, args.wait)
+    if isinstance(problem, NoAccess):
+        print(f"ERROR: no access to Qdrant at {base}: {problem}", file=sys.stderr)
+        print("If that is Qdrant, it wants an API key. This stack sets none, and neither this script nor\n"
+              "ingest-documents.py can send one: look for QDRANT__SERVICE__API_KEY in the container's\n"
+              "settings, or api_key in its config file. If it is another server, check the URL\n"
+              "(--url or $QDRANT_URL).", file=sys.stderr)
+        return 3
     if problem:
         print(f"ERROR: Qdrant not reachable at {base} after {args.wait}s: {problem}", file=sys.stderr)
         if isinstance(problem, NotQdrant):
@@ -179,6 +191,12 @@ def main(argv=None):
 
     try:
         return setup_collections(base, args.check)
+    except NotQdrant as e:
+        print(f"ERROR: an answer from {base} was not Qdrant's: {e}", file=sys.stderr)
+        print("Another server may be answering there now: check the URL (--url or $QDRANT_URL) and what\n"
+              "uses that port (`docker ps`). Collections that are not listed above may be missing. Run this\n"
+              "again once Qdrant answers: it is safe to repeat.", file=sys.stderr)
+        return 3
     except NoAnswer as e:
         print(f"ERROR: Qdrant at {base} stopped answering: {e}", file=sys.stderr)
         print("Collections that are not listed above may be missing. Look at `docker logs qdrant`, "
