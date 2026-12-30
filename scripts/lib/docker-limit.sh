@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Shared helper: a time limit on every docker call, so that a Docker that hangs ends a
 # check instead of holding it (and the timer behind it) for ever. Sourcing this wraps
-# `docker`, also for the calls made by other libs. healthcheck.sh, predeploy-check.sh and
 # `docker`, also for the calls made by other libs. healthcheck.sh, predeploy-check.sh,
 # reset-secrets.sh and setup-minio-buckets.sh.
 #
