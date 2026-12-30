@@ -11,6 +11,11 @@
 # manager enforces API keys, export LOADOUT_API_KEY so /status can be read.
 # Every service listed there has to run.
 #
+# Every running container whose Docker healthcheck says "unhealthy" is a failure,
+# named with where to look; "starting" is not one (a neutral line). It only reads:
+# nothing is restarted. When `docker inspect` gives no health state at all, that is
+# a warning.
+#
 # It warns when not all of the checkout is applied (the records of update.sh).
 # A docker call that gets no answer in time ends the run with exit 1, so a hung
 # Docker does not hold the timer (lib/docker-limit.sh).
@@ -30,8 +35,10 @@ Usage: bash scripts/healthcheck.sh [-h|--help]
 Checks the services, the Postgres app role passwords and the backups, and prints
 the deployed version and the GPU status. Changes nothing. Which GPU services are
 required follows the active loadout (:8800/status): every service it lists has to
-run. Warns when the last update.sh did not finish, or the checkout is not what it
-last applied.
+run. A running container whose Docker healthcheck says "unhealthy" is a failure;
+one that is still "starting" is not. Warns when the last update.sh did not finish,
+or the checkout is not what it last applied, and when the Docker health states
+cannot be read.
 
 Environment:
   LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
@@ -329,17 +336,27 @@ check_overseer() {
 # without a healthcheck is left to the checks above. Only reads: nothing is restarted.
 # The overseer is judged by check_overseer, so it is not counted again here.
 # A `docker ps` that fails at once is a neutral line: the checks above say what is down.
+# A `docker inspect` that gives no line for any of them (it failed as a whole) is a
+# warning, not a failure: as with `docker ps`, a Docker that cannot be asked is no
+# service that is down, but here no other check shows that the states went unread.
+# One container gone since `docker ps` makes the call fail too, but the others are
+# still printed and judged.
 check_docker_health() {
-    local names line name health ok=0
+    local names states name health ok=0
     if ! names=$(docker ps --format '{{.Names}}' 2>/dev/null); then
         echo -e "  ${YELLOW}◇${NC} Containers could not be listed (docker ps failed)"
         return 0
     fi
     names=$(grep -vx 'openhands-overseer' <<<"$names" | grep -v '^$')
     [ -n "$names" ] || { echo -e "  ${YELLOW}◇${NC} No other running containers"; return 0; }
-    # One call for all of them. A container gone since `docker ps` makes it fail, but
-    # the others are still printed.
+    # One call for all of them.
     # shellcheck disable=SC2086  # names are words
+    states=$(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $names 2>/dev/null)
+    if ! grep -q '^/' <<<"$states"; then
+        echo -e "  ${YELLOW}⚠${NC} Docker health states could not be read for $(wc -w <<<"$names" | tr -d ' ') running container(s) (docker inspect failed or gave nothing)"
+        WARNINGS=$(( WARNINGS + 1 ))
+        return 0
+    fi
     while read -r name health; do
         name=${name#/}
         case "$health" in
@@ -350,7 +367,7 @@ check_docker_health() {
                 echo -e "  ${YELLOW}◇${NC} $name (Docker healthcheck: still starting)" ;;
             healthy) ok=$(( ok + 1 )) ;;
         esac
-    done < <(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $names 2>/dev/null)
+    done <<<"$states"
     echo -e "  ${GREEN}✓${NC} $ok container(s) report healthy"
 }
 
