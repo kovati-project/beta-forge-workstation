@@ -354,8 +354,10 @@ def create_key(name: str, scope: Optional[str] = None, bootstrap: bool = False) 
                 # and would let bootstrap replace an existing credential store.
                 if e.usable:
                     _warn_unreadable(e)
-                    raise HTTPException(status_code=409, detail="API keys already exist; "
-                                        "bootstrap is only available while there is no admin key")
+                    raise HTTPException(
+                        status_code=409, detail="API keys already exist, and part of the key file "
+                        "cannot be read, so bootstrap is refused. Repair the file on the host (its "
+                        "path is in the loadout-manager log), then retry.")
                 logger.warning("Bootstrap refused: %s exists but holds no readable keys", KEYS_FILE)
                 raise HTTPException(
                     status_code=409, detail="The API key file exists but holds no readable keys; "
