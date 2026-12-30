@@ -251,7 +251,9 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   warns. API calls that need the database answer 503; end a run with `stop`, not with
   `decide ... stop`. Free the disk or release the lock **before** restarting the
   overseer: what it has not recorded yet is lost with it (a task stopped meanwhile
-  would count as running or queued again).
+  would count as running or queued again). A **damaged** database file is not waited
+  out: the run ends, `/health` lists the database, and the log says which task's end
+  could not be recorded.
 - Logs: `docker logs -f openhands-overseer`.
 
 ## Bedrock mode
@@ -334,7 +336,10 @@ also blocks its own new conversations:
    step 3 failed (and stops the handoff conversation if it never started).
    The swap is recorded in the database first, so if the overseer dies between
    steps 2 and 4, it restores the local settings on its next start, before
-   any task starts a conversation.
+   any task starts a conversation. The request for the handoff conversation is
+   recorded before step 2 as well, and kept until the task has the new ID, so a
+   conversation that a dying overseer left behind is found and stopped. If the
+   database fails during these steps, the local settings are restored all the same.
 
 The sharp edge: a conversation someone starts in the OpenHands UI during those
 few seconds also gets the Bedrock model. And if an escalated conversation is

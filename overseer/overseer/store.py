@@ -80,7 +80,7 @@ class Store:
         """Whether a write goes through now. It takes disk space, as any other write does."""
         try:
             self.set_meta("probe", time.time())
-        except sqlite3.OperationalError:
+        except sqlite3.Error:  # a damaged file as much as a full disk
             return False
         return True
 

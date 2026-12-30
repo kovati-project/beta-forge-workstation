@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 from overseer import runner
 from overseer.api import create_app
 from overseer.openhands import OpenHands, UnusableAnswer
-from overseer.runner import START_KEY, SWAP_KEY, UNSTOPPED_KEY, Overseer
+from overseer.runner import START_KEY, SUPERVISOR_RETRY_SECONDS, SWAP_KEY, UNSTOPPED_KEY, Overseer
 from overseer.store import Store
 from overseer.supervisor import SupervisorError
 
-from conftest import FakeOpenHands, decision, ev, make_config, run_task, state
+from conftest import FakeOpenHands, FakeSupervisor, decision, ev, make_config, run_task, state
 
 TASK = "Create hello.py that prints hello, with a test."
 LOCAL = "openai/qwen3.8-27b"
@@ -34,21 +34,24 @@ class Disk:
     """Makes store calls fail as on a full or locked database."""
 
     def __init__(self, store, names=WRITES):
-        self.left, self.failed = 0, []
+        self.left, self.skip, self.calls, self.failed = 0, 0, 0, []
         for name in names:
             setattr(store, name, self._wrap(name, getattr(store, name)))
 
     def _wrap(self, name, real):
         def call(*a, **kw):
-            if self.left:
+            self.calls += 1
+            if self.skip:
+                self.skip -= 1
+            elif self.left:
                 self.left -= 1
                 self.failed.append(name)
                 raise sqlite3.OperationalError("database or disk is full")
             return real(*a, **kw)
         return call
 
-    def fail(self, times=-1):  # -1: until free()
-        self.left = times
+    def fail(self, times=-1, skip=0):  # -1: until free(); `skip` calls still work
+        self.left, self.skip = times, skip
 
     def free(self):
         self.left = 0
@@ -607,3 +610,285 @@ async def test_a_failure_always_names_a_cause(harness, error, outcome):
     oh.events_since = fail
     _, t = await run_task(ov, TASK)
     assert t["status"] == "failed" and t["outcome"] == outcome
+
+
+# ── never two agents, and the cloud model is not left saved ─────────────────
+
+def watch_creates(oh):
+    """What holds at every start: the conversations still running, and the saved model."""
+    create, seen = oh.create_conversation, []
+
+    async def watched(message, *a, **kw):
+        running = [c["cid"] for c in oh.created if c["cid"] not in oh.stopped]
+        cloud = oh.current_settings["llm_model"] != LOCAL
+        seen.append((running, cloud != ("Original task:" in message)))
+        return await create(message, *a, **kw)
+
+    oh.create_conversation = watched
+    return seen
+
+
+def restart(ov, oh):
+    """The overseer started again: the same database and OpenHands, a reviewer that says done."""
+    return Overseer(ov.cfg, ov.store, oh, FakeSupervisor([decision("done")] * 20), ov.mint_token,
+                    clock=ov.clock, sleep=ov.sleep)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 3, 5])
+async def test_the_next_task_waits_for_a_leftover_to_be_recorded(harness, failures):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[], [WORK, FINISH]])
+    disk, seen = Disk(ov.store), watch_creates(oh)
+    events, stop, refused = oh.events_since, oh.stop, []
+
+    async def gone(cid, after_id):
+        if cid == "c1":
+            raise httpx.ConnectError("refused")
+        return await events(cid, after_id)
+
+    async def refuse_once(cid):
+        if not refused:
+            refused.append(cid)
+            disk.fail(failures)
+            raise httpx.ConnectError("refused")
+        await stop(cid)
+
+    oh.events_since, oh.stop = gone, refuse_once
+    first, second = ov.submit(TASK), ov.submit("Second task: create bye.py.")
+    one, two = await finish(ov, first, second)
+    assert one["status"] == "failed" and two["status"] == "done"
+    assert [running for running, _ in seen] == [[], []] and sorted(oh.stopped) == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [WRITES, WRITES + READS], ids=["writes", "reads-too"])
+async def test_the_local_model_comes_back_while_the_database_still_fails(harness, names):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it."), decision("done")],
+                           cfg=make_config(max_runtime_minutes=100_000),
+                           scripts=[[WORK, ASK], [[state(1, "running")], FINISH]])
+    disk = Disk(ov.store, names)
+
+    def break_both():  # the database, and the first try to put the local model back
+        disk.fail()
+        oh.fail_settings = 1
+
+    after(oh, "create_conversation", break_both, nth=2)
+    tid = ov.submit(TASK)
+    await until(lambda: ov.db_waiting and oh.current_settings["llm_model"] == LOCAL)
+    disk.free()
+    [t] = await finish(ov, tid)
+    await asyncio.wait_for(ov._recovery, timeout=5)
+    assert t["status"] == "done" and t["conversations"] == ["c1", "c2"] and oh.stopped == ["c1", "c2"]
+    assert oh.current_settings["llm_model"] == LOCAL and ov.store.get_meta(SWAP_KEY) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_works", [True, False], ids=["stopped", "openhands-gone-too"])
+@pytest.mark.parametrize("last_write", ["save_settings", "create_conversation"])
+async def test_no_cloud_agent_is_left_by_a_shutdown_during_the_wait(harness, last_write, stop_works):
+    """The database fails from the cloud settings on (the start record), or from the
+    start of the conversation on (the new ID)."""
+    ov, oh, _, _ = harness([decision("escalate", "Fix it.")],
+                           scripts=[[WORK, ASK], [[state(1, "running")]], [WORK, FINISH]])
+    disk, seen = Disk(ov.store), watch_creates(oh)
+    after(oh, last_write, disk.fail, nth=2 if last_write == "create_conversation" else 1)
+    tid = ov.submit(TASK)
+    await until(lambda: ov.db_waiting)
+    stop = oh.stop
+    if not stop_works:
+        async def refused(cid):
+            raise httpx.ConnectError("refused")
+
+        oh.stop = refused
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    assert ("c2" in oh.stopped) == stop_works
+    oh.stop = stop
+    disk.free()
+    again = restart(ov, oh)
+    await again.resume()
+    second = again.submit("Second task: create bye.py.")
+    one, two = await finish(again, tid, second)
+    assert one["status"] == two["status"] == "done"
+    assert [running for running, _ in seen] == [[], [], []] and set(oh.stopped) == {"c1", "c2", "c3"}
+    assert not any(wrong for _, wrong in seen) and oh.current_settings["llm_model"] == LOCAL
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_the_task_has_recorded_is_not_taken_for_an_unanswered_one(harness):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it.")],
+                           scripts=[[WORK, ASK], [[state(1, "running")], [], FINISH]])
+    disk, update = Disk(ov.store), ov.store.update
+
+    def then_fail(tid, **fields):
+        update(tid, **fields)
+        if fields.get("escalated"):
+            disk.fail()
+
+    ov.store.update = then_fail
+    tid = ov.submit(TASK)
+    await until(lambda: ov.db_waiting)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    disk.free()
+    assert ov.store.get_meta(START_KEY) and oh.stopped == ["c1"]
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    await asyncio.wait_for(again._cleanup, timeout=5)
+    assert t["status"] == "done" and oh.stopped == ["c1", "c2"] and ov.store.get_meta(START_KEY) is None
+
+
+# ── a damaged database, a stop before the start, the timing ─────────────────
+
+def damaged(*a, **kw):
+    raise sqlite3.DatabaseError("database disk image is malformed")
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_database_is_not_retried_and_the_end_is_not_silent(harness, caplog):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    calls = []
+
+    def broken(*a, **kw):
+        calls.append(a)
+        damaged()
+
+    after(oh, "events_since", lambda: setattr(ov.store, "add_decision", broken))
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)  # the runner itself does not die of it
+    assert len(calls) == 2 and not ov.db_waiting and ov.runs[tid].ended and oh.stopped == ["c1"]
+    assert "its end cannot be recorded" in caplog.text
+    assert "the overseer's database cannot be written" in ov.problems()
+
+
+def test_health_names_a_damaged_database(service):
+    client, ov, _ = service
+    ov.store.set_meta = damaged
+    r = client.get("/health")
+    assert r.status_code == 200 and r.json()["problems"] == ["the overseer's database cannot be written"]
+
+
+@pytest.mark.asyncio
+async def test_the_cleanup_loop_survives_a_damaged_database(harness):
+    ov, oh, _, _ = harness([])
+    ov.remember_unstopped("conv-stuck")
+    stop, read = oh.stop, ov.store.get_meta
+
+    async def refused(cid):
+        def once(key):
+            ov.store.get_meta = read
+            damaged()
+
+        oh.stop, ov.store.get_meta = stop, once
+        raise httpx.ConnectError("refused")
+
+    oh.stop = refused
+    ov.stop_leftovers_later()
+    await asyncio.wait_for(ov._cleanup, timeout=5)
+    assert oh.stopped == ["conv-stuck"]
+
+
+@pytest.mark.asyncio
+async def test_no_conversation_is_started_for_a_task_stopped_while_the_request_was_recorded(harness):
+    ov, oh, _, _ = harness([])
+    disk = Disk(ov.store, ("set_meta",))
+    disk.fail()
+    tid = ov.submit(TASK)
+    await until(lambda: ov.db_waiting)
+    assert await ov.stop_task(tid)
+    disk.free()
+    [t] = await finish(ov, tid)
+    assert t["status"] == "stopped" and oh.created == [] and ov.store.get_meta(START_KEY) is None
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_database_leaves_the_timing_as_it_was(harness):
+    ov, _, sup, clock = harness([SupervisorError("refused"), decision("steer", "Add a test."), decision("done")],
+                                scripts=[[WORK, ASK, [], RESUME, FINISH2]])
+    review, seen = sup.review, []
+
+    def slow(r, s):
+        run = next(iter(ov.runs.values()))
+        seen.append((clock.t, run.retry_after, run.last_review, run.grace_until))
+        clock.t += 100  # the review takes this long
+        return review(r, s)
+
+    sup.review = slow
+    _, t = await run_task(ov, TASK)
+    (first, *_), (second, retry_after, *_), (_, _, last_review, grace_until) = seen
+    assert t["status"] == "done"
+    # counted from the poll before the review, not from its end
+    assert retry_after == first + SUPERVISOR_RETRY_SECONDS
+    assert last_review == second and grace_until == second + 30
+
+
+# ── every store call of a whole run ─────────────────────────────────────────
+
+def whole_run(harness):
+    """Steer, escalation, done, and a second task behind them."""
+    ov, oh, sup, _ = harness(
+        [decision("steer", "Add a test."), decision("escalate", "Fix it."), decision("done"), decision("done")],
+        scripts=[[WORK, ASK, [], RESUME, [ev(9, "message", args={"content": "Stuck."}),
+                                          state(10, "awaiting_user_input")]],
+                 [[state(1, "running")], FINISH], [WORK, FINISH]])
+    disk, seen = Disk(ov.store, WRITES + READS), watch_creates(oh)
+    return ov, oh, sup, disk, seen
+
+
+async def settled(ov, oh, disk, seen, tids):
+    """Every task has ended; what never may happen has not."""
+    for tid in tids:
+        await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
+    for loop in (ov._recovery, ov._cleanup):
+        if loop:
+            await asyncio.wait_for(loop, timeout=5)
+    disk.free()  # faults that nothing came to: not for the reads below
+    ends = [ov.store.task(t) for t in tids]
+    assert not any(running for running, _ in seen), seen  # never two agents at once
+    assert not any(wrong for _, wrong in seen), seen      # the cloud model only for the escalated one
+    assert {c["cid"] for c in oh.created} == set(oh.stopped)
+    assert oh.current_settings["llm_model"] == LOCAL
+    assert [ov.store.get_meta(k) for k in (SWAP_KEY, START_KEY, UNSTOPPED_KEY)] == [None] * 3
+    return [t["status"] for t in ends]
+
+
+async def run_whole(harness, failures, at):
+    ov, oh, sup, disk, seen = whole_run(harness)
+    tids = [ov.submit(TASK), ov.submit("Second task: create bye.py.")]
+    disk.calls = 0
+    disk.fail(failures, skip=at)
+    statuses = await settled(ov, oh, disk, seen, tids)
+    calls = disk.calls
+    return calls, (statuses, oh.messages, [c["cid"] for c in oh.created], oh.stopped, len(sup.reviews),
+                   [actions(ov, t) for t in tids])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 2, 6])
+async def test_failures_at_any_store_call_change_nothing(harness, failures):
+    calls, healthy = await run_whole(harness, 0, 0)
+    assert healthy[0] == ["done", "done"] and healthy[2] == ["c1", "c2", "c3"] and calls > 30
+    for at in range(calls):
+        _, outcome = await run_whole(harness, failures, at)
+        assert outcome == healthy, f"calls {at} to {at + failures - 1} failed"
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_fails_for_good_then_a_restart(harness):
+    calls, _ = await run_whole(harness, 0, 0)
+    for at in range(calls):
+        ov, oh, _, disk, seen = whole_run(harness)
+        tids = [ov.submit(TASK), ov.submit("Second task: create bye.py.")]
+        disk.fail(skip=at)
+        await until(lambda ov=ov: ov.db_waiting or all(run.handle.done() for run in ov.runs.values()))
+        for _ in range(100):
+            await asyncio.sleep(0)
+        await asyncio.wait_for(ov.shutdown(), timeout=5)
+        disk.free()
+        again = restart(ov, oh)
+        await again.resume()
+        ended = [t for t in tids if ov.store.task(t)["status"] not in ("queued", "running")]
+        try:
+            await settled(again, oh, disk, seen, [t for t in tids if t not in ended])
+            assert len(oh.messages) <= 1
+        except (AssertionError, TimeoutError) as e:
+            raise AssertionError(f"failing from call {at} on: {e!r}") from e

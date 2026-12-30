@@ -122,6 +122,9 @@ class Overseer:
         self.db_waited = 0.0  # seconds spent waiting for it so far
         self._guard: asyncio.Task | None = None
         self._late: set[asyncio.Task] = set()  # records nobody waits for
+        self.unrecorded = False  # the end of a task was lost to a damaged database
+        self.saving = asyncio.Lock()  # one change of OpenHands' settings at a time
+        self.unrestored: dict | None = None  # a swap whose local settings are not back yet
 
     async def db(self, call, *args, **kw):
         """A database call of a runner or a background loop, waiting out a database that
@@ -153,8 +156,13 @@ class Overseer:
 
     async def _guard_runs(self) -> None:
         """While the database fails, runs stand still and their agents are unwatched:
-        stop the one whose run has to end."""
+        stop the one whose run has to end. And put the local model back if that failed:
+        recovery waits for `lock`, whose holder may be waiting for the database."""
         while self.db_waiting:
+            if self.unrestored and not self.saving.locked():
+                with suppress(Exception):  # tried again at the next turn
+                    await self._save_local_settings(self.unrestored)
+                    log.info("restored OpenHands' local model settings")
             for run in list(self.runs.values()):
                 await run.stop_if_due()
             await self.sleep(STOP_CHECK_SECONDS)
@@ -235,10 +243,13 @@ class Overseer:
             return False
 
     async def _save_local_settings(self, swap: dict) -> None:
-        await self.oh.save_settings({"llm_model": swap.get("llm_model"),
-                                     # null would keep Bedrock's URL
-                                     "llm_base_url": swap.get("llm_base_url") or "",
-                                     "llm_api_key": self.cfg.local_llm_api_key})
+        async with self.saving:
+            self.unrestored = swap
+            await self.oh.save_settings({"llm_model": swap.get("llm_model"),
+                                         # null would keep Bedrock's URL
+                                         "llm_base_url": swap.get("llm_base_url") or "",
+                                         "llm_api_key": self.cfg.local_llm_api_key})
+            self.unrestored = None
 
     def recover_settings_later(self) -> None:
         if self._recovery is None or self._recovery.done():
@@ -303,22 +314,39 @@ class Overseer:
         else:
             self.store.delete_meta(UNSTOPPED_KEY)
 
-    async def start_conversation(self, message: str, repository: str | None = None,
-                                 branch: str | None = None, write=None,
-                                 created: Callable[[str], None] | None = None) -> str:
-        """Start a conversation. The request is recorded first, so one that gets no
-        answer can be settled. Call it with `lock` held, after stop_leftovers.
-        `write` makes the records (by default it waits for the database); `created`
-        is told the ID as soon as there is one."""
-        write = write or self.db
+    async def record_start(self, message: str, task: str | None = None) -> dict:
+        """Record a request to start a conversation before it is sent, so that one that
+        gets no answer can be settled. `task` is the task that will take the ID, where
+        the record stays until it has. Call it with `lock` held, after stop_leftovers."""
         known = [c["conversation_id"] for c in await self.oh.conversations()]
-        start = {"message": message, "known": known, "appears": START_APPEARS}
+        start = {"message": message, "known": known, "appears": START_APPEARS, "task": task}
 
         def record():
             start["sent"] = self.clock()  # of the request, not of a wait for the database before it
             self.store.set_meta(START_KEY, start)
 
-        await write(record)
+        await self.db(record)
+        return start
+
+    async def start_conversation(self, message: str, repository: str | None = None,
+                                 branch: str | None = None, start: dict | None = None,
+                                 write=None, created: Callable[[str], None] | None = None,
+                                 stopped: Callable[[], object] | None = None) -> str:
+        """Start a conversation. Call it with `lock` held, after stop_leftovers.
+        With `start` (record_start) the caller has recorded the request, and drops the
+        record itself once the ID is on disk; `write` then makes the other records
+        without waiting. `created` is told the ID as soon as there is one, and
+        `stopped` says whether it is still wanted once the request is recorded."""
+        write = write or self.db
+        owned = start is None
+        if owned:
+            start = await self.record_start(message)
+            if stopped and stopped():
+                await write(self.store.delete_meta, START_KEY)
+                raise StopRequested()
+        else:
+            start["sent"] = self.clock()  # it goes out now
+            await write(self.store.set_meta, START_KEY, start)
         try:
             cid = await self.oh.create_conversation(message, AGENT_INSTRUCTIONS, repository, branch)
         except (httpx.ConnectError, httpx.ConnectTimeout):  # never reached OpenHands
@@ -328,7 +356,7 @@ class Overseer:
             if e.response.status_code < 500:  # refused
                 await write(self.store.delete_meta, START_KEY)
             else:  # OpenHands is done with the request: what it started is listed by now
-                await write(lambda: self.store.set_meta(START_KEY, {**start, "appears": 0}))
+                await write(self.store.set_meta, START_KEY, {**start, "appears": 0})
                 self.stop_leftovers_later()
             raise
         except Exception:
@@ -336,7 +364,8 @@ class Overseer:
             raise
         if created:
             created(cid)
-        await write(self.store.delete_meta, START_KEY)
+        if owned:
+            await write(self.store.delete_meta, START_KEY)
         return cid
 
     async def settle_start(self) -> None:
@@ -349,10 +378,14 @@ class Overseer:
             return
         age = self.clock() - start["sent"]
         unclear = age < start["appears"]
+        task = await self.db(self.store.task, start.get("task") or "")
         for c in await self.oh.conversations():
             cid = c["conversation_id"]
             if cid in start["known"] or c.get("status") not in ("STARTING", "RUNNING"):
                 continue
+            if task and cid == task["conversation"]:  # recorded after all: nothing to stop
+                unclear = False
+                break
             first = await self.oh.first_message(cid)
             if first is None:  # OpenHands adds the message once the sandbox is up
                 unclear = unclear or age < START_TIMEOUT
@@ -377,7 +410,9 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                left = await self.db(self.store.get_meta, UNSTOPPED_KEY)
+                left = None
+                with suppress(sqlite3.Error):  # a damaged database must not end the loop
+                    left = await self.db(self.store.get_meta, UNSTOPPED_KEY)
                 if left:
                     log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
                               ", ".join(left), delay, redact(repr(e)))
@@ -394,7 +429,7 @@ class Overseer:
         except sqlite3.Error:
             return ["the overseer's database cannot be read"]
         out = []
-        if self.db_waiting or not self.store.writable():
+        if self.db_waiting or self.unrecorded or not self.store.writable():
             out.append("the overseer's database cannot be written")
         if swap and not self.lock.locked():
             out.append("OpenHands' local model settings are not restored after an escalation")
@@ -487,8 +522,10 @@ class TaskRun:
     # ── lifecycle ────────────────────────────────────────────────────────────
 
     async def run(self) -> None:
-        try:
-            async with self.ov.slot:  # wait for our turn (FIFO)
+        # The slot is held until the end is recorded: a conversation that could not be
+        # stopped must be on record before the next task looks for one.
+        async with self.ov.slot:  # wait for our turn (FIFO)
+            try:
                 self.phase = "starting"
                 t = await self.ov.db(self.store.task, self.tid)
                 # A queued task can already have a conversation: one the overseer was
@@ -510,13 +547,13 @@ class TaskRun:
                     self.seen_id, self.rebuild = t["last_event_id"], True
                 self.phase = "watching"
                 await self._watch()
-        except asyncio.CancelledError:
-            raise
-        except StopRequested:
-            await self._end_stopped()
-        except Exception as e:  # noqa: BLE001 - a runner must always record why it ended
-            log.exception("task %s failed", self.tid)
-            await self._end("failed", f"overseer error: {cause(e)}", source="limit", stop_conversation=True)
+            except asyncio.CancelledError:
+                raise
+            except StopRequested:
+                await self._end_stopped()
+            except Exception as e:  # noqa: BLE001 - a runner must always record why it ended
+                log.exception("task %s failed", self.tid)
+                await self._end("failed", f"overseer error: {cause(e)}", source="limit", stop_conversation=True)
 
     async def _end_stopped(self) -> None:
         """End as stopped: by the operator, or by what stopped the agent while the
@@ -606,7 +643,8 @@ class TaskRun:
             if self.stop_reason or self.halted:  # perhaps while the database was waited for
                 raise StopRequested()
             cid = await self.ov.start_conversation(message, repository, branch,
-                                                   created=partial(setattr, self, "live"))
+                                                   created=partial(setattr, self, "live"),
+                                                   stopped=lambda: self.stop_reason or self.halted)
             try:
                 # Recorded before it runs, so a crash from here on does not leak it.
                 await self.ov.db(self.store.update, self.tid, conversation=cid)
@@ -645,15 +683,21 @@ class TaskRun:
     async def _end(self, status: str, reason: str, source: str, stop_conversation: bool,
                    report: str | None = None) -> None:
         db = self.ov.db
-        # From memory where possible: the agent is stopped before the database is needed.
-        cid = self.live or (await db(self.store.task, self.tid))["conversation"]
-        if stop_conversation and cid and not await self._stop_once(cid):
-            await db(self.ov.remember_unstopped, cid)
-            self.ov.stop_leftovers_later()
-            reason += "; its conversation could not be stopped yet, retrying"
-        recorded = (await db(self.store.task, self.tid))["conversation"]
-        await db(self.store.add_decision, self.tid, recorded, source, "end", reason=f"{status}: {reason}")
-        await db(self.store.update, self.tid, status=status, outcome=reason, report=report)
+        try:
+            # From memory where possible: the agent is stopped before the database is needed.
+            cid = self.live or (await db(self.store.task, self.tid))["conversation"]
+            if stop_conversation and cid and not await self._stop_once(cid):
+                await db(self.ov.remember_unstopped, cid)
+                self.ov.stop_leftovers_later()
+                reason += "; its conversation could not be stopped yet, retrying"
+            recorded = (await db(self.store.task, self.tid))["conversation"]
+            await db(self.store.add_decision, self.tid, recorded, source, "end", reason=f"{status}: {reason}")
+            await db(self.store.update, self.tid, status=status, outcome=reason, report=report)
+        except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
+            raise
+        except sqlite3.DatabaseError as e:  # a damaged file: waiting does not help
+            self.ov.unrecorded = True
+            log.error("task %s: its end cannot be recorded, the database is damaged: %s", self.tid, e)
         self.ended = True
         self.due_event.set()  # wake anyone waiting on a digest
         log.info("task %s ended: %s (%s)", self.tid, status, one_line(redact(reason)))
@@ -777,13 +821,14 @@ class TaskRun:
             result = await self._review(review)
         except Exception as e:  # noqa: BLE001 - SupervisorError, API, auth and network errors alike
             self.failures += 1
+            waited = ov.db_waited
             await ov.db(self.store.add_decision, self.tid, cid, "error", "review_failed", reason=cause(e)[:500])
             log.warning("task %s review failed (%d): %s", self.tid, self.failures, one_line(redact(e)))
             if self.failures >= MAX_SUPERVISOR_FAILURES:
                 await self._end("failed", f"supervisor unavailable: {cause(e)}", "limit",
                                 stop_conversation=True)
                 return True
-            self.retry_after = ov.clock() + SUPERVISOR_RETRY_SECONDS * self.failures
+            self.retry_after = self._unless_waited(now, waited) + SUPERVISOR_RETRY_SECONDS * self.failures
             return False
         if self.stop_reason or self.halted:
             if result:
@@ -800,7 +845,7 @@ class TaskRun:
                 await self._discard(decision, usage, "the agent did more during the review")
                 await ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)
                 return False
-        return await self._take(decision, usage, "supervisor", upto)
+        return await self._take(decision, usage, "supervisor", now, upto)
 
     async def _review(self, review: ReviewInput) -> tuple[Decision, dict] | None:
         """Ask the supervisor, in a thread. None if the operator stops the task first."""
@@ -839,13 +884,19 @@ class TaskRun:
             reasons.append("no agent activity")
         return reasons
 
-    async def _take(self, d: Decision, usage: dict | None, source: str, upto: int) -> bool:
+    def _unless_waited(self, now: float, waited: float) -> float:
+        """`now`, or the time it is if the database has been waited for since: what
+        counts from here must not count the wait."""
+        return now if self.ov.db_waited == waited else self.ov.clock()
+
+    async def _take(self, d: Decision, usage: dict | None, source: str, now: float, upto: int) -> bool:
         """Record a decision and carry it out. Returns True when the run has ended.
 
         `upto` is the last event the reviewer saw. Anything after it stays unreviewed.
 
         If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
         run is reviewed again (or the caller, who gets the error, decides again)."""
+        waited = self.ov.db_waited
         t = await self.ov.db(self.store.task, self.tid)
         reviewed_state = self._state_at(upto)
         # An agent that stopped after the reviewer looked is not nudged on: that stop
@@ -873,7 +924,7 @@ class TaskRun:
             return True
         self.pending = [e for e in self.pending if e["id"] > upto]
         self.sig.risky = scan(self.pending).risky
-        now = self.ov.clock()  # after any wait: the agent's idle state is judged from here
+        now = self._unless_waited(now, waited)
         self.last_review, self.reviewed_state = now, reviewed_state
         self.due_reasons = []
         self.due_event.clear()
@@ -906,7 +957,7 @@ class TaskRun:
                     await self._end("stopped", f"review limit ({self.cfg.max_reviews})", "limit",
                                     stop_conversation=True)
                     return True
-            return await self._take(d, None, "operator", upto)
+            return await self._take(d, None, "operator", now, upto)
 
     @staticmethod
     def _cursor_event(t: dict, cursor: str | None) -> int:
@@ -1004,12 +1055,16 @@ class TaskRun:
             await self.ov.recover_swap()  # an earlier swap: else its settings would be lost
             await self.ov.stop_leftovers()  # of an earlier attempt to escalate
             original = await self.oh.settings()
+            # Recorded before the cloud model is saved: no conversation is started that
+            # nothing on disk can find, and nothing waits for the database with that model saved.
+            start = await self.ov.record_start(handoff, self.tid)
             # Record the swap before making it: if the overseer dies before the
             # restore below, resume() restores these settings.
             swap = {"task": self.tid, "llm_model": original.get("llm_model"),
                     "llm_base_url": original.get("llm_base_url"), "conversation": None}
             await self.ov.db(self.store.set_meta, SWAP_KEY, swap)
             if self.stop_reason or self.halted:  # while that was being written
+                await self.ov.db(self.store.delete_meta, START_KEY)
                 await self.ov.db(self.store.delete_meta, SWAP_KEY)
                 raise StopRequested()
 
@@ -1025,42 +1080,53 @@ class TaskRun:
                         log.error("task %s: the database cannot be used: %s", self.tid, e)
                 later.append((call, args))
 
-            new, started = None, False
+            new, requested, started, taken = None, False, False, False
             try:
-                # The URL has to be explicit: OpenHands 0.59 reads null as "keep the saved
-                # one", which would send the prompt and this token to the local LLM. It also
-                # names the region the token was minted for.
-                await self.oh.save_settings({
-                    "llm_model": self.cfg.escalation_llm_model,
-                    "llm_base_url": f"https://bedrock-runtime.{self.cfg.aws_region}.amazonaws.com",
-                    "llm_api_key": token})
-                new = await self.ov.start_conversation(handoff, write=record)
-                await record(self.store.set_meta, SWAP_KEY, {**swap, "conversation": new})
-                await self._wait_running(new)
-                started = True
+                try:
+                    # The URL has to be explicit: OpenHands 0.59 reads null as "keep the saved
+                    # one", which would send the prompt and this token to the local LLM. It also
+                    # names the region the token was minted for.
+                    async with self.ov.saving:
+                        await self.oh.save_settings({
+                            "llm_model": self.cfg.escalation_llm_model,
+                            "llm_base_url": f"https://bedrock-runtime.{self.cfg.aws_region}.amazonaws.com",
+                            "llm_api_key": token})
+                    requested = True
+                    new = await self.ov.start_conversation(handoff, start=start, write=record)
+                    await record(self.store.set_meta, SWAP_KEY, {**swap, "conversation": new})
+                    await self._wait_running(new)
+                    started = True
+                finally:
+                    if new and not started and not await self._stop_quietly(new):
+                        await record(self.ov.remember_unstopped, new)
+                        self.ov.stop_leftovers_later()
+                    # A conversation keeps the model it started with; restore the
+                    # local model for everything that starts after it.
+                    restored = await self.ov.restore_settings(swap)
+                    if not restored:
+                        self.ov.recover_settings_later()  # retries; holds `lock` meanwhile
+                    if started:
+                        self.live = new
+                    with suppress(sqlite3.OperationalError):  # only when cancelled
+                        for call, args in later:
+                            await self.ov.db(call, *args)
+                        # Not needed if nothing was asked for, or if what was started is dealt with.
+                        if not started and (new or not requested):
+                            await self.ov.db(self.store.delete_meta, START_KEY)
+                        if restored and not started:
+                            await self.ov.db(self.store.delete_meta, SWAP_KEY)
+                # Still under `lock`: recovery would stop `new` until the task records it.
+                await self.ov.db(self.store.update, self.tid, conversation=new,
+                                 conversations=t["conversations"] + [new], last_event_id=-1,
+                                 escalated=1, escalations=t["escalations"] + 1)
+                taken = True
+                self.seen_id = -1
+                await self.ov.db(self.store.delete_meta, START_KEY)
+                if restored:  # only now: until the task records `new`, recovery would stop it
+                    await self.ov.db(self.store.delete_meta, SWAP_KEY)
             finally:
-                if new and not started and not await self._stop_quietly(new):
-                    await record(self.ov.remember_unstopped, new)
-                    self.ov.stop_leftovers_later()
-                # A conversation keeps the model it started with; restore the
-                # local model for everything that starts after it.
-                restored = await self.ov.restore_settings(swap)
-                if not restored:
-                    self.ov.recover_settings_later()  # retries; holds `lock` meanwhile
-                if started:
-                    self.live = new
-                with suppress(sqlite3.OperationalError):  # only when cancelled
-                    for call, args in later:
-                        await self.ov.db(call, *args)
-                    if restored and not started:
-                        await self.ov.db(self.store.delete_meta, SWAP_KEY)
-            # Still under `lock`: recovery would stop `new` until the task records it.
-            await self.ov.db(self.store.update, self.tid, conversation=new,
-                             conversations=t["conversations"] + [new], last_event_id=-1,
-                             escalated=1, escalations=t["escalations"] + 1)
-            self.seen_id = -1
-            if restored:  # only now: until the task records `new`, recovery would stop it
-                await self.ov.db(self.store.delete_meta, SWAP_KEY)
+                if started and not taken:  # the task does not have it: nothing would watch it
+                    await self._stop_quietly(new)
         await self.ov.db(self.store.add_decision, self.tid, new, "supervisor", "escalated",
                          reason=f"restarted on {self.cfg.escalation_llm_model}", message=handoff)
 
