@@ -152,7 +152,8 @@ def _seconds(name: str, default: int, minimum: int, maximum: int) -> int:
 
 async def wait_healthy(containers: List[str],
                        report: Optional[Callable[[str], None]] = None,
-                       at_least: int = 0, steady: int = 0, misses: int = 0) -> List[bool]:
+                       at_least: int = 0, steady: int = 0, misses: int = 0,
+                       no_answer: Optional[Set[str]] = None) -> List[bool]:
     """wait_db_healthy of databases.sh: whether each of ``containers`` got healthy.
     All are looked at in turn, every POLL_INTERVAL seconds, against one deadline of
     DB_WAIT_TIMEOUT seconds of pauses, none of which passes it. A container without
@@ -177,7 +178,9 @@ async def wait_healthy(containers: List[str],
     and one that times out is a failed one: the wait for a database (no
     ``misses``) gives that one up, so what needs it is held back and nothing is
     changed, and after a rollback's recreate it is one of the ``misses``, so one
-    slow answer does not count the container as down."""
+    slow answer does not count the container as down. ``no_answer`` collects the
+    containers given up on because that last inspect timed out: whether they are
+    healthy is not known, which is not the same as not healthy."""
     if not containers:
         return []
     limit = max(at_least, _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT))
@@ -204,6 +207,8 @@ async def wait_healthy(containers: List[str],
                 missed[container] = missed.get(container, 0) + 1
                 if missed[container] <= misses:
                     still.append(container)
+                elif rc == 124 and no_answer is not None:
+                    no_answer.add(container)
                 continue
             missed.pop(container, None)
             health, running, restarting, started = fields
@@ -432,6 +437,9 @@ class Held(NamedTuple):
     why: str                # the rest of a sentence that starts with what was not done
     first: List[str]        # the Redis containers to recreate before the service
     unhealthy: List[str]    # the other containers that did not get healthy
+    # the containers Docker did not answer about (no `docker inspect` within
+    # QUERY_TIMEOUT): not known to be unhealthy, and nothing more was asked
+    no_answer: Tuple[str, ...] = ()
 
     @property
     def summary(self) -> str:
@@ -441,6 +449,8 @@ class Held(NamedTuple):
             parts.append(f"{' and '.join(self.first)} not recreated with the password of docker/.env")
         if self.unhealthy:
             parts.append(f"{' and '.join(self.unhealthy)} not healthy")
+        if self.no_answer:
+            parts.append(f"Docker did not answer about {' and '.join(self.no_answer)}")
         return ", ".join(parts)
 
 
@@ -454,12 +464,20 @@ async def held_back(compose_dir: Path, compose_file: str, service: str,
 
     For an operation on several services: ``unhealthy`` collects what did not get
     healthy, so it is not waited for again, and ``not_recreated`` are the
-    containers the operation failed to recreate, or left out."""
+    containers the operation failed to recreate, or left out.
+
+    When Docker did not answer about one of them (Held.no_answer), that is the
+    reason given, not "not running and healthy", and Docker is asked nothing more:
+    no password is compared and no state is looked up for the hint, as each would
+    only wait for the same timeout. Such a one is not added to ``unhealthy``."""
     containers = dependencies(compose_dir, compose_file, service)
     unhealthy = set() if unhealthy is None else unhealthy
     check = [c for c in containers if c not in unhealthy and c not in not_recreated]
-    healthy = await wait_healthy(check, report)
-    unhealthy.update(c for c, ok in zip(check, healthy) if not ok)
+    silent: Set[str] = set()
+    healthy = await wait_healthy(check, report, no_answer=silent)
+    unhealthy.update(c for c, ok in zip(check, healthy) if not ok and c not in silent)
+    if silent:
+        return _not_answered(containers, unhealthy, not_recreated, silent)
     # The passwords after the waits: what is compared is what the `up` will meet.
     reasons, first, blocked = [], [], []
     for c in containers:
@@ -627,6 +645,29 @@ def _redis_notes(compose_dir: Path, compose_file: str, first: List[str], needed:
         else:
             notes += f"; {name} {_remedy(compose_file, redis, state)}. Until it runs, {down}"
     return notes
+
+
+def _not_answered(containers: List[str], unhealthy: AbstractSet[str],
+                  not_recreated: AbstractSet[str], silent: AbstractSet[str]) -> Held:
+    """held_back's answer once Docker did not answer about ``silent``: what is known
+    without asking it anything more."""
+    no_answer = [c for c in containers if c in silent]
+    first = [c for c in containers if c in not_recreated]
+    blocked = [c for c in containers if c in unhealthy and c not in not_recreated]
+    reasons = [f"because {c}, which it depends on, was not recreated" for c in first]
+    if blocked:
+        reasons.append(why_held(blocked))
+    reasons.append(why_not_answered(no_answer))
+    logger.warning("held back: Docker did not answer about %s", " and ".join(no_answer))
+    return Held(", and ".join(reasons), RedisFirst(first), blocked, tuple(no_answer))
+
+
+def why_not_answered(containers: List[str]) -> str:
+    """The rest of a sentence that starts with what was not done, when Docker did
+    not answer whether ``containers`` are running and healthy."""
+    return (f"because Docker did not answer `docker inspect` about {' and '.join(containers)}, "
+            f"which it depends on, within {secrets_api.QUERY_TIMEOUT}s, so whether "
+            f"{'it is' if len(containers) == 1 else 'they are'} running and healthy is not known")
 
 
 def why_held(containers: List[str]) -> str:

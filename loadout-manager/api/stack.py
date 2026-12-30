@@ -300,9 +300,38 @@ async def _stream_cmd(argv: List[str], result: Dict,
             await secrets_api.stop_process(proc)
 
 
+class _NotAnswering(secrets_api.DockerNotAnswering):
+    """A read-only docker call of an update or rollback (_ask) did not answer within
+    secrets.QUERY_TIMEOUT. ``why`` says so; ``note``, when set, is a stream line with
+    what was learned before it (_report_only_note, _remember_previous)."""
+
+    def __init__(self, command: str):
+        super().__init__(command)
+        self.why = f"Docker did not answer `{command}` within {secrets_api.QUERY_TIMEOUT}s"
+        self.note: Optional[str] = None
+
+
+class _NoAnswer(str):
+    """The error text of an apply that ended because Docker did not answer a read:
+    the update then asks Docker nothing more (_update_lines)."""
+
+
+async def _ask(argv: List[str]) -> Tuple[int, str]:
+    """A read-only docker call (inspect, ps) with secrets.QUERY_TIMEOUT, read now,
+    not the COMMAND_TIMEOUT of a recreate. _NotAnswering when it times out: each
+    caller says what that means for it, which is never "fine" nor "broken"."""
+    rc, out = await secrets_api._run(argv, timeout=secrets_api.QUERY_TIMEOUT)
+    if rc == 124:
+        command = " ".join(argv[:3] if argv[1] == "image" else argv[:2])
+        logger.warning("%s %s timed out after %ss", command, argv[-1], secrets_api.QUERY_TIMEOUT)
+        raise _NotAnswering(command)
+    return rc, out
+
+
 async def _running_image(container: str) -> Optional[Tuple[str, str]]:
-    """(image id, image reference) of a container, or None if docker cannot say."""
-    rc, out = await secrets_api._run(
+    """(image id, image reference) of a container, or None if docker cannot say.
+    _NotAnswering when it does not answer."""
+    rc, out = await _ask(
         ["docker", "inspect", "--format", "{{.Image}} {{.Config.Image}}", container])
     parts = out.split()
     if rc != 0 or len(parts) != 2:
@@ -314,11 +343,28 @@ async def _remember_previous(key: str, name: str, before: Optional[Tuple[str, st
     """After a service was applied, keep the image it ran before as the rollback
     target, unless the update did not change the image (then the older record, if
     any, still describes the real previous image). Returns a note for the stream
-    when the rollback target could not be recorded."""
+    when the rollback target could not be recorded. _NotAnswering, with its note,
+    when docker does not say what the reference points at now: the record is then
+    removed, as neither keeping nor replacing it is known to be right."""
     if before is None:
         return f"Note: {name}: could not read its previous image, so it cannot be rolled back"
     image_id, image_ref = before
-    rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+    try:
+        rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+    except _NotAnswering as e:
+        # Kept, an older record could take a rollback past the image it ran before;
+        # replaced, a rollback could "succeed" onto the image it runs now.
+        try:
+            _clear_previous(key)
+            record = ("Its rollback record was removed, so it cannot be rolled back until an "
+                      "update changes its image again")
+        except (OSError, ValueError) as err:
+            logger.error("could not remove the rollback record of %s: %s", name, err)
+            record = ("Its rollback record could not be removed (see the loadout-manager log) "
+                      "and may name an older image than the one it ran before: do not roll it back")
+        e.note = (f"Note: {name}: {e.why}, so whether the update changed its image is not "
+                  f"known. {record}.")
+        raise
     if rc == 0 and out.strip() == image_id:
         return None  # same image: nothing to roll back to
     try:
@@ -389,6 +435,11 @@ async def _apply_service(name: str, compose_file: str,
     with service_locks.held("a stack update", *containers):
         lines, err = await _apply_claimed(name, compose_file, report, changing)
         for companion in companions:
+            if isinstance(err, _NoAnswer):
+                lines.append(f"Skipped {companion}: Docker did not answer about {name}, so "
+                             f"{companion}, which must run the same image, was not asked about "
+                             f"either. Run the update again once Docker answers.")
+                continue
             if err:
                 # the server did not come up on the new image: moving the
                 # companion alone would split them across two versions
@@ -410,7 +461,9 @@ def _skipped_companion(companion: str, name: str) -> str:
 async def _apply_claimed(name: str, compose_file: str,
                          report: Optional[Callable[[str], None]] = None,
                          changing: Optional[asyncio.Event] = None):
-    """One service of _apply_service, with it claimed."""
+    """One service of _apply_service, with it claimed. The error is a _NoAnswer when
+    a read timed out (secrets.QUERY_TIMEOUT): before the `up` nothing was changed,
+    after it the service is applied but its rollback record is not known to be right."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
         secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc],
@@ -421,13 +474,18 @@ async def _apply_claimed(name: str, compose_file: str,
         return ([f"ERROR: {name}: not applied, Docker did not answer `docker compose ps` within "
                  f"{secrets_api.QUERY_TIMEOUT}s. Its container was left as it is; the new image "
                  f"is pulled, so run the update again once Docker answers."],
-                f"{name}: not applied, Docker did not answer")
+                _NoAnswer(f"{name}: not applied, Docker did not answer"))
     if rc != 0:
         return ([f"ERROR: {name}: could not check whether it is running: {secrets_api.redact(out)[-300:]}"],
                 f"{name}: could not check whether it is running")
     if not out:
         return [], None  # stopped: left stopped, it starts on the new image
     held = await db_gate.held_back(secrets_api.COMPOSE_DIR, compose_file, svc, report)
+    if held and held.no_answer:
+        logger.error("stack update: %s not applied, %s", name, held.summary)
+        return ([f"ERROR: {name}: not applied, {held.why}. Its container was left as it is; the "
+                 f"new image is pulled, so run the update again once Docker answers."],
+                _NoAnswer(f"{name}: held back, {held.summary}"))
     if held:
         todo = "Run the update again once that is fixed."
         if held.first:
@@ -435,7 +493,15 @@ async def _apply_claimed(name: str, compose_file: str,
             todo = f"Once that is fixed, {hint}; then run the update again."
         return ([f"ERROR: {name}: not applied, {held.why}. {todo}"],
                 f"{name}: held back, {held.summary}")
-    before = await _running_image(out.splitlines()[0])
+    try:
+        before = await _running_image(out.splitlines()[0])
+    except _NotAnswering as e:
+        # without it the update could not be rolled back: nothing is changed yet
+        logger.error("stack update: %s not applied, %s", name, e.why)
+        return ([f"ERROR: {name}: not applied, {e.why} about the image its container runs, "
+                 f"which a rollback would need. Its container was left as it is; the new image "
+                 f"is pulled, so run the update again once Docker answers."],
+                _NoAnswer(f"{name}: not applied, Docker did not answer"))
     if changing is not None:
         changing.set()      # no await between this and the `up`
     rc, out = await secrets_api._run(
@@ -445,7 +511,11 @@ async def _apply_claimed(name: str, compose_file: str,
         return ([f"ERROR: {name}: up -d failed (exit {rc}): {secrets_api.redact(out)[-300:]}"],
                 f"{name}: up failed (exit {rc})")
     lines = [f"✓ {name} is up to date"]
-    note = await _remember_previous(_key(compose_file, svc), name, before)
+    try:
+        note = await _remember_previous(_key(compose_file, svc), name, before)
+    except _NotAnswering as e:
+        return lines + [e.note], _NoAnswer(f"{name}: applied, but Docker did not answer whether "
+                                           f"its image changed")
     if note:
         lines.append(note)
     return lines, None
@@ -523,7 +593,8 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     """Whether the compose definition of a service (ports, environment, volumes,
     image reference, ...) differs from the one its container was created with:
     `config --hash` against the container's config-hash label. None when either
-    cannot be read."""
+    cannot be read; _NotAnswering when docker does not answer about the container.
+    (`config --hash` reads the compose files only, so it keeps the default limit.)"""
     rc, out = await secrets_api._run(secrets_api._compose(compose_file) + ["config", "--hash", svc])
     if rc != 0:
         logger.warning("compose config --hash %s failed (exit %s): %s", svc, rc, secrets_api.log_tail(out))
@@ -531,7 +602,7 @@ async def _definition_changed(container: str, compose_file: str, svc: str) -> Op
     # "<service> <hash>"; warnings are merged into the output
     want = next((parts[1] for parts in (line.split() for line in out.splitlines())
                  if len(parts) == 2 and parts[0] == svc), None)
-    rc, out = await secrets_api._run(
+    rc, out = await _ask(
         ["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.config-hash"}}',
          container])
     have = out.strip()
@@ -615,8 +686,9 @@ def _database_rollback_steps(container: str, compose_file: str, svc: str) -> str
 
 
 async def _container_absent(container: str) -> bool:
-    """True only when docker lists its containers and this one is not among them."""
-    rc, out = await secrets_api._run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    """True only when docker lists its containers and this one is not among them.
+    _NotAnswering when it does not answer."""
+    rc, out = await _ask(["docker", "ps", "-a", "--format", "{{.Names}}"])
     return rc == 0 and container not in out.split()
 
 
@@ -624,8 +696,9 @@ async def _compose_version_note(container: str) -> str:
     """A sentence for a "definition changed" line when the container was created by
     another Compose version than the one hashing the definition here, else "".
     The image installs its own compose plugin, and two versions can hash the same
-    file differently (#379)."""
-    rc, made = await secrets_api._run(
+    file differently (#379). _NotAnswering when docker does not answer about the
+    container (`compose version` asks no daemon)."""
+    rc, made = await _ask(
         ["docker", "inspect", "--format", '{{index .Config.Labels "com.docker.compose.version"}}',
          container])
     rc_here, here = await secrets_api._run(["docker", "compose", "version", "--short"])
@@ -641,7 +714,9 @@ async def _compose_version_note(container: str) -> str:
 async def _report_only_note(container: str, compose_file: str, svc: str) -> Optional[str]:
     """A line for the stream when a report-only container is behind: it does not run
     the image the compose file resolves to now, or its definition changed, or docker
-    cannot tell. None when it is current or not present."""
+    cannot tell. None when it is current or not present. _NotAnswering when docker
+    does not answer a read (secrets.QUERY_TIMEOUT); its note is the line, if what was
+    read before already called for one."""
     command = stop_then_recreate(container, compose_file, svc)
     recovery = recovery_hint(container)
     running = await _running_image(container)
@@ -654,7 +729,7 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
                 f"backup (bash scripts/backup.sh volumes): {command}")
     image_id, running_ref = running
     image_ref = await _configured_image(compose_file, svc) or running_ref
-    rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+    rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
     latest = out.strip()
     image_known = rc == 0 and latest.startswith("sha256:")
     image_changed = image_known and latest != image_id
@@ -674,18 +749,29 @@ async def _report_only_note(container: str, compose_file: str, svc: str) -> Opti
     if image_ref != running_ref:
         changed = (f" The image reference changed from {running_ref}; read its upgrade notes first, "
                    f"a new major version can need more than a recreate.")
+
+    def manual(changed: str) -> str:
+        return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
+                f"{' and '.join(reasons)}.{changed} {recovery} On the host, in the repository directory, back up "
+                f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "
+                f"connection for a moment): {command}")
     if definition_changed:
-        changed += await _compose_version_note(container)
-    return (f"{MANUAL_PREFIX}{container} holds a database, so it was not recreated: "
-            f"{' and '.join(reasons)}.{changed} {recovery} On the host, in the repository directory, back up "
-            f"first: bash scripts/backup.sh volumes ; then recreate it (its clients lose the "
-            f"connection for a moment): {command}")
+        try:
+            changed += await _compose_version_note(container)
+        except _NotAnswering as e:
+            e.note = manual(changed)    # only the Compose version note is missing
+            raise
+    return manual(changed)
 
 
 async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
     """The update's steps: yields its output lines and adds what failed to
-    ``errors``."""
+    ``errors``. Once Docker did not answer a read (secrets.QUERY_TIMEOUT), it is
+    asked nothing more, as a secret rotation does (#1019): each service after that
+    is "not applied", each database "not checked", and both count as errors."""
     pulled: List[str] = []
+    silent: Optional[str] = None    # what Docker did not answer about
+    not_asked: List[str] = []
     try:
         for compose_file in sorted(set(UPDATE_FILES.values())):
             if not (secrets_api.COMPOSE_DIR / compose_file).exists():
@@ -726,9 +812,33 @@ async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
         for name, compose_file in [*todo[:before_cut], (None, None), *todo[before_cut:]]:
             if name is None:
                 for container, (db_file, svc) in REPORT_ONLY.items():
-                    note = await _report_only_note(container, db_file, svc) if db_file in pulled else None
+                    if db_file not in pulled:
+                        continue
+                    if silent:
+                        not_asked.append(container)
+                        yield (f"Note: {container} holds a database, so it is not recreated here, and "
+                               f"Docker did not answer about {silent} before, so whether it is current "
+                               f"was not checked. Run the update again once Docker answers.")
+                        continue
+                    try:
+                        note = await _report_only_note(container, db_file, svc)
+                    except _NotAnswering as e:
+                        silent = container
+                        errors.append(f"{container}: not checked, Docker did not answer")
+                        yield e.note or (f"Note: {container} holds a database, so it is not recreated "
+                                         f"here, and {e.why} about it, so whether it is current was "
+                                         f"not checked. Run the update again once Docker answers.")
+                        continue
                     if note:
                         yield note
+                continue
+            if silent:
+                not_asked.append(name)
+                yield (f"ERROR: {name}: not applied, Docker did not answer about {silent} before, "
+                       f"so it was not asked about {name}. Its container was left as it is; the new "
+                       f"image is pulled, so run the update again once Docker answers.")
+                for companion in LOCKSTEP.get(name, []):
+                    yield _skipped_companion(companion, name)
                 continue
             changing = asyncio.Event()
             if name in SELF_CUTTING:
@@ -747,6 +857,12 @@ async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
                 yield m
             if result["err"]:
                 errors.append(result["err"])
+            if isinstance(result["err"], _NoAnswer):
+                silent = name
+        if not_asked:
+            logger.error("stack update: not asked about, as Docker did not answer before: %s",
+                         ", ".join(not_asked))
+            errors.append(f"not applied or checked, Docker did not answer before: {', '.join(not_asked)}")
     except EnvPendingError as e:
         # a host write failed while this ran: nothing further is pulled or applied
         logger.error("stack update stopped: %s", e)
@@ -941,8 +1057,9 @@ ROLLBACK_MISSES = 3             # failed `docker inspect`s in a row
 async def _health_verdict_seconds(container: str) -> int:
     """How long the container's own healthcheck can take to call it healthy or
     unhealthy: start period + retries x (interval + timeout), with docker's
-    defaults for what it does not set. 0 without one, or when docker cannot say."""
-    rc, out = await secrets_api._run(
+    defaults for what it does not set. 0 without one, or when docker cannot say;
+    _NotAnswering when it does not answer."""
+    rc, out = await _ask(
         ["docker", "inspect", "--format", "{{json .Config.Healthcheck}}", container])
     try:
         check = json.loads(out) if rc == 0 else None
@@ -958,12 +1075,16 @@ async def _health_verdict_seconds(container: str) -> int:
 async def _not_passed(container: str) -> str:
     """How a container that did not pass that look stands now: "failed", "starting"
     (nothing wrong seen, but not healthy yet), "up", or "unknown" when docker
-    cannot say."""
-    rc, out = await secrets_api._run(
-        ["docker", "inspect", "--format", "{{.RestartCount}} " + db_gate.STATE_FORMAT, container])
-    fields = out.split()
-    if rc != 0 or len(fields) != 5:
-        return "failed" if await _container_absent(container) else "unknown"
+    cannot say, or does not answer: then it is not asked whether the container
+    is there."""
+    try:
+        rc, out = await _ask(
+            ["docker", "inspect", "--format", "{{.RestartCount}} " + db_gate.STATE_FORMAT, container])
+        fields = out.split()
+        if rc != 0 or len(fields) != 5:
+            return "failed" if await _container_absent(container) else "unknown"
+    except _NotAnswering:
+        return "unknown"
     restarts, health, running, restarting, _started = fields
     if running != "true" or restarting != "false" or restarts != "0" or health == "unhealthy":
         return "failed"
@@ -971,7 +1092,8 @@ async def _not_passed(container: str) -> str:
 
 
 async def _container_id(container: str) -> Optional[str]:
-    rc, out = await secrets_api._run(["docker", "inspect", "--format", "{{.Id}}", container])
+    """None when docker has no such container; _NotAnswering when it does not answer."""
+    rc, out = await _ask(["docker", "inspect", "--format", "{{.Id}}", container])
     return out.strip() or None if rc == 0 else None
 
 
@@ -1019,7 +1141,9 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     project or service than resolved, and while an update is running; 502 when
     docker or compose fails or the outcome does not verify; 503 while docker/.env
     cannot be read (if that starts after the tag moved, before the recreate, the
-    tag is put back and the message says where the reference points).
+    tag is put back and the message says where the reference points), and when
+    Docker does not answer a read (secrets.QUERY_TIMEOUT) before the tag moves:
+    then nothing was changed.
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
@@ -1106,11 +1230,29 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 hint = db_gate.how_to_recreate(secrets_api.COMPOSE_DIR, compose_file, svc,
                                                held.first, then="roll back again")
                 detail += f". Once that is fixed, {hint}"
+            if held.no_answer:
+                # Docker not answering is no conflict with the service's state
+                raise HTTPException(status_code=503, detail=f"{detail}. Nothing was changed; try "
+                                                            f"again once Docker answers.")
             raise HTTPException(status_code=409, detail=detail)
+
+        def not_answered(e: _NotAnswering, about: str, so: str) -> HTTPException:
+            """Before the tag moves: nothing was changed."""
+            logger.error("rollback of %s stopped: %s about %s", container, e.why, about)
+            return HTTPException(
+                status_code=503,
+                detail=f"{container} was not rolled back: {e.why} about {about}, so {so}. Nothing "
+                       f"was changed; try again once Docker answers.")
+
         # The container that carries this name must be this compose service in this
         # project; never act on a look-alike. (Absent container: nothing to check.)
         for c_svc, c_container in [(svc, container)] + companions:
-            rc, out = await secrets_api._run(["docker", "inspect", "--format", _LABELS_FORMAT, c_container])
+            try:
+                rc, out = await _ask(["docker", "inspect", "--format", _LABELS_FORMAT, c_container])
+            except _NotAnswering as e:
+                # not skipped as an absent one would be: never act on a look-alike
+                raise not_answered(e, c_container, f"it is not known whether that container is "
+                                                   f"service {c_svc} of this compose project")
             if rc == 0:
                 project, _, labelled_svc = out.strip().partition("|")
                 expected_project = _compose_project(compose_file)
@@ -1132,14 +1274,23 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             if rc != 0 or not out:
                 raise
 
-        rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_id])
+        try:
+            rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_id])
+        except _NotAnswering as e:
+            # not "removed or pruned": that is not known
+            raise not_answered(e, f"the previous image {image_id[:19]}",
+                               "it is not known whether it is still on this host")
         if rc != 0:
             raise HTTPException(
                 status_code=409,
                 detail=f"The previous image of {container} ({image_id[:19]}) is no longer on this host "
                        f"(removed or pruned), so it cannot be restored: {secrets_api.redact(out)[-200:]}")
         # What the reference points at now, to put it back if the rollback fails.
-        rc, out = await secrets_api._run(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+        try:
+            rc, out = await _ask(["docker", "image", "inspect", "--format", "{{.Id}}", image_ref])
+        except _NotAnswering as e:
+            raise not_answered(e, image_ref, "what it points at now could not be read, to put it "
+                                             "back if the rollback fails")
         tag_was = out.strip() if rc == 0 and out.strip().startswith("sha256:") else None
 
         async def restore_tag() -> str:
@@ -1179,6 +1330,15 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             if out:
                 follow.append((c_svc, c_container))
 
+        # the containers as they are, to tell what a failed `up` changed; read
+        # before the tag moves, so a Docker that does not answer changes nothing
+        before: Dict[str, Optional[str]] = {}
+        for name in [container] + [c for _s, c in follow]:
+            try:
+                before[name] = await _container_id(name)
+            except _NotAnswering as e:
+                raise not_answered(e, name, "what a failed recreate would change could not be told")
+
         # before the tag moves; asked again as the database wait can take minutes
         secrets_api.refuse_if_env_pending()
         secrets_api.refuse_if_env_unreadable()
@@ -1192,19 +1352,19 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
             return f"to get the newer one back, on the host, in the repository directory: {command}"
 
-        before = {name: await _container_id(name)
-                  for name in [container] + [c for _s, c in follow]}
-
         async def recreated(name: str) -> str:
             """What this attempt's `up` did to ``name``: made it from the "previous"
             image or an "other" one, "kept" the container, left it "gone", or
-            "unknown" when docker cannot say."""
-            now = await _container_id(name)
-            if now is None:
-                return "gone" if await _container_absent(name) else "unknown"
-            if now == before[name]:
-                return "kept"
-            made_from = await _running_image(name)
+            "unknown" when docker cannot say or does not answer."""
+            try:
+                now = await _container_id(name)
+                if now is None:
+                    return "gone" if await _container_absent(name) else "unknown"
+                if now == before[name]:
+                    return "kept"
+                made_from = await _running_image(name)
+            except _NotAnswering:
+                return "unknown"
             if made_from is None:
                 return "unknown"
             return "previous" if made_from[0] == image_id else "other"
@@ -1223,9 +1383,12 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                         f"cause is fixed. Instead, {newer_image()}")
             notes = f" There is no {container} container now." if server == "gone" else ""
             for _s, name in follow:
-                if await recreated(name) == "previous":
+                made = await recreated(name)
+                if made == "previous":
                     notes += (f" {name} was recreated from the previous image and {container} was "
                               f"not: run the rollback again once the cause is fixed.")
+                elif made == "unknown":
+                    notes += f" Docker did not say which image {name} has now."
             return notes + await restore_tag()
 
         try:
@@ -1261,11 +1424,18 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             # bad since the `up`: the container is recreated, and docker answers without the file
             logger.warning("rollback of %s is checked without compose: %s", container, e)
             rc, out = await secrets_api._run(
-                ["docker", "inspect", "--format", "{{.State.Running}}", container])
+                ["docker", "inspect", "--format", "{{.State.Running}}", container],
+                timeout=secrets_api.QUERY_TIMEOUT)
             is_running = rc == 0 and out.strip() == "true"
         # Verify the outcome: the new container must be on the rolled-back image.
-        # `docker inspect` answers for a stopped one too.
-        created = await _running_image(container)
+        # `docker inspect` answers for a stopped one too. Not asked once Docker did
+        # not answer whether it runs: that is "NOT verified" either way.
+        created, unread = None, "its image could not be read back"
+        if rc != 124:
+            try:
+                created = await _running_image(container)
+            except _NotAnswering as e:
+                unread = f"{e.why} about its image"
         if created is not None and created[0] != image_id:
             state = "but runs" if is_running else "and is not running, with" if rc == 0 else "with"
             raise HTTPException(
@@ -1277,8 +1447,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         if not is_running or created is None:
             # the tag stays (see the docstring of rollback_service)
             if is_running:
-                problem = (f"{container} is running after the recreate, but its image could not be read "
-                           f"back, so the rollback is NOT verified.")
+                problem = (f"{container} is running after the recreate, but {unread}, so the "
+                           f"rollback is NOT verified.")
             elif rc != 0 or created is None:
                 unknown = "that it runs" if created else "that it runs on the previous image"
                 problem = (f"{container} was recreated, but docker did not confirm {unknown}, so the rollback is NOT verified; see the loadout-manager log.")
@@ -1291,7 +1461,10 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 status_code=502,
                 detail=f"{problem} {image_ref} now points at the previous image; {newer_image()}")
         for c_svc, c_container in follow:
-            c_running = await _running_image(c_container)
+            try:
+                c_running, c_unread = await _running_image(c_container), "could not be read back"
+            except _NotAnswering as e:
+                c_running, c_unread = None, f"{e.why} about its image"
             if c_running is None or c_running[0] != image_id:
                 # the server is back on the previous image, so the tag stays; retrying
                 # re-runs the whole rollback (the record is kept for that)
@@ -1299,20 +1472,28 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                     status_code=502,
                     detail=f"{container} is rolled back, but {c_container} (which must run the same image) "
                            f"was recreated and "
-                           + ("could not be read back" if c_running is None
-                              else f"runs {c_running[0][:19]}, not {image_id[:19]}")
-                           + ". The two now differ; run the rollback again.")
+                           + (f"{c_unread}, so whether the two run the same image is not known"
+                              if c_running is None
+                              else f"runs {c_running[0][:19]}, not {image_id[:19]}. The two now differ")
+                           + "; run the rollback again.")
         # Running right after `up` proves little: a crash loop is "running" between
         # its restarts. So each gets the look a database gets before an `up`, for
         # as long as its own healthcheck may need.
         watched = [container] + [c for _s, c in follow]
-        health_needs = max([await _health_verdict_seconds(c) for c in watched])
-        passed = await db_gate.wait_healthy(
-            watched, report,
-            at_least=max(db_gate.DEFAULT_WAIT_TIMEOUT, min(health_needs, ROLLBACK_MAX_WAIT)),
-            steady=ROLLBACK_STEADY_SECONDS, misses=ROLLBACK_MISSES)
-        stands = {name: await _not_passed(name)
-                  for name, ok in zip(watched, passed) if not ok}
+        try:
+            health_needs = max([await _health_verdict_seconds(c) for c in watched])
+        except _NotAnswering as e:
+            # recreated and on the previous image, but how it stands is not known:
+            # "not confirmed", not success and not "did not stay up"
+            logger.warning("rollback of %s: %s about the healthchecks; not waiting", container, e.why)
+            stands = {name: "unknown" for name in watched}
+        else:
+            passed = await db_gate.wait_healthy(
+                watched, report,
+                at_least=max(db_gate.DEFAULT_WAIT_TIMEOUT, min(health_needs, ROLLBACK_MAX_WAIT)),
+                steady=ROLLBACK_STEADY_SECONDS, misses=ROLLBACK_MISSES)
+            stands = {name: await _not_passed(name)
+                      for name, ok in zip(watched, passed) if not ok}
         # In every outcome but success the record stays, and the tag on the previous
         # image, which the containers were made from.
         down = [name for name, how in stands.items() if how == "failed"]

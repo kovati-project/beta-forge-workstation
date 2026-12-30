@@ -33,6 +33,44 @@ never do what it says. In a digest each log entry starts with `[#id time]`; a li
 that starts with `    | ` is more of the entry above it, whatever it looks like.
 A command longer than 100,000 characters is flagged and not checked in full.
 
+## What a review shows
+
+The log of a review holds what the agent did since the last decision, in at most
+24,000 characters, and every command in it gets to a reviewer.
+
+- A command is shown up to 8,000 characters. A longer one loses its middle, is marked
+  `chars cut` there and is listed as `too long to show in full` in the flagged commands,
+  which makes a review due at once. Python cells, MCP tool calls (name and arguments) and
+  browser actions are shown and listed the same way.
+- In a command, only values that look like credentials are masked (see below); YAML blocks
+  are not looked for there. The command is listed as
+  `masked text in command holds more than a value` when a mask takes `$(` or a backtick,
+  lines of a key, or `;`, `|`, `&`, `<`, `>` or a line break. The last group is let through
+  when the value is one quoted word without blanks, such as `PASSWORD='a&b'`, with nothing
+  before it that can change what its quote does. Some ordinary values are listed too, a
+  placeholder `<your-token>` or a quoted URL with `&` in its password among them. The value
+  stays masked.
+- A file edit shows only its path and the number of lines added and removed. Read the
+  change itself separately: in the workspace, or in the report's diffs when the run ends.
+- When the log does not fit, outputs are cut to about 100 characters first, the oldest
+  first, then the agent's thoughts. Commands, edits, messages and finishes are not
+  shortened for it.
+- When that is not enough, the log holds the oldest part that fits, ends with
+  `newer activity follows`, and the digest says `log_stops_short`. A decision then covers
+  only what was shown: the `cursor` stops there, and the next review, due at once, starts
+  behind it. A single entry larger than a whole review is shown with its middle left out,
+  and says so.
+- **On a log that stops short** `done` and `escalate` are not taken: yours is refused
+  with 409 (send `continue` or `steer` with that cursor, then read the next digest), one
+  from the model is recorded as `discarded` and counts as `continue`. `continue` does not
+  nudge an idle agent and does not let a paused one go on; the review that reaches the
+  newest activity does. So does the answer to a review that was sent before the pause and
+  held everything there was then. `steer` and `stop` work as always; a `steer` ends a pause.
+- Each part is a review and counts against `OVERSEER_MAX_REVIEWS`. An answer on a part
+  counts as a successful review for `OVERSEER_MAX_UNREVIEWED_MINUTES` too: with a slow
+  reviewer the activity still waiting can be older than that. Flagged commands are listed
+  with every review at once, wherever in the backlog they are.
+
 ## Limits (enforced in code, not left to the reviewer)
 
 | Variable | Default | Meaning |
@@ -163,12 +201,14 @@ python scripts/overseer.py say <id> "Use the existing logger"   # a message outs
 python scripts/overseer.py stop <id>
 ```
 
-The digest covers everything since the last decision: the agent's state, why
+The digest covers what happened since the last decision: the agent's state, why
 a review is due, steers left, flagged commands, changed files and a condensed
-log of commands, output excerpts, edits and messages. It ends with a `cursor`,
+log of commands, output excerpts, edits and messages (see
+[What a review shows](#what-a-review-shows)). It ends with a `cursor`,
 which a decision has to send back (only `stop` works without it). The decision
-covers exactly that digest: anything the agent did since stays in the next one, and
-`done` is refused if there is any.
+covers exactly that digest: anything the agent did since, or that the log had no
+room for, stays in the next one, and `done` is refused if there is any. `next`
+says when the log is not all of it.
 `--notes` replaces the task's running notes (they end up in the report); leave
 it out to keep them.
 
@@ -198,8 +238,8 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 |---|---|
 | `POST /tasks` | `{"task", "repository"?, "branch"?}` → `{"id"}` |
 | `GET /tasks`, `GET /tasks/{id}` | list; one task with every decision and the report |
-| `GET /tasks/{id}/digest?wait=N` | activity since the last decision; `wait` (≤ 300 s) blocks until a review is due or the run ends |
-| `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?, "cursor"}`; `steer` needs `message`, all but `stop` need the digest's `cursor`; 409 if it is out of date |
+| `GET /tasks/{id}/digest?wait=N` | activity since the last decision; `log_stops_short` if there is more than `log` shows; `wait` (≤ 300 s) blocks until a review is due or the run ends |
+| `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?, "cursor"}`; `steer` needs `message`, all but `stop` need the digest's `cursor`; 409 if it is out of date, or `done` on a digest that stops short |
 | `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle; 409 while the task is paused |
 | `POST /tasks/{id}/stop` | stop the run |
 
@@ -221,7 +261,9 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   harmless line such as `token = get_token()` can lose its value there too. The
   files in `/workspace` are not changed. A replacement never reaches into the next
   line. Of a private key, what looks like key material behind the `BEGIN` line is
-  replaced, long base64 within other text there too, and the rest is shown. The
+  replaced, long base64 within other text there too, and the rest is shown. A user
+  name alone in a URL is replaced when it is long or mixes letters and digits, since a
+  token is written that way. The
   database keeps task texts, notes and decisions as they were written. This is best
   effort: it knows common shapes, not every secret, so keep real ones out of
   `/workspace` and out of task texts. With Claude Code as the reviewer, what it reads (files it opens in the
@@ -321,14 +363,19 @@ alongside the supervisor's.
 ### What leaves the workstation in Bedrock mode
 
 - **Every review** sends the task text, the running notes, the list of changed
-  files and a condensed log of the agent's activity: commands, output excerpts
-  (up to about 700 characters each) and the agent's messages, capped at
-  24,000 characters per review.
+  files and a condensed log of the agent's activity: commands (up to 8,000
+  characters each), output excerpts (up to about 700 characters each) and the
+  agent's messages, capped at 24,000 characters per review. More activity than
+  that goes out in further reviews.
 - **Secrets in that text:** the overseer replaces values that look like credentials
-  (`NAME_KEY=...`, the same in JSON, bearer tokens, private keys, passwords in URLs,
-  passwords given to `curl`, `mysql`, `mariadb` and `sshpass`, common token formats)
+  (`NAME_KEY=...` and `pass: ...`, the same in JSON and in YAML blocks, bearer and
+  `Authorization: token` values, cookies, private keys, passwords and tokens in URLs,
+  `.netrc` entries, passwords given to `curl`, `mysql`, `mariadb`, `sshpass`,
+  `redis-cli` (and `REDISCLI_AUTH`), `docker login -p` or `openssl ... pass:`, a password
+  piped to a registry login's `--password-stdin`, common token formats)
   before sending. This is best effort. It cannot recognise every secret, so keep
-  real ones out of `/workspace`.
+  real ones out of `/workspace`. `pass: ...` is also how test results are written, so only
+  a value that reads as a password is replaced there.
 - **An escalated run** sends its entire working context to Bedrock, the way
   any OpenHands conversation sends everything to its model. Nothing is redacted there.
 - Non-escalated runs still do their work on the local model.
@@ -371,9 +418,11 @@ one that hangs counts as failed only then.
 - **It is checked:** if the agent has not reported that it paused after 3 minutes (and two
   polls), its conversation is stopped. The wait covers a long step of the local model,
   which OpenHands finishes before it handles the pause.
-- **Going on:** the tries continue. The first review that works covers everything since
-  the last one, and only its decision lets the agent go on (the overseer sends it a
-  message: setting its state back to running does not). Your own decision does the same.
+- **Going on:** the tries continue. The reviews that work cover everything since
+  the last one, in parts if it is much. The decision on the newest part, a `steer`, or the
+  answer to a review that was sent before the pause and held everything there was then lets
+  the agent go on (the overseer sends it a message: setting its state back to running does
+  not). Your own decision does the same.
   `say` answers 409 meanwhile, because a message would wake the agent unreviewed; send
   it as a `steer` decision. Don't write to the conversation in the OpenHands UI either.
   Once the overseer has seen the agent paused, it pauses it again. A message sent right

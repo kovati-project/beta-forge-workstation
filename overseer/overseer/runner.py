@@ -113,6 +113,7 @@ class Review:
     """A review that is out: the call to the model and what its answer covers."""
     call: asyncio.Task
     upto: int      # the last event the model was shown
+    cut: bool      # there was more activity than the model was shown
     now: float     # of the poll that asked, from which the timing counts
     waited: float  # Overseer.db_waited then
     started: float
@@ -569,6 +570,9 @@ class TaskRun:
         # the last one a review covered. A resumed run rebuilds `sig` and
         # `pending` from the conversation's events before its first poll.
         self.seen_id = -1
+        # While a log had no room for all there was: the last event there was then. Reviews
+        # are due at once until one has covered it. -1: nothing is left over.
+        self.unshown = -1
         self.rebuild = False
         self.failures = 0     # refused or unusable reviews in a row
         self.unreachable = 0  # tries in a row that did not reach the model
@@ -946,6 +950,7 @@ class TaskRun:
         self.seen_id = max([reviewed_id] + [e["id"] for e in events])
         if unreviewed:
             self.last_activity = now
+        self._log()  # notes what one review cannot hold, which a restart forgot
 
     async def _fetch(self, t: dict, now: float) -> None:
         """Read the conversation's new events."""
@@ -966,6 +971,16 @@ class TaskRun:
         if self.paused_since is None:
             return self.pending
         return [e for e in self.pending if not is_pause(e)]
+
+    def _log(self) -> tuple[str, int, bool, list[str]]:
+        """What a reviewer is shown now: the log, the last event it covers, whether there
+        is more than that, and the flagged commands. A decision on it covers no more."""
+        log = render(self._shown(), self.cfg.digest_chars)
+        upto, cut = self.seen_id, log.cut_before is not None
+        if cut:
+            upto = log.cut_before - 1
+            self.unshown = max(self.unshown, self.seen_id)
+        return log.text, upto, cut, [*self.sig.risky, *([log.flag] if log.flag else [])]
 
     def _did_more_than(self, upto: int) -> bool:
         return visible([e for e in self.pending if e["id"] > upto and not is_pause(e)])
@@ -1044,19 +1059,21 @@ class TaskRun:
         state = self.sig.agent_state
         if self.paused_since is not None and state == "paused":
             state = "paused (by the overseer, while no review was possible; `continue` lets it go on)"
+        text, upto, cut, risky = self._log()
         review = ReviewInput(
             task=t["task"],
             elapsed_minutes=self._run_time(self._started(t), now) / 60,
             agent_state=state,
             notes=t["notes"],
-            log=render(self._shown(), cfg.digest_chars),
+            log=text,
             changed_files=await self._changed_files(cid),
             steers_used=t["steers"],
             steers_left=max(cfg.max_steers - t["steers"], 0),
             escalated=bool(t["escalated"]),
             escalation_available=self._can_escalate(t),
-            risky=list(self.sig.risky),
+            risky=risky,
             error_streak=self.sig.error_streak,
+            log_stops_short=cut,
         )
         # Counted before it is asked for, so that one a restart cuts off counts too.
         waited = ov.db_waited
@@ -1065,7 +1082,7 @@ class TaskRun:
             return False
         now = self._unless_waited(now, waited)
         call = asyncio.create_task(ov.supervisor.review(review, self.fallback_state), name=f"review-{self.tid}")
-        self.review = Review(call, self.seen_id, now, ov.db_waited, ov.clock())
+        self.review = Review(call, upto, cut, now, ov.db_waited, ov.clock())
         return False
 
     async def _collect(self, t: dict) -> bool:
@@ -1078,7 +1095,9 @@ class TaskRun:
             return await self._failed(review, e)
         if self.stop_reason or self.halted:
             return False  # the next poll ends the run
-        if decision.action == "done":  # not if the agent went on during the review
+        # On part of the activity `done` is not applied in any case: see _take.
+        done = decision.action == "done" and not review.cut
+        if done:  # not if the agent went on during the review
             await self._fetch(t, ov.clock())  # on an error the answer stays for the next poll
         self.review = None
         self.reviewed_at = review.started
@@ -1088,12 +1107,12 @@ class TaskRun:
             self.unreviewed_since = None
             await ov.db(self.store.update, self.tid, unreviewed_since=None)
         await ov.model_answered()
-        if decision.action == "done" and self._did_more_than(review.upto):
+        if done and self._did_more_than(review.upto):
             await self._discard(decision, usage, "the agent did more during the review")
             return False
         now = self._unless_waited(review.now, review.waited)
         try:
-            ended = await self._take(decision, usage, "supervisor", now, review.upto)
+            ended = await self._take(decision, usage, "supervisor", now, review.upto, review.cut)
         except httpx.HTTPError as e:
             # Counted apart from oh_errors, which the polls until the next answer reset:
             # else a decision that is never taken would be bought again and again.
@@ -1248,6 +1267,8 @@ class TaskRun:
             reasons.append("risky command")
         if sig.error_streak >= 3 and self.pending:
             reasons.append(f"{sig.error_streak} failures in a row")
+        if self.unshown >= 0:
+            reasons.append("more activity than one review shows")
         if self.pending and now - self.last_review >= cfg.review_seconds:
             reasons.append("review interval")
         if (now - self.last_activity >= cfg.idle_review_seconds
@@ -1260,23 +1281,33 @@ class TaskRun:
         counts from here must not count the wait."""
         return now if self.ov.db_waited == waited else self.ov.clock()
 
-    async def _take(self, d: Decision, usage: dict | None, source: str, now: float, upto: int) -> bool:
+    async def _take(self, d: Decision, usage: dict | None, source: str, now: float, upto: int,
+                    cut: bool = False) -> bool:
         """Record a decision and carry it out. Returns True when the run has ended.
 
         `upto` is the last event the reviewer saw. Anything after it stays unreviewed.
+        `cut`: there was more than the reviewer saw. Then the run is not called done or
+        restarted, a paused agent is held (unless it is steered) and an idle one is not
+        nudged: the next review, which is due at once, sees the rest.
 
         If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
         run is reviewed again (or the caller, who gets the error, decides again)."""
         waited = self.ov.db_waited
+        releases = not cut or d.action == "steer"  # a message makes a paused agent go on
         # Reviewed: a pause not yet reported no longer has to be. If the decision cannot
         # be carried out and the agent works on, the next poll asks again.
-        self.pause_asked = None
+        if releases:
+            self.pause_asked = None
         t = await self.ov.db(self.store.task, self.tid)
         reviewed_state = self._state_at(upto)
         # An agent that stopped after the reviewer looked is not nudged on: that stop
         # still has to be reviewed.
         idle = self.sig.agent_state in IDLE_STATES and reviewed_state in IDLE_STATES
-        record = partial(self.store.add_decision, self.tid, t["conversation"], source, d.action, d.reason,
+        action, why = d.action, d.reason
+        if cut and action in ("done", "escalate"):
+            action, why = "discarded", f"{d.action} not applied, newer activity was not shown yet: {d.reason}"
+            d = d.model_copy(update={"action": "continue"})  # the review counts for what it saw
+        record = partial(self.store.add_decision, self.tid, t["conversation"], source, action, why,
                          d.message_to_agent, d.progress_summary, d.risk_flags, usage)
         if source == "operator":
             record()  # nothing is done yet: the caller gets the error and can decide again
@@ -1287,7 +1318,7 @@ class TaskRun:
         counted = {"reviews": t["reviews"] + 1} if source == "operator" else {}
         was_paused = self.paused_since is not None  # the guard may pause while this is carried out
         try:
-            ended = await self._apply(d, idle, source)
+            ended = await self._apply(d, idle, source, cut)
         except httpx.HTTPError as e:
             await self.ov.db(self.store.add_decision, self.tid, t["conversation"], "error", "apply_failed",
                              reason=redact(f"{d.action}: {e!r}")[:500])
@@ -1295,10 +1326,12 @@ class TaskRun:
                 await self.ov.db(self.store.update, self.tid, **counted)
             raise
         if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
-            upto, self.pending = -1, []
+            upto, self.pending, self.unshown = -1, [], -1
         # What the reviewer saw is now reviewed; a restart resumes after it.
         fields = {"notes": d.progress_summary, "last_event_id": upto, **counted}
-        resumed = not ended and was_paused
+        if upto >= self.unshown:
+            self.unshown = -1
+        resumed = not ended and was_paused and releases
         if source == "operator":
             self.failures = self.unreachable = self.undelivered = 0
             self.retry_after, self.unreviewed_since = 0.0, None
@@ -1324,7 +1357,7 @@ class TaskRun:
 
         if d.action == "escalate":  # a new conversation: start its signals afresh
             self.sig, self.reviewed_state = Signals(), None
-        if d.action in ("steer", "escalate") or (d.action == "continue" and idle):
+        if d.action in ("steer", "escalate") or (d.action == "continue" and idle and not cut):
             self.grace_until = max(self.grace_until, now + self.grace_seconds())
         return False
 
@@ -1337,13 +1370,17 @@ class TaskRun:
             # its turn has not read its events yet.
             if self.ended or self.phase != "watching":
                 return None
-            now, upto = self.ov.clock(), self.seen_id
+            now, upto, cut = self.ov.clock(), self.seen_id, False
             if d.action != "stop":  # a stop is right whatever has happened since
                 t = self.store.task(self.tid)
                 upto = self._cursor_event(t, cursor)
                 await self._fetch(t, now)
                 if not t["last_event_id"] <= upto <= self.seen_id:
                     raise StaleDecision("another decision already covered that digest; read the digest again")
+                cut = upto < self.unshown
+                if d.action == "done" and cut:
+                    raise StaleDecision("that digest stops short of the newest activity: send `continue` or "
+                                        "`steer` with its cursor, then read the next digest")
                 if d.action == "done" and self._did_more_than(upto):
                     raise StaleDecision("the agent did more after that digest; read the digest again")
                 # The review that is out gives way to this decision, so it does not count here.
@@ -1351,7 +1388,7 @@ class TaskRun:
                     await self._end("stopped", f"review limit ({self.cfg.max_reviews})", "limit",
                                     stop_conversation=True)
                     return True
-            return await self._take(d, None, "operator", now, upto)
+            return await self._take(d, None, "operator", now, upto, cut)
 
     @staticmethod
     def _cursor_event(t: dict, cursor: str | None) -> int:
@@ -1367,17 +1404,19 @@ class TaskRun:
         t = self.store.task(self.tid)
         sig, cid = self.sig, t["conversation"]
         # Everything up to the await is one moment: `cursor` names exactly what `log` shows.
+        text, upto, cut, risky = self._log()
         out = {
             "id": self.tid, "status": t["status"], "task": redact(t["task"]),
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
             "elapsed_minutes": round(self._run_time(self._started(t), self.ov.clock()) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
-            "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": redact(t["notes"]),
+            "error_streak": sig.error_streak, "risky": risky, "notes": redact(t["notes"]),
             "last_agent_message": redact(sig.last_agent_message),
             "paused": self.paused_since is not None,
-            "log": render(self._shown(), self.cfg.digest_chars),
-            "cursor": f"{cid}:{self.seen_id}" if cid else None,
+            "log": text,
+            "log_stops_short": cut,  # newer activity comes in the digest after the decision
+            "cursor": f"{cid}:{upto}" if cid else None,
         }
         out["changed_files"] = await self._changed_files(cid) if cid else []
         return out
@@ -1390,7 +1429,7 @@ class TaskRun:
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
 
-    async def _apply(self, d: Decision, idle: bool, source: str = "supervisor") -> bool:
+    async def _apply(self, d: Decision, idle: bool, source: str = "supervisor", cut: bool = False) -> bool:
         """Carry out a decision. Returns True when the run has ended."""
         t = await self.ov.db(self.store.task, self.tid)
         cid = t["conversation"]
@@ -1399,6 +1438,8 @@ class TaskRun:
         if action != "stop" and (self.stop_reason or self.halted):
             await self._end_stopped()
             return True
+        if action == "continue" and cut:
+            return False  # neither let go nor nudged before the rest has been seen
         if action == "continue" and self.paused_since is not None and (
                 self.pause_sent or self.sig.agent_state == "paused"):
             await self.oh.send_message(cid, RESUME)  # not a correction: no steer is counted

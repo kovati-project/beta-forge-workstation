@@ -210,6 +210,27 @@ def test_a_scheduled_switch_names_the_unfinished_write_when_there_is_one_too(lm,
     assert lm.state["active_profile"] == "inference-4gpu"
 
 
+def test_a_scheduled_switch_says_when_unfinished_writes_cannot_be_looked_for(lm, api, monkeypatch):
+    """The file itself can be read: only whether a write is unfinished cannot be told."""
+    from api import activity, envfile
+
+    def cannot_look(_path):
+        raise PermissionError(13, "Permission denied", str(api.env_file.parent))
+    api.env_file.write_text("GHCR_USER=octocat\n")
+    monkeypatch.setattr(envfile, "pending_copies", cannot_look)
+    activity.activity_log.clear()
+    entry = {"id": "s1", "profile": "inference-4gpu", "time": "03:00", "days": None}
+    monkeypatch.setattr(lm.main, "schedule", [entry])
+    lm.state["active_profile"] = "inference-4gpu"
+    asyncio.run(lm.main._run_due_entry(entry))
+    assert entry["last_status"] == "failed"
+    assert entry["last_error"] == f"refused: {envfile.ENV_UNCHECKED}"
+    assert _feed() == [
+        f"scheduled switch to loadout 'inference-4gpu' was not started: {envfile.ENV_UNCHECKED}"]
+    _nothing_ran(lm, api)
+    assert lm.state["active_profile"] == "inference-4gpu" and not lm.state["switching"]
+
+
 # ── an image update that finds the file bad while it runs ───────────────────
 
 def _damage(api):

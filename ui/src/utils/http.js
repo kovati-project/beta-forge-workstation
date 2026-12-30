@@ -15,6 +15,7 @@
 // UI is served under a sub-path such as https://ai.local/loadout/: fetch() and
 // EventSource get the mount point (utils/basePath.js) put in front of them.
 
+import { withFailureMark } from './apiErrors.js';
 import { BASE_PATH, withBase } from './basePath.js';
 
 export const CSRF_HEADER = 'X-Requested-With';
@@ -60,7 +61,7 @@ export function withBasePathEventSource(OriginalEventSource, basePath = BASE_PAT
 }
 
 if (typeof window !== 'undefined' && !window.fetch.__kovatiCsrf) {
-  window.fetch = withCsrfHeader(withBasePath(window.fetch.bind(window)));
+  window.fetch = withCsrfHeader(withBasePath(withFailureMark(window.fetch.bind(window))));
   window.fetch.__kovatiCsrf = true;
   if (typeof window.EventSource === 'function') {
     window.EventSource = withBasePathEventSource(window.EventSource);

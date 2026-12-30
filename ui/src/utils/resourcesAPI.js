@@ -70,16 +70,18 @@ export async function getLocalModels() {
   }, SCAN_TIMEOUT_MS);
 }
 
+// A link in the model directory: a short save (utils/saveLimit.js).
 export async function registerLocalModel(path, name) {
-  const response = await fetch('/api/models/local/register', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path, name }),
+  return withSaveLimit(async (signal) => {
+    const response = await fetch('/api/models/local/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, name }),
+      signal,
+    });
+    if (!response.ok) throw await apiError(response, 'Failed to register model');
+    return response.json();
   });
-  if (!response.ok) {
-    throw new Error(await errorDetail(response, 'Failed to register model'));
-  }
-  return response.json();
 }
 
 // `overwrite` downloads into a name that already holds a finished model; without

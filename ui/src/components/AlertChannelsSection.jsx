@@ -11,6 +11,7 @@ import { RefreshButton } from './RefreshButton';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { LiveStatus } from './LiveStatus';
+import { errorNotice, noAnswer } from '../utils/apiErrors';
 import './AlertChannelsSection.css';
 
 const KIND_TAG = { on: ['green', 'enabled'], off: ['gray', 'off'], error: ['red', 'misconfigured'] };
@@ -44,7 +45,9 @@ export function AlertChannelsSection() {
     try {
       setTestResult({ results: await sendAlertTest() });
     } catch (err) {
-      setTestResult({ error: err.message });
+      // No answer: it may have been sent all the same (the channels' last
+      // results, read again below, may say so).
+      setTestResult({ error: noAnswer(err) ? errorNotice('sending the test notification', err) : `Test failed: ${err.message}` });
     } finally {
       setTesting(false);
       // the test updates each channel's last result
@@ -123,7 +126,7 @@ export function AlertChannelsSection() {
       </div>
 
       {testResult?.error && (
-        <div className="alert-channels-result failed" role="alert">Test failed: {testResult.error}</div>
+        <div className="alert-channels-result failed" role="alert">{testResult.error}</div>
       )}
       <LiveStatus>
         {testResult?.results && (
