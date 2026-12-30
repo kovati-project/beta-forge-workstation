@@ -148,7 +148,7 @@ Writes that stay open to any signed-in user, on purpose (#353 sweep):
 * `POST /api/alerts/webhook`: Alertmanager, authenticated by its own bearer
   token (see "Alertmanager webhook" below), not by a user,
 * `POST /api/keys/bootstrap`: answers only on loopback inside the container
-  while no key exists (see "First key and lockout safety" below).
+  while no admin key exists (see "First key and lockout safety" below).
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -252,18 +252,32 @@ key with `scope: "read-only"`, and logs a warning, so existing scripts keep
 working. Update them to send `read-only`.
 
 Keys created before scopes were enforced have no scope and keep full access. The
-scope cannot be changed afterwards: revoke the key and create another. The first
-key from `bootstrap` has no scope (admin) unless `scope=` is given.
+scope cannot be changed afterwards: create another key, then
+[revoke the old one](#replacing-and-revoking-keys). The first key from
+`bootstrap` has no scope (admin) unless `scope=` is given.
 
 These keys are for the Loadout API only. Scopes do not restrict anything on the
 model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
 takes no key at all.
 
+### Replacing and revoking keys
+
+To replace a key, create the new one first, move what uses it over, then revoke
+the old one (Expose > API Keys, or `DELETE /api/keys/<name>`). The host scripts
+use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`): put the
+new one there before you revoke the old one.
+
+While sign-in is on, revoking the last admin key answers 409 and removes
+nothing: create another admin key first. An Authentik admin signed in through
+`https://ai.local/loadout/` may still revoke it, because they can create a new
+one there. The host scripts have no working key until the new one is in
+`LOADOUT_API_KEY`.
+
 ### First key and lockout safety
 
 `POST /api/keys/bootstrap?name=<n>[&scope=<s>]` creates a key only if
 
-1. no keys exist (checked and written atomically), and
+1. no admin key exists (checked and written atomically), and
 2. the caller connects from loopback inside the container, with no
    `X-Forwarded-For` / `X-Real-IP` / `Forwarded` header.
 
@@ -271,8 +285,13 @@ takes no key at all.
 docker exec loadout-manager curl -sX POST 'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'
 ```
 
-It returns the key once. After that it answers 409. Every other source,
-including the LAN, Caddy and Docker's bridge gateway, gets 403.
+It returns the key once. While an admin key exists it answers 409. Every other
+source, including the LAN, Caddy and Docker's bridge gateway, gets 403.
+
+The same command makes a new admin key when only read-only keys are left (leave
+`scope` out, and pick a name that is not taken); the other keys stay. With a key
+file that cannot be read, or has a damaged entry, bootstrap is refused as before
+and the file is left as it is.
 
 Why loopback and not a one-time token in the logs: the token would sit in
 `docker logs` (and anything that ships them) until used, and a leaked or
@@ -294,7 +313,8 @@ Recommended order to turn enforcement on:
    returns 401 and `-H "X-API-Key: nk_..."` returns 200.
 
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
-`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
+`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key. With no
+admin key left, the bootstrap command above makes one.
 
 ### Turning sign-in on from the Settings page
 

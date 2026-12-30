@@ -13,9 +13,9 @@ A key carries a ``scope`` (the UI's API Keys page sends one) and the scope is
 enforced by api/access.py: ``admin`` (or no scope, which is what every key
 created before scopes existed has) is a full operator credential;
 ``read-only`` can only read the Loadout API.
-POST /keys/bootstrap creates the first key when none exist and the caller is on
+POST /keys/bootstrap makes an admin key while there is none, for a caller on
 loopback (FR-02), so turning enforcement on never requires an existing
-credential.
+credential. While sign-in is on the last admin key is not revoked.
 """
 
 import contextlib
@@ -335,17 +335,18 @@ def _validate_scope(scope: Optional[str]) -> Optional[str]:
     return scope
 
 
-def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = False) -> Dict:
+def create_key(name: str, scope: Optional[str] = None, bootstrap: bool = False) -> Dict:
     """Generate and persist a key. The raw key is in the result and nowhere else.
 
-    only_if_empty makes the emptiness check and the write one atomic step, so
-    two racing bootstrap calls cannot both succeed."""
+    bootstrap: only while there is no admin key, and beside other keys only an
+    admin one. The check and the write are one atomic step, so two racing
+    bootstrap calls cannot both succeed."""
     _validate_name(name)
     scope = _validate_scope(scope)
     key = f"{KEY_PREFIX}{secrets.token_urlsafe(32)}"
     created = _now_iso()
     with _STORE_LOCK:
-        if only_if_empty:
+        if bootstrap:
             try:
                 store = _open_store()
             except _StoreUnreadable as e:
@@ -360,9 +361,14 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
                     status_code=409, detail="The API key file exists but holds no readable keys; "
                     "refusing to overwrite it. Inspect or remove the file on the host (its path is "
                     "in the loadout-manager log), then retry.")
-            if store:
-                raise HTTPException(status_code=409, detail="API keys already exist; "
-                                    "bootstrap is only available while there are none")
+            if holds_admin_key(store):
+                raise HTTPException(status_code=409, detail="An admin API key already exists; "
+                                    "bootstrap is only available while there is none. Make more "
+                                    "keys with an admin key, or signed in as an admin through "
+                                    "https://ai.local/loadout/.")
+            if store and access_for_scope(scope) != ACCESS_ADMIN:
+                raise HTTPException(status_code=409, detail="API keys exist but none is an admin "
+                                    "key: bootstrap makes an admin key then, so leave scope out")
         else:
             store = _readable_keys()
         if name in store:
@@ -427,19 +433,21 @@ def _is_loopback(request: Request) -> bool:
 @router.post("/keys/bootstrap")
 async def bootstrap_api_key(request: Request, name: str = "bootstrap",
                             scope: Optional[str] = None) -> Dict:
-    """Create the first API key, so enforcement can be enabled without a lockout.
+    """Create an admin API key while there is none, so enforcement can be enabled
+    without a lockout and undone without editing files.
 
-    Works only while NO keys exist, and only for a caller connecting from
+    Works only while NO admin key exists, and only for a caller connecting from
     loopback inside the container (`docker exec loadout-manager curl ...`) with
     no proxy relay headers. Anyone who can do that already controls the host
-    (docker.sock), so this grants nothing new; every other path (LAN, Caddy,
-    docker's bridge gateway) gets 403. Once one key exists it returns 409.
+    (docker.sock) and could remove the key file, so this grants nothing new;
+    every other path (LAN, Caddy, docker's bridge gateway) gets 403. While an
+    admin key exists it returns 409. The first key may be read-only.
     """
     if not _is_loopback(request) or any(h in request.headers for h in _RELAY_HEADERS):
         raise HTTPException(status_code=403, detail="Bootstrap is only available from loopback "
                             "inside the container, e.g.: docker exec loadout-manager curl -sX POST "
                             "'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'")
-    return create_key(name, scope, only_if_empty=True)
+    return create_key(name, scope, bootstrap=True)
 
 
 @router.post("/keys/{name}/touch")
@@ -454,13 +462,30 @@ async def touch_api_key(name: str) -> Dict:
     return {"status": "ok", "name": name, "last_used": last_used}
 
 
+def _keep_a_way_in(request: Optional[Request]) -> None:
+    """409 for the removal of the last admin key while sign-in is on, unless
+    Authentik vouches for the caller as an admin, who can make a new one."""
+    from . import access      # here: access imports this module
+    if not access.auth_enforced() or (request is not None and access.signs_in_as_admin(request)):
+        return
+    raise HTTPException(status_code=409, detail=(
+        "Revoking the last admin API key is refused while sign-in is on: create another admin "
+        "key first (scope Full access), then revoke this one, or revoke it signed in through "
+        f"https://ai.local/loadout/ as a member of '{access.admin_group()}'."))
+
+
 @router.delete("/keys/{name}")
-async def delete_api_key(name: str) -> Dict:
-    """Delete an API key permanently."""
-    with _STORE_LOCK:
+async def delete_api_key(name: str, request: Request = None) -> Dict:
+    """Delete an API key permanently.
+
+    409, with nothing removed, for the last admin key while sign-in is on
+    (_keep_a_way_in)."""
+    with _STORE_LOCK:       # also keeps sign-in from being turned on meanwhile
         store = _readable_keys()
         if name not in store:
             raise HTTPException(status_code=404, detail="Key not found")
-        del store[name]
+        revoked = {name: store.pop(name)}
+        if holds_admin_key(revoked) and not holds_admin_key(store):
+            _keep_a_way_in(request)
         _save_keys(store)
     return {"status": "deleted", "name": name}

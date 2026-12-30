@@ -336,16 +336,16 @@ def test_bootstrap_refuses_to_overwrite_a_corrupt_store(lm, keys):
     keys.path.write_text("{ not json")
     from fastapi import HTTPException
     with pytest.raises(HTTPException) as e:
-        keys.create_key("admin", only_if_empty=True)
+        keys.create_key("admin", bootstrap=True)
     assert e.value.status_code == 409 and "refusing to overwrite" in e.value.detail
     assert keys.path.read_text() == "{ not json"
     keys.path.write_text("[]")                      # valid JSON, wrong shape
     with pytest.raises(HTTPException):
-        keys.create_key("admin", only_if_empty=True)
+        keys.create_key("admin", bootstrap=True)
     keys.path.write_text("{}")                      # genuinely empty store: fine
-    assert keys.create_key("admin", only_if_empty=True)["name"] == "admin"
+    assert keys.create_key("admin", bootstrap=True)["name"] == "admin"
     keys.path.unlink()                              # missing file: fresh install
-    assert keys.create_key("again", only_if_empty=True)["name"] == "again"
+    assert keys.create_key("again", bootstrap=True)["name"] == "again"
 
 
 # ── verify_api_key: throttled, non-fatal last_used writes (#136) ─────────────
