@@ -127,11 +127,13 @@ def judge_mark(mark: Dict, profiles: Dict, found: Dict[str, str]) -> Tuple[tuple
     holds = mark["holds"]
     profile = profiles.get(holds)
     services = _services(profile)
+    everything = _all_gpu_services(profiles)
     if ((holds is not None and profile is None)
-            or any(_runs(found, s) for s in _all_gpu_services(profiles) - set(services))):
+            or any(_runs(found, s) for s in everything - set(services))):
         return (OLD_MARK,), False
     running = tuple(s for s in services if _runs(found, s))
-    waiting = _stopped(found, services)
+    # also one that it does not have: once up, that makes the mark an old one
+    waiting = _stopped(found, everything | set(services))
     if not _gpu_services(profile) & set(running):
         return (RECORD, None, ()), waiting
     return (RECORD, holds, running), waiting

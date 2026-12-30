@@ -610,6 +610,22 @@ async def test_a_disk_that_fills_after_the_mark_was_saved(box, monkeypatch, befo
 
 
 @pytest.mark.anyio
+async def test_an_old_mark_shows_only_when_a_slow_container_is_back(box):
+    """The disk filled during pair-a to 4gpu, then a reboot: the shared embedder is
+    up first."""
+    box.runs("vllm-embed", "whisper")
+    box.runs("vllm-4gpu", status="exited")
+    await _marked(box, PAIR, to=A, record=PAIR)
+    await box.look()
+    assert box.mod.checking() and box.record()[0] == PAIR
+
+    box.runs("vllm-4gpu")
+    await box.decide()
+
+    assert box.record()[0] == A and _interrupted(box) is None
+
+
+@pytest.mark.anyio
 async def test_a_mark_of_a_loadout_that_is_no_longer_defined_is_dropped(box):
     await _marked(box, "gone", record=None)
 
