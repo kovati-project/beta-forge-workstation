@@ -58,7 +58,7 @@ def test_both_servers_send_their_requests_to_the_egress_proxy():
     assert "MCP_EGRESS_PROXY=mcp-egress:3128" in SVCS["mcp-browser"]["environment"]
     command = SVCS["mcp-fetch"]["command"]
     # after the "--": an argument of the fetch server, not of mcp-proxy
-    assert command.index("--proxy-url=http://mcp-egress:3128") > command.index("/opt/fetch/bin/mcp-server-fetch")
+    assert command.index("--proxy-url=http://mcp-egress:3128") > command.index("/opt/mcp-fetch/fetch_limits.py")
     for name in SERVERS:
         assert set(SVCS[name]["depends_on"]) == {"mcp-relay", "mcp-egress"}
 

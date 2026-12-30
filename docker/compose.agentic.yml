@@ -721,11 +721,11 @@ services:
     # tag suffix means a host that still has an older image builds the new
     # one on `up` instead of silently running it: -auth for #138, -auth2 for
     # per-server tokens (#215), -egress to -egress4 for the egress guard (#272, #68),
-    # -locked for the hash-locked venvs (#376).
+    # -locked for the hash-locked venvs (#376), -limits for fetch_limits.py.
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits
     container_name: mcp-fetch
     restart: unless-stopped
     depends_on: &mcp-gateway
@@ -754,7 +754,9 @@ services:
       - --port=3103
       - --allowed-host=mcp-fetch:3103
       - --
-      - /opt/fetch/bin/mcp-server-fetch
+      # mcp-server-fetch, with limits on what one page can take
+      - /opt/fetch/bin/python
+      - /opt/mcp-fetch/fetch_limits.py
       # its only way out; egress_guard.py allows this one private address
       - --proxy-url=http://mcp-egress:3128
     security_opt: ["no-new-privileges:true"]
