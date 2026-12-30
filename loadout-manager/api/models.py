@@ -877,31 +877,48 @@ def _empty_file(path: Path) -> bool:
     return stat.S_ISREG(found.st_mode) and found.st_size == 0
 
 
-def _remove_new_folder(d: Path, repo_id: str, files=None) -> bool:
+def _paths_of(d: Path, rf) -> List[Path]:
+    """What fetching ``rf`` into ``d`` can create there: the folders below ``d``
+    that it is in, its partial file and the file itself."""
+    target = d.joinpath(*PurePosixPath(rf.path).parts)
+    above = [d / q for q in list(target.relative_to(d).parents)[:-1]]
+    return [*above, hf_download.part_path(target), target]
+
+
+def _fetch_noting_made(fetch, d: Path, rf, made: List[Path]) -> None:
+    """Run ``fetch()``, the fetch of ``rf`` into ``d``, and add to ``made`` what
+    it created there: the paths of _paths_of that were not there before. Done
+    also when it raises (a cancel), so that the clean-up knows what this run
+    wrote and leaves alone what someone else put in with the same name."""
+    there = {p for p in _paths_of(d, rf) if os.path.lexists(p)}
+    try:
+        fetch()
+    finally:
+        made.extend(p for p in _paths_of(d, rf) if p not in there and p not in made)
+
+
+def _remove_new_folder(d: Path, repo_id: str, made=()) -> bool:
     """Remove the folder ``d`` that a download made and downloaded nothing into,
-    removing only what the download wrote: the empty partial files of
-    ``files`` (the repo's list, None when not had yet) and the empty subfolders
-    they are in, then its bookkeeping files, the marker last, and then the
-    folder with rmdir. Anything else in it, also what is copied in while this
-    runs, stays: rmdir fails then, the marker is written back so that the
-    folder is still an incomplete download (never a model), and False is
-    returned. Raises OSError when something cannot be removed
-    (FileNotFoundError when ``d`` is not there)."""
-    subfolders = set()
-    for rf in files or ():
-        target = d.joinpath(*PurePosixPath(rf.path).parts)
-        above = list(target.relative_to(d).parents)[:-1]        # below d only
-        if any(p.is_symlink() for p in (d / q for q in above)):
-            continue                    # not this download's folder
-        part = hf_download.part_path(target)
-        if _empty_file(part):
-            part.unlink()
-        subfolders.update(d / q for q in above)
-    for sub in sorted(subfolders, key=lambda p: len(p.parts), reverse=True):
-        try:
-            sub.rmdir()
-        except OSError:
-            pass                        # not empty, or gone: the last rmdir tells
+    removing only what the download wrote: of ``made`` (paths that this run
+    created in ``d``, see _fetch_noting_made), the empty files (partial ones,
+    and finished empty ones like an empty __init__.py) and the empty folders,
+    then its bookkeeping files, the marker last, and then the folder with
+    rmdir. Anything else in it, also an empty file or folder with the name of
+    one of the repo's and what is copied in while this runs, stays: rmdir fails
+    then, the marker is written back so that the folder is still an incomplete
+    download (never a model), and False is returned. Raises OSError when
+    something cannot be removed (FileNotFoundError when ``d`` is not there)."""
+    for path in sorted(made, key=lambda p: len(p.parts), reverse=True):   # deepest first
+        above = list(path.relative_to(d).parents)[:-1]          # below d only
+        if path.is_symlink() or any((d / q).is_symlink() for q in above):
+            continue                    # not this download's file or folder
+        if _empty_file(path):
+            path.unlink()
+        elif path.is_dir():
+            try:
+                path.rmdir()
+            except OSError:
+                pass                    # not empty, or gone: the last rmdir tells
     hf_download.forget_record(d)
     marker = d / DOWNLOADING_MARKER
     try:
@@ -990,11 +1007,12 @@ def _forget_ended_download(name: str) -> None:
             _download_state.clear()
 
 
-def _leave_cancelled(dest: Path, repo_id: str, created: bool, files=None) -> Dict:
+def _leave_cancelled(dest: Path, repo_id: str, created: bool, made=()) -> Dict:
     """What a cancelled download leaves: what an interrupted one does (marker,
     finished files, the partial one), so that the same download carries on from
     there. Only a folder this run made with nothing downloaded into it goes,
-    and only when nothing else is in it either (see _remove_new_folder).
+    with what this run made in it (``made``), and only when nothing else is
+    in it either (see _remove_new_folder).
     Returns the status fields ``unfinished``, ``kept_bytes`` and
     ``folder_note`` (why a folder made by this run is kept, or None). Never
     raises for a file system error: the download must still end."""
@@ -1007,7 +1025,7 @@ def _leave_cancelled(dest: Path, repo_id: str, created: bool, files=None) -> Dic
     note = None
     if created and kept == 0 and not dest.is_symlink():
         try:
-            if not _remove_new_folder(dest, repo_id, files):
+            if not _remove_new_folder(dest, repo_id, made):
                 note = LEFT_OTHER_FILES.format(name=dest.name)
         except OSError as e:
             # It keeps its marker, so it is listed and can be deleted there.
@@ -1181,6 +1199,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
     def _run():
         listed = False
         files = prelisted
+        made: List[Path] = []       # what this run created in dest
         try:
             dest.mkdir(parents=True, exist_ok=True)
             # A new directory is marked at once. An existing one only once the
@@ -1216,8 +1235,11 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
                         raise hf_download.Cancelled()
                     with _download_lock:
                         _download_state["current_file"] = rf.path
-                    hf_download.fetch_file(http, repo_id, rf, dest, cancel,
-                                           lambda n, i=i: _file_progress(i, n))
+                    _fetch_noting_made(
+                        lambda rf=rf, i=i: hf_download.fetch_file(
+                            http, repo_id, rf, dest, cancel,
+                            lambda n: _file_progress(i, n)),
+                        dest, rf, made)
                     _file_done(i)
             # Before the marker goes: if this fails, the folder stays incomplete.
             notes = _folder_notes(repo_id, *hf_download.tidy(dest, files))
@@ -1227,7 +1249,7 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             _finish("done")
             log_event("model", " ".join([f"downloaded {repo_id} as {local_name}", *notes]))
         except hf_download.Cancelled:
-            left = _leave_cancelled(dest, repo_id, created, files)
+            left = _leave_cancelled(dest, repo_id, created, made)
             with _download_lock:
                 _download_state.update(left)
             _finish("cancelled")

@@ -312,6 +312,11 @@ describe('useVllmDownload: cancel() called again while its question is open', ()
 });
 
 describe('Resources > Models: what a cancelled download says it left', () => {
+  const LEFT_OTHER_FILES = 'The folder qwen3-8b is kept: it holds files that this download did not '
+    + 'write. It is listed under Incomplete downloads, where Delete removes those files too, so move '
+    + 'them out first if you want to keep them';
+  const LEFT_NOT_REMOVED = 'The folder qwen3-8b could not be removed (the details are in the '
+    + 'loadout-manager log); it is listed under Incomplete downloads';
   const cancelled = { ...running, status: 'cancelled', current_file: null };
   const CANCELLED = 'Download of Qwen/Qwen3-8B cancelled';
 
@@ -321,11 +326,12 @@ describe('Resources > Models: what a cancelled download says it left', () => {
     ['a folder that was there', { new_folder: false, unfinished: true, kept_bytes: 2048 * MiB },
       `${CANCELLED}. The folder qwen3-8b (2.0 GiB) is kept as an unfinished model. ${REPLACED} `
       + `It is listed under ${GO_ON}`],
-    ['a new folder kept for files put into it', {
-      unfinished: true, kept_bytes: 0, folder_note: 'The folder qwen3-8b is kept: it holds files that this download did not write',
-    },
-      `${CANCELLED}. The folder qwen3-8b (0 B) is kept as an unfinished model. The folder qwen3-8b is kept: `
-      + `it holds files that this download did not write. It is listed under ${GO_ON}`],
+    // folder_note as the API sends it (LEFT_OTHER_FILES and LEFT_NOT_REMOVED in
+    // api/models.py): it says where the folder is listed, which is not said twice.
+    ['a new folder kept for files put into it', { unfinished: true, kept_bytes: 0, folder_note: LEFT_OTHER_FILES },
+      `${CANCELLED}. The folder qwen3-8b (0 B) is kept as an unfinished model. ${LEFT_OTHER_FILES}.`],
+    ['a new folder that could not be removed', { unfinished: true, kept_bytes: 0, folder_note: LEFT_NOT_REMOVED },
+      `${CANCELLED}. The folder qwen3-8b (0 B) is kept as an unfinished model. ${LEFT_NOT_REMOVED}.`],
     ['a folder that could not be sized', { unfinished: true, kept_bytes: null },
       `${CANCELLED}. The folder qwen3-8b is kept as an unfinished model. It is listed under ${GO_ON}`],
     ['nothing downloaded', { unfinished: false, kept_bytes: null },
