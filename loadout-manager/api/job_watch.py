@@ -7,10 +7,12 @@ finished, failed (exit code, out of memory), was killed, or lost its container.
 
 It reads the active loadout on each look, so it goes on after a restart of
 loadout-manager. A run that ended meanwhile is reported then, unless the feed
-already has its line. A bad end is
-reported at the second look. A run that Stop on Tools ended is said to be stopped,
-not to have failed; a stop counts when it falls between the run's start and end. While a switch or Stop of the loadout takes the
-containers down (switch_in_progress, api/switch_recovery.py) nothing is judged.
+already has its line. A bad end is reported at the second look.
+
+A run that Stop on Tools ended is said to be stopped, not to have failed. A stop
+counts when it falls between the run's start and end. While a switch or Stop of
+the loadout takes the containers down (switch_in_progress, api/switch_recovery.py)
+nothing is judged.
 
 /status and the feed are readable without credentials: fixed text, names and exit
 codes only.
@@ -51,7 +53,7 @@ class _Seen:
     """What is known of a job's latest run."""
 
     def __init__(self, run: Run):
-        self.run = run
+        self.which = run
         self.ran = False                # seen running by this process
         self.failed_once = False        # seen ended badly at one look
         self.gone_since: Optional[float] = None
@@ -113,7 +115,7 @@ def explain(job: str, container) -> Optional[Tuple[str, str]]:
     if end is None:
         return None
     seen = _seen.get(job)
-    if seen and seen.told and seen.run == _run_of(container):
+    if seen and seen.told and seen.which == _run_of(container):
         return seen.told
     worked, words = end
     if worked:
@@ -160,7 +162,7 @@ def _look_at(profile: str, job: str, container, asked: float) -> Optional[str]:
             seen.told = FAILED, "has no container any more; how the job ended is not known"
             _say(prefix + seen.told[1])
         return seen.told[0]
-    if seen is None or seen.run != _run_of(container):
+    if seen is None or seen.which != _run_of(container):
         seen = _seen[job] = _Seen(_run_of(container))
     seen.gone_since = None
     end = explain(job, container)

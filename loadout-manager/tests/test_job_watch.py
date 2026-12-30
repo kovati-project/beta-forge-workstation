@@ -240,6 +240,13 @@ async def test_a_stop_that_did_not_stop_it_does_not_hide_its_end(jobs):
     assert jobs.lines() == [f"{ME} failed (exit code 1) after 3 h 12 min"]
 
 
+async def test_only_a_stop_explains_a_bad_end(jobs):
+    jobs.locks.claim("a restart", "axolotl")()
+    _end_now(jobs, 1)
+    await jobs.look()
+    assert jobs.lines() == [f"{ME} failed (exit code 1) after 3 h 12 min"]
+
+
 async def test_a_run_that_began_after_the_stop_failed_by_itself(jobs):
     """Stopped on Tools and by Stop, then activated again: no look in between."""
     _press_stop(jobs)
@@ -288,6 +295,7 @@ async def test_a_teardown_that_fails_half_way_does_not_blame_the_job(jobs, monke
         await jobs.lm.main.do_switch("idle")
     assert jobs.lm.state["active_profile"] == LOADOUT
     said = len(jobs.lines())
+    time.sleep(0.03)                            # as in _end_now
     await jobs.look()
     jobs.now += 100
     await jobs.look()
@@ -333,6 +341,7 @@ async def test_a_run_is_the_container_and_its_start_time(jobs, same):
     """`docker start` of the same container is a new run."""
     old = jobs.box[0].end(1)
     await jobs.look()
+    time.sleep(0.03)                            # as in _end_now
     new = Job("c1" if same == "container" else "c2", ended_ago=0)
     new.attrs["State"]["StartedAt"] = (datetime.now(timezone.utc).isoformat() if same == "container"
                                        else old.attrs["State"]["StartedAt"])
