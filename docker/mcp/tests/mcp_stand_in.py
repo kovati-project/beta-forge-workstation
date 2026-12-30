@@ -1,9 +1,12 @@
 """
 Stand-ins for the programs behind the MCP servers, for test_healthchecks.py.
 
-  mcp_stand_in.py stdio-hung            a stdio MCP server that answers initialize
+  mcp_stand_in.py stdio-hung [--port N] a stdio MCP server that answers initialize
                                         (mcp-proxy asks once, at start) and then
-                                        nothing: a server that hangs
+                                        nothing: a server that hangs. It ends when
+                                        its stdin closes (the proxy is gone); with
+                                        --port it listens on 127.0.0.1:N until then,
+                                        as a sign that it still runs
   mcp_stand_in.py http [--auth] ... --port N
                                         a working MCP server on 127.0.0.1:N
                                         (streamable HTTP), with the bearer check
@@ -40,14 +43,19 @@ def _port(args):
     return port
 
 
-def stdio_hung():
+def stdio_hung(port):
+    if port:                                # a sign of life, for the tests; never accepted
+        alive = socket.socket()
+        alive.bind(("127.0.0.1", port))
+        alive.listen()
     for line in sys.stdin:
         message = json.loads(line)
         if message.get("method") == "initialize":
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}}, "serverInfo": {"name": "hung", "version": "1"}}}), flush=True)
-    time.sleep(3600)                        # stdin closed: the proxy is gone
+    # stdin closed: the proxy is gone, so end too. mcp starts this program in a session
+    # of its own, so the tests can't end it with the proxy's group.
 
 
 def http(port, auth):
@@ -121,7 +129,7 @@ def http_stuck(port, record):
 if __name__ == "__main__":
     mode, rest = sys.argv[1], sys.argv[2:]
     if mode == "stdio-hung":
-        stdio_hung()
+        stdio_hung(_port(rest))
     elif mode == "http":
         http(_port(rest), "--auth" in rest)
     elif mode == "http-hung":
