@@ -86,7 +86,8 @@ checkout_root_note() {
     dir=$(cd "$1" && pwd -P)   # find does not enter a starting point that is a link
     # The owner of the folder, not who called sudo: that may be another administrator.
     owner=$(stat -c %U "$dir" 2>/dev/null) || owner=""
-    [[ -n "$owner" && "$owner" != root && "$owner" != UNKNOWN ]] || owner=${SUDO_USER-}
+    [[ "$owner" != UNKNOWN ]] || owner=$(stat -c %u "$dir")   # an account without a name
+    [[ -n "$owner" && "$owner" != root ]] || owner=${SUDO_USER-}
     [[ -n "$owner" && "$owner" != root ]] || owner=kasemo
     echo "Run this as your own user ($owner), not as root and not with sudo."
     echo "After an earlier run with sudo, files in the checkout can belong to root (git then"

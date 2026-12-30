@@ -64,6 +64,7 @@ export STUB_LOG="$WORK/calls.log" STUB_STATUS_N="$WORK/status.n"
 # `up` fails. STUB_NET_FAIL=1: ai-workstation is missing and cannot be made.
 # STUB_UP_SIGNAL=NAME: a signal during `up`, to the group that parent.sh leads, else to
 # the script; `docker` dies of it, or with STUB_UP_CATCH=1 handles it and exits 130.
+# STUB_BUILD_INT=N: a Ctrl-C during `build`, which `docker` handles and exits with N.
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
@@ -74,7 +75,13 @@ case "$*" in
   "--version") echo "Docker version 27.0.0, build stub" ;;
   "network inspect ai-workstation"|"network create ai-workstation")
     [ -z "${STUB_NET_FAIL:-}" ] || exit 1 ;;
-  *" build "*) [ -z "${STUB_BUILD_FAIL:-}" ] || exit 1 ;;
+  *" build "*)
+    if [ -n "${STUB_BUILD_INT:-}" ]; then
+      trap 'exit "$STUB_BUILD_INT"' INT
+      kill -s INT -- "${PARENT_PID:+-}${PARENT_PID:-$PPID}"
+      exit 1
+    fi
+    [ -z "${STUB_BUILD_FAIL:-}" ] || exit 1 ;;
   *" up -d "*)
     if [ -n "${STUB_UP_SIGNAL:-}" ]; then
       [ -z "${STUB_UP_CATCH:-}" ] || trap 'exit 130' HUP INT TERM
@@ -95,6 +102,9 @@ EOF
 cat > "$STUB/stat" <<'EOF'
 #!/usr/bin/env bash
 if [ -n "${STUB_OWNER_ROOT:-}" ] && [ "${1:-} ${2:-}" = "-c %U" ]; then echo root; exit 0; fi
+if [ -n "${STUB_OWNER_ID:-}" ]; then
+  case "${1:-} ${2:-}" in "-c %U") echo UNKNOWN; exit 0 ;; "-c %u") echo "$STUB_OWNER_ID"; exit 0 ;; esac
+fi
 exec /usr/bin/stat "$@"
 EOF
 # node and npm, for the runs that build the UI: the build writes index.html.
@@ -388,6 +398,8 @@ if [ "$me" != root ]; then
 fi
 run FAKE_EUID=0 STUB_OWNER_ROOT=1 SUDO_USER=alice
 check "a checkout of root: the user who ran sudo"               gives_back alice
+run FAKE_EUID=0 STUB_OWNER_ID=54321 SUDO_USER=alice
+check "an owner without a name: its number"                      gives_back 54321
 run FAKE_EUID=0 STUB_OWNER_ROOT=1 SUDO_USER=
 check "a checkout of root, no sudo: kasemo"                     gives_back kasemo
 if [ "$me" != root ]; then
@@ -460,6 +472,11 @@ for docker_does in dies catches; do
 done
 under_parent STUB_UP_SIGNAL=INT STUB_UP_CATCH=1 STUB_NONE_RUNNING=1
 check "INT, nothing was running: the caller stops too"          caller_stopped 130
+for code in 130 0; do
+    under_parent STUB_BUILD_INT="$code"
+    check "INT during the build, docker exits $code: the caller stops too" caller_stopped 130
+    check "INT during the build, docker exits $code: nothing restarted"    eval '! restarted'
+done
 under_parent STUB_UP_FAIL=1
 check "a failure is no signal: the caller goes on"              grep -q '^parent: the rebuild failed$' "$WORK/out"
 # The script dies of the signal, as before it had a trap: no exit status of its own.

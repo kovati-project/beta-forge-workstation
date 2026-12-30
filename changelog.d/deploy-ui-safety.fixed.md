@@ -1,6 +1,7 @@
 - `deploy-ui.sh`: if the run fails or is interrupted after it stopped the
   Loadout Manager, or with the manager already stopped, it now says so and gives
   the command that starts it.
+- Ctrl-C during the build or the restart of the Loadout Manager stops `update.sh` too.
 - `deploy-ui.sh --docker-only` stops when the web UI has not been built, instead
   of deploying a Loadout Manager without its web page.
 - `deploy-ui.sh` checks the settings file (`docker/.env`) first, except with

@@ -115,6 +115,8 @@ if $BUILD_DOCKER; then
 
   # Stopped already, by a run that failed or by hand: a run that fails from here says so.
   trap left_down EXIT
+  # Ctrl-C from here on, also one that docker or npm caught: see step 5.
+  trap 'trap - INT; kill -INT $$' INT
   if running=$(docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null) && [[ -z "$running" ]]; then
     NOT_UP="is not running"
   fi
