@@ -293,6 +293,74 @@ def test_no_retry_after_for_the_model_list_without_a_loadout(proxy, path):
     assert "retry-after" not in r.headers and r.headers["x-should-retry"] == "false"
 
 
+CUT_OFF = {"from": "inference-4gpu", "to": "inference-huihui-4gpu", "holds": "inference-4gpu",
+           "started": "t0"}
+
+
+@pytest.mark.parametrize("profile,running,cut_off,unread", [
+    (None, [], CUT_OFF, False),                         # a switch cut off by a restart
+    ("inference-4gpu", [], CUT_OFF, False),
+    ("inference-4gpu", ["vllm-embed"], CUT_OFF, False), # its containers coming back
+    (None, [], None, True),                             # state file not read yet
+    ("inference-4gpu", ["vllm-embed", "whisper"], None, True),
+])
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/models"])
+def test_after_a_restart_not_knowing_what_runs_is_worth_retrying(proxy, path, profile, running,
+                                                                 cut_off, unread):
+    """switch_recovery settles a cut-off switch within 30-60 s, and an unread state
+    file is read again on the next pass: that is not "no loadout", which only a person
+    ends, so the client is asked to retry (review of #1093)."""
+    proxy.host.state.update(active_profile=profile, running_services=running,
+                            switch_in_progress=cut_off)
+    proxy.host._state_unread = unread
+    r = _chat(proxy) if path == "/v1/chat/completions" else proxy.client.get(path)
+    _assert_openai_error(r, 503, "loadout_unknown")
+    assert r.headers["retry-after"] == "30" and "x-should-retry" not in r.headers
+    assert proxy.vllm.calls == []
+
+
+def test_once_recovery_is_over_no_loadout_is_no_loadout_again(proxy):
+    proxy.host.state.update(active_profile=None, running_services=[], switch_in_progress=CUT_OFF)
+    assert _chat(proxy).json()["error"]["code"] == "loadout_unknown"
+    proxy.host.state["switch_in_progress"] = None       # recovery found nothing to bring back
+    proxy.host._state_unread = False
+    r = _chat(proxy)
+    _assert_openai_error(r, 503, "no_active_model")
+    assert "retry-after" not in r.headers and r.headers["x-should-retry"] == "false"
+
+
+@pytest.mark.parametrize("unread,cut_off,code", [
+    (True, None, "loadout_unknown"), (False, CUT_OFF, "loadout_unknown"),
+    (False, None, "no_active_model")])
+def test_the_restart_states_are_read_where_main_keeps_them(proxy, main_module, monkeypatch,
+                                                           unread, cut_off, code):
+    """The real manager module as host: its `_state_unread` and `switch_in_progress`."""
+    monkeypatch.setattr(main_module, "_state_unread", unread)
+    for key, value in (("active_profile", None), ("running_services", []), ("switching", False),
+                       ("switch_in_progress", cut_off)):
+        monkeypatch.setitem(main_module.state, key, value)
+    monkeypatch.setattr(llm_proxy, "_host", main_module)
+    _assert_openai_error(_chat(proxy), 503, code)
+
+
+def test_before_the_manager_is_bound_the_client_is_asked_to_retry(proxy, monkeypatch):
+    monkeypatch.setattr(llm_proxy, "_host", None)
+    r = _chat(proxy)
+    _assert_openai_error(r, 503, "loadout_unknown")
+    assert r.headers["retry-after"] == "30"
+
+
+def test_only_503s_carry_the_retry_headers(proxy):
+    proxy.vllm.raise_on_send = httpx.ReadTimeout("slow")
+    r = _chat(proxy)
+    _assert_openai_error(r, 504, "upstream_timeout")
+    assert "retry-after" not in r.headers and "x-should-retry" not in r.headers
+    proxy.vllm.raise_on_send = None
+    r = _chat(proxy, model="no-such")
+    _assert_openai_error(r, 404, "model_not_found")
+    assert "retry-after" not in r.headers and "x-should-retry" not in r.headers
+
+
 def test_the_proxy_never_starts_anything(proxy):
     """GPU rule: with nothing active it answers 503 and touches no Docker or
     loadout code (the stand-in host has no such methods to call)."""

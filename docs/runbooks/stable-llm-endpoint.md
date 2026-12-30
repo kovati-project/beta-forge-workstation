@@ -43,6 +43,7 @@ running it answers 503. Errors are OpenAI-shaped
 | Status | `code` | When |
 |---|---|---|
 | 503 | `loadout_switching` | a switch or stop is running (`Retry-After: 30`) |
+| 503 | `loadout_unknown` | right after a restart of loadout-manager, while it does not know yet what runs: a switch the restart cut off is still being checked (every 30 s), or the state file could not be read yet (`Retry-After: 30`). Ends by itself, as `no_active_model` or with the loadout served |
 | 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio). No `Retry-After`, and `x-should-retry: false`: only activating a loadout ends it, so SDK clients show it at once |
 | 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch (`Retry-After: 30`) |
 | 503 | `access_settings_unavailable` | `docker/.env` cannot be read and never was since start. No `Retry-After`, and `x-should-retry: false` |

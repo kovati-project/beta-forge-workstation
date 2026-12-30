@@ -4,4 +4,7 @@
   and the tools built on it, waited about a minute (two retries, 30 seconds each)
   before showing these errors, which only a person can resolve. They now carry
   `x-should-retry: false` instead, so the client shows the error at once. A switch
-  in progress and a model that is still loading keep `Retry-After: 30`.
+  in progress and a model that is still loading keep `Retry-After: 30`. Right after
+  a restart of loadout-manager, while it does not know yet which loadout runs (a
+  switch the restart cut off, or a state file not read yet), the answer is the new
+  503 `loadout_unknown`, with `Retry-After: 30`.
