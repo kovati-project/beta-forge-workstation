@@ -26,6 +26,7 @@ after the alert's resolve; it does not reopen the ended alert unless Alertmanage
 holds it active (_fires_again).
 """
 
+import asyncio
 import errno
 import hashlib
 import json
@@ -446,15 +447,23 @@ async def _fetch_alertmanager() -> Optional[List[Dict]]:
 async def _active_fingerprints() -> Optional[frozenset]:
     """The fingerprints of the alerts Alertmanager holds active (silenced and
     inhibited ones included: they still fire). None when it does not answer in
-    ACTIVE_CHECK_SECONDS. Each alert is also known by the label hash that
-    _fingerprint uses for a notification without a fingerprint."""
+    ACTIVE_CHECK_SECONDS in all, or answers with something other than a list (an
+    empty object is no "none active"). Each alert is also known by the label hash
+    that _fingerprint uses for a notification without a fingerprint."""
     try:
         async with httpx.AsyncClient(timeout=ACTIVE_CHECK_SECONDS) as client:
-            r = await client.get(f"{ALERTMANAGER_URL}/api/v2/alerts?active=true")
+            # httpx's timeout is per read: an answer that trickles in would
+            # outlast it. This one is for the whole request.
+            r = await asyncio.wait_for(
+                client.get(f"{ALERTMANAGER_URL}/api/v2/alerts?active=true"),
+                ACTIVE_CHECK_SECONDS)
             if r.status_code == 200:
+                body = r.json()
+                if not isinstance(body, list):
+                    raise ValueError("not a list")
                 now = datetime.now(timezone.utc)
                 found = set()
-                for a in r.json():
+                for a in body:
                     ends = _parse_ts(a.get("endsAt"))
                     if ends is not None and ends <= now:
                         continue        # resolved, not yet forgotten by Alertmanager

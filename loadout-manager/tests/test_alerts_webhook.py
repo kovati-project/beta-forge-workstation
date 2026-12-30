@@ -1034,15 +1034,45 @@ def test_alertmanager_is_asked_briefly(alerts, am):
 
 
 @pytest.mark.parametrize("answer", [
-    (500, []), (200, "not a list"), (200, [{"labels": "not a map"}])])
-def test_an_odd_answer_from_alertmanager_counts_as_none(alerts, am, answer):
-    """Taken as firing, like no answer at all."""
+    (500, []), (200, "not a list"), (200, [{"labels": "not a map"}]), (200, [1]),
+    (200, {}), (200, {"alerts": []}), (200, None)])
+def test_an_odd_answer_from_alertmanager_counts_as_none(alerts, am, monkeypatch, answer):
+    """Taken as firing, like no answer at all; an empty object is no "none active"."""
     import httpx
+    sent = _sent(alerts, monkeypatch)
     alerts.answer_with(lambda r: httpx.Response(answer[0], json=answer[1]))
     _post_ok(alerts, _alert("firing"))
     _post_ok(alerts, _alert("resolved", ends=ENDS))
     _post_ok(alerts, _alert("firing"))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == ("firing", None, None)
+    assert _statuses(sent) == ["firing", "resolved", "firing"]
+
+
+def test_an_answer_that_trickles_in_is_cut_off_after_the_limit(alerts, am, monkeypatch):
+    """httpx's timeout is per read; the limit is for the whole request. An answer
+    that would take about 12 s, a piece every 0.3 s, is no answer after 2 s."""
+    import asyncio
+    import time
+    import httpx
+    sent = _sent(alerts, monkeypatch)
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"["
+            for _ in range(40):
+                await asyncio.sleep(0.3)
+                yield b" "
+            yield b"]"                          # "none active", had it been waited for
+    alerts.answer_with(lambda r: httpx.Response(200, stream=Trickle()))
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    began = time.monotonic()
+    _post_ok(alerts, _alert("firing"))
+    took = time.monotonic() - began
+    assert alerts.mod.ACTIVE_CHECK_SECONDS * 0.9 <= took < alerts.mod.ACTIVE_CHECK_SECONDS + 3
     assert [r["status"] for r in _history(alerts)] == ["firing"]
+    assert _statuses(sent) == ["firing", "resolved", "firing"]
 
 
 def test_an_alert_held_active_is_found_by_its_labels_without_a_fingerprint(alerts, am):
