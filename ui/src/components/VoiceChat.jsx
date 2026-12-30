@@ -5,7 +5,7 @@
 import { useState, useEffect, useId, useRef } from 'react';
 import { usePoll } from '../hooks/usePoll';
 import { voiceAPI } from '../utils/voiceAPI';
-import { micErrorText, sttState, voiceProblems } from '../utils/voiceStatus';
+import { micErrorText, sttState, voiceFailure, voiceProblems } from '../utils/voiceStatus';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import './VoiceChat.css';
@@ -143,7 +143,7 @@ export function VoiceChat() {
       try {
         result = await voiceAPI.transcribeAudio(audioBlob);
       } catch (err) {
-        if (mountedRef.current) setError(`Transcription failed: ${err.message}`);
+        if (mountedRef.current) setError(voiceFailure('Transcription failed', err));
         return;
       }
       if (!mountedRef.current) return;
@@ -182,7 +182,7 @@ export function VoiceChat() {
         speaking.playback = voiceAPI.playAudio(audioBlob);
         await speaking.playback.done;
       } catch (err) {
-        if (current()) setError(`Text-to-speech failed: ${err.message}`);
+        if (current()) setError(voiceFailure('Text-to-speech failed', err));
       } finally {
         if (current()) {
           speakingRef.current = null;

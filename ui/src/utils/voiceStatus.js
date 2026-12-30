@@ -1,3 +1,5 @@
+import { noAnswer } from './apiErrors';
+
 // How the Voice tab shows speech-to-text, from GET /api/voice/status.
 //
 // Whisper uses GPU memory, so it only runs in loadouts that include it (#250).
@@ -48,3 +50,11 @@ export function micErrorText(err) {
   }
   return `Recording failed: ${message}`;
 }
+
+// The line for a failed transcription or Speak. The API says how Whisper or Piper
+// failed: did not answer in time (busy), closed the connection, or unreachable.
+// No answer at all (noAnswer: the request failed, or a gateway's own 502/504)
+// says nothing about them: it is the loadout manager that did not answer.
+export const voiceFailure = (failed, err) => (noAnswer(err)
+  ? `${failed}: the loadout manager did not answer (${err.message})`
+  : `${failed}: ${err.message}`);
