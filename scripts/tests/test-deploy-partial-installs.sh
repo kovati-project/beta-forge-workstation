@@ -33,7 +33,7 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" > "$1"; chmod +x "$1"; }
 REAL="$WORK/real"
 mkdir -p "$REAL"
 for c in bash env dirname readlink cat cp mv rm mkdir chmod mktemp head tail tr wc grep sed awk cut \
-    paste date stat python3 dpkg-deb tar gzip xz zstd tee sleep; do
+    paste date stat python3 dpkg-deb tar gzip xz zstd tee sleep timeout; do
     ln -s "$(command -v "$c")" "$REAL/$c" || exit 1
 done
 # Stops the test before a script could reach a real command that is stubbed.

@@ -17,6 +17,9 @@ from .digest import redact, redact_repr
 from .runner import Overseer, StaleDecision, TaskPaused
 
 HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
+# A size limit for requests. The longest fields below, with every character written
+# as a JSON \u escape, come to about a quarter of this.
+MAX_REQUEST_BYTES = 1024 * 1024
 
 log = logging.getLogger("overseer")
 
@@ -37,6 +40,36 @@ def _redacted(value):
     if isinstance(value, list):
         return [_redacted(v) for v in value]
     return value
+
+
+class RequestSizeLimit:
+    """Answers 413 to a request over MAX_REQUEST_BYTES, while it is being received:
+    at once for a larger Content-Length, otherwise where the body passes the limit
+    (FastAPI lets an HTTPException from reading the body through)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit, received = MAX_REQUEST_BYTES, 0
+        refusal = f"request too large (limit {limit} bytes)"
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        if declared.isdigit() and int(declared) > limit:
+            await JSONResponse({"detail": refusal}, status_code=413)(scope, receive, send)
+            return
+
+        async def counted():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:
+                raise HTTPException(413, refusal)
+            return message
+
+        await self.app(scope, counted, send)
 
 
 class NewTask(BaseModel):
@@ -90,6 +123,9 @@ def create_app(build_overseer) -> FastAPI:
     @app.exception_handler(TaskPaused)
     async def conflict(request: Request, exc: Exception):
         return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    # Added first, so inside check_token: a request without the token is not read.
+    app.add_middleware(RequestSizeLimit)
 
     @app.middleware("http")
     async def check_token(request: Request, call_next):

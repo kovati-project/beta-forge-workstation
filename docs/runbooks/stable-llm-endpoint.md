@@ -43,8 +43,10 @@ running it answers 503. Errors are OpenAI-shaped
 | Status | `code` | When |
 |---|---|---|
 | 503 | `loadout_switching` | a switch or stop is running (`Retry-After: 30`) |
-| 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio) |
-| 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch |
+| 503 | `loadout_unknown` | right after a restart of loadout-manager, while it does not know yet what runs (`Retry-After: 30`): a switch the restart cut off, until the 30 s check finds its containers or gives up on them (that waits while Docker does not answer); or a state file that could not be read, while it is read again: at most 2 minutes after the start, and not after the manager has saved its state (a Stop, for example). Then it is the loadout served, or `no_active_model` |
+| 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio). No `Retry-After`, and `x-should-retry: false`: only activating a loadout ends it, so SDK clients show it at once |
+| 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch (`Retry-After: 30`) |
+| 503 | `access_settings_unavailable` | `docker/.env` cannot be read and never was since start. No `Retry-After`, and `x-should-retry: false` |
 | 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
 | 404 | `not_found` | not a plain /v1 path: every segment must be letters, digits, `-` or `_`, with single dots only between them; no percent-encoding. `GET /v1/models/<id>` takes any id |
 | 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
@@ -168,6 +170,21 @@ an existing provider that names a vLLM container (`vllm-4gpu`, `vllm-huihui-*`) 
 same way; apps that use it need no change if the model name stays `kovati-chat`.
 
 ## Check it
+
+`bash scripts/validate-phase11.sh` asks `kovati-chat` for one short completion when the
+active loadout has a chat model. It asks from inside the `loadout-manager` container
+(port 8801 is not published) and sends `LLM_PROXY_API_KEY` when `docker/.env` has one.
+Every other chat server of the loadout (`vllm-huihui-fp8` in
+`inference-huihui-fp8-dual`) then gets one completion of its own, through the same
+address, by a model name its container was started with (`--served-model-name`). The
+requests run one after the other, each with a limit of 60 s.
+
+A name goes to the first server of the loadout that serves it. A custom loadout can
+therefore hold a server that the stable address never reaches, because each of its
+names belongs to an earlier one: the script warns and asks that server directly. Give
+it a name of its own in `docker/compose.inference.yml` to reach it through the address.
+
+By hand:
 
 ```bash
 # from a container on ai-workstation (n8n has wget)

@@ -166,7 +166,7 @@ def test_bootstrap_closes_after_the_first_key(lm, enforce):
     assert _bootstrap(lm, LOOPBACK).status_code == 409
 
 
-def test_bootstrap_closed_when_any_key_exists(lm, enforce):
+def test_bootstrap_closed_while_an_admin_key_exists(lm, enforce):
     _make_key(enforce)
     assert _bootstrap(lm, LOOPBACK).status_code == 409
 
@@ -205,7 +205,7 @@ def test_bootstrap_race_creates_exactly_one_key(lm, access):
     def go(i):
         gate.wait()
         try:
-            keys.create_key(f"k{i}", only_if_empty=True)
+            keys.create_key(f"k{i}", bootstrap=True)
             results.append("ok")
         except HTTPException as e:
             results.append(e.status_code)

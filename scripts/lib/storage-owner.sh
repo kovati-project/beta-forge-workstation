@@ -1,6 +1,11 @@
 # shellcheck shell=bash
-# Owners under /data for the setup-storage*.sh scripts (source it; it only defines
-# functions). List parents first.
+# Owners under /data for the setup-storage*.sh scripts, setup-phase08.sh and
+# pull-voice-models.sh (source it; it only defines functions). List parents first.
+#
+# run_owner
+#     Prints the UID:GID that folders are made for: the user of this run; for root,
+#     the one who called sudo, else root. SUDO_UID and SUDO_GID count only for root:
+#     without root they name whoever ran `sudo -u`.
 #
 # own_dirs UID:GID DIR...
 #     Gives each DIR that still belongs to root to UID:GID: one this run has just
@@ -13,12 +18,30 @@
 #     Names the DIRs that hold a file or folder of root, at any depth, and prints the
 #     command that gives it to UID:GID. It only reads, and follows no link. A DIR
 #     listed below another one is searched and named on its own, not as part of it.
+#
+# own_dirs and the printed command use -execdir: chown gets each name from inside
+# its folder. GNU find refuses that, and changes nothing, if its PATH has a
+# relative entry.
+
+run_owner() {
+    local uid gid
+    uid=$(id -u)
+    gid=$(id -g)
+    if [ "$uid" = 0 ] && [[ ${SUDO_UID-} =~ ^[1-9][0-9]*$ && ${SUDO_GID-} =~ ^[0-9]+$ ]]; then
+        uid=$SUDO_UID
+        gid=$SUDO_GID
+    fi
+    echo "$uid:$gid"
+}
 
 own_dirs() {
     local owner=$1
     shift
+    # setup-storage-phase04.sh and -phase07.sh pass on SUDO_UID:SUDO_GID whoever
+    # runs them
+    [ "$(id -u)" = 0 ] || [ "$owner" != "${SUDO_UID-}:${SUDO_GID-}" ] || owner=$(run_owner)
     # -h: should a DIR have become a link since find saw it, the link is not followed
-    sudo find "$@" -maxdepth 0 -type d -uid 0 -exec chown -h "$owner" {} +
+    sudo find "$@" -maxdepth 0 -type d -uid 0 -execdir chown -h "$owner" {} +
     root_note "$owner" "To change or delete them as yourself, this gives you what root owns there:" "$@"
 }
 
@@ -48,7 +71,7 @@ root_note() {
         echo "NOTE: root owns files or folders in ${found[*]}"
         echo "(made by a container or a sudo command). Their owner is left as it is."
         echo "$why"
-        echo "  sudo find ${found[*]} -user root -exec chown -h $owner {} +"
+        echo "  sudo find ${found[*]} -user root -execdir chown -h $owner {} +"
         echo ""
     fi
 }

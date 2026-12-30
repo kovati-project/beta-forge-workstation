@@ -317,7 +317,7 @@ check "placeholder is found from any directory"           says '✗ SearXNG secr
 healthy; RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
 check "healthy from another directory: exits 0"           rc_is 0
 healthy; run_without "$NO_DOCKER" 05 STUB_PS="$UP05"
-check "no docker: the four docker checks fail"            rc_is 4
+check "no docker: the four docker checks and the reason"    rc_is 5
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
 check "no curl: the five HTTP checks fail"                rc_is 5
 
@@ -461,7 +461,7 @@ run_without "$NO_JQ" 06 STUB_PS="$UP06"
 check "no jq: the five jq checks fail"                    rc_is 5
 check "no jq: the summary still prints"                   says 'Result: 4 passed, 5 failed'
 run_without "$NO_DOCKER" 06 STUB_PS="$UP06"
-check "no docker: both docker checks fail"                rc_is 2
+check "no docker: both docker checks and the reason"      rc_is 3
 
 # ── phase 09 ──────────────────────────────────────────────────────────────────
 echo "validate-phase09.sh"

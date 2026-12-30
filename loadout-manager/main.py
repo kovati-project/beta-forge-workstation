@@ -59,6 +59,7 @@ from api import schedule_missed
 from api import profiles_file
 from api import runtime
 from api import restart_busy
+from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
 from api.activity import log_event
@@ -78,6 +79,9 @@ app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
+
+# Added first, so innermost: other refusals come before it, and CORS covers its 413.
+app.add_middleware(RequestSizeLimit)
 
 # CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
@@ -380,6 +384,24 @@ def load_state() -> None:
         _state_unread = True
         warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
                           STATE_PATH, type(e).__name__)
+
+
+# When this process started, and how long after that a state file that could not be
+# read still counts as "not known yet" (what_runs_known). It is read again on every
+# scheduler pass; one that is still unreadable after this is not going to be.
+_STARTED = time.monotonic()
+STATE_UNREAD_WAIT_S = 120.0
+
+
+def what_runs_known() -> bool:
+    """False while what runs may still change without anyone acting: a switch that a
+    restart cut off (switch_recovery settles it), or a state file not read yet that
+    is still read again (no save tried since; STATE_UNREAD_WAIT_S after start at
+    most). The LLM endpoint then asks clients to retry instead of "no loadout"."""
+    if state.get("switch_in_progress"):
+        return False
+    return not (_state_unread and not _state_save_tried
+                and time.monotonic() - _STARTED < STATE_UNREAD_WAIT_S)
 
 
 def _retry_state_read() -> None:

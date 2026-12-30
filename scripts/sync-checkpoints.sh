@@ -12,7 +12,7 @@ Usage: bash scripts/sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only]
 
 Uploads /data/checkpoints/{axolotl,unsloth,kohya} and /data/models/comfyui/loras
 with mc to new timestamped (UTC) folders in the MinIO bucket local/models. Sets
-up the mc alias `local` when it is missing.
+up the mc alias `local` when it is missing or has no keys (as in a new mc).
 
 Nothing is deleted unless you ask: retention is off until --keep N or
 SYNC_CHECKPOINTS_KEEP names a number of 1 or more.
@@ -56,7 +56,8 @@ kohya-outputs):
   mc rm --recursive --force local/models/<source>/<timestamp>/
 
 A MinIO that gives no answer stops the run before anything is sent. The upload
-itself (mc mirror) has no time limit: a long one is not cut off.
+itself (mc mirror) has no time limit: a long one is not cut off. A run that
+uploads nothing and cannot list the bucket exits 1.
 
 Environment:
   SYNC_CHECKPOINTS_KEEP  as --keep; wins over the line in docker/.env
@@ -112,9 +113,9 @@ echo "Timestamp: $TIMESTAMP (UTC)"
 
 # Check if mc (MinIO client) is installed
 if ! command -v mc &> /dev/null; then
-    echo "ERROR: mc (MinIO client) not found. Install with:"
-    echo "  wget https://dl.min.io/client/mc/release/linux-amd64/mc"
-    echo "  chmod +x mc && sudo mv mc /usr/local/bin/"
+    echo "ERROR: mc (MinIO client) not found. The MinIO image this repo builds has it:"
+    echo "  sudo docker cp minio:/usr/bin/mc /usr/local/bin/mc"
+    echo "  (no minio container yet: bash scripts/deploy-phase09.sh)"
     exit 1
 fi
 if ! command -v python3 &> /dev/null; then
@@ -179,7 +180,11 @@ alias_ready() {
     if [ "$DRY_RUN" = true ] && [ -z "${MC_HOST_local:-}" ] && [ ! -f "${HOME:-}/.mc/config.json" ]; then
         return 1
     fi
-    mc alias ls local &> /dev/null
+    local shown with_key='"accessKey": *"[^"]'
+    shown=$(mc alias ls local --json 2> /dev/null) || return 1
+    # A new mc lists a `local` of its own, without keys: that one still needs the
+    # login. MC_HOST_local is left as the caller set it.
+    [ -n "${MC_HOST_local:-}" ] || [[ $shown =~ $with_key ]]
 }
 
 # mc with a time limit, for the login and the listings. Not for the upload, which may
@@ -397,6 +402,8 @@ MANIFEST=$(mktemp) || {
 trap 'rm -f "$MANIFEST"' EXIT
 
 FAILED=()   # sources that could not be uploaded and checked
+SENT=false          # true: files went up and passed the check
+LIST_FAILED=false   # true: a source's folder in the bucket could not be listed
 
 # source_failed PREFIX REASON
 source_failed() {
@@ -450,6 +457,7 @@ sync_source() {
                 || { source_failed "$prefix" "cannot list $dest/ to check the upload"; return 0; }
             py "$VERIFY_PY" "$MANIFEST" "$dir" <<<"$listing" \
                 || { source_failed "$prefix" "the copy in $dest/ failed the check"; return 0; }
+            SENT=true
         fi
     fi
     if [ "$links" -gt 0 ]; then
@@ -483,10 +491,13 @@ retain() {
         read -r files size <<<"${NEW_COPIES[$prefix]}"
         new=("$files" "$size")
     fi
-    listing=$(mc_timed ls --recursive --json "$base/") \
-        || { warn "cannot list $base/: nothing deleted there, unmarked folders not named"; return 0; }
+    listing=$(mc_timed ls --recursive --json "$base/") || {
+        LIST_FAILED=true
+        warn "cannot list $base/: nothing deleted there, unmarked folders not named"
+        return 0
+    }
     plan=$(py "$COPIES_PY" plan "$keep" "$PRUNE_UNMARKED" "$DRY_RUN" "$TIMESTAMP" "${new[@]}" <<<"$listing") \
-        || { warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
+        || { LIST_FAILED=true; warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
     while read -r action folder first second; do
         case "$action" in
             left)
@@ -548,6 +559,12 @@ echo ""
 if [ "$DRY_RUN" = true ]; then
     echo "Dry run complete: nothing was uploaded or deleted."
     exit 0
+fi
+# Nothing to upload and no listing: the run has not seen that MinIO works
+if [ "$LIST_FAILED" = true ] && [ "$SENT" = false ]; then
+    echo "ERROR: nothing was uploaded, and $MINIO_BUCKET could not be listed (see above)." >&2
+    echo "  Try: mc ls $MINIO_BUCKET/    Look at: docker logs minio" >&2
+    exit 1
 fi
 if [ "$PRUNE_ONLY" = true ]; then
     echo "Pruning complete. Verify with:"

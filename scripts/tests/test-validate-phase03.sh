@@ -53,6 +53,7 @@ grep -q "$DATA/models/vllm" "$REPO/scripts/validate-phase03.sh" || { echo "FAIL:
 #   STUB_CURL_DOWN   space-separated ports that refuse connections
 #   STUB_METRICS     loadout-manager's /metrics; unset: it answers 401
 #   STUB_HEALTH      healthcheck of a running vllm-* container (default healthy)
+#   STUB_SICK        space-separated vllm-* containers whose healthcheck says unhealthy
 #   STUB_STOPPED     space-separated containers that exist and do not run
 BIN="$WORK/bin"
 LOG="$WORK/calls.log"
@@ -64,13 +65,15 @@ echo "docker \$*" >> "$LOG"
 case "\$*" in
   "ps --format {{.Names}}") for n in \${STUB_RUNNING:-}; do echo "\$n"; done ;;
   "ps -aq") [ "\${STUB_OLLAMA:-0}" = 1 ] && echo 0123456789ab; exit 0 ;;
+  "ps -q") ;;   # the script asks Docker first
   "inspect --type container ollama") [ "\${STUB_OLLAMA:-0}" = 1 ] && { echo '[{}]'; exit 0; }; echo '[]'; exit 1 ;;
   "inspect ollama") { [ "\${STUB_OLLAMA:-0}" = 1 ] || [ "\${STUB_OLLAMA_OTHER:-0}" = 1 ]; } && { echo '[{}]'; exit 0; }; exit 1 ;;
   # As the real container: compose sets no CUDA_VISIBLE_DEVICES for pair A.
   "exec vllm-pair-a env") echo PATH=/usr/bin; echo NCCL_P2P_LEVEL=NVL ;;
   "inspect --type container -f {{range .HostConfig.DeviceRequests}}{{join .DeviceIDs \",\"}}{{end}} vllm-pair-a")
     g=\${STUB_PAIR_GPUS:-0,3}; [ "\$g" = none ] && g=; echo "\$g" ;;
-  "inspect -f {{if .State.Health}}"*" vllm-"*) echo "\${STUB_HEALTH:-healthy}" ;;
+  "inspect -f {{if .State.Health}}"*" vllm-"*)
+    [[ " \${STUB_SICK:-} " == *" \${!#} "* ]] && echo unhealthy || echo "\${STUB_HEALTH:-healthy}" ;;
   "inspect --type container vllm-"*) [[ " \${STUB_STOPPED:-} " == *" \${!#} "* ]] ;;
   *) echo "stub docker: unhandled: \$*" >&2; exit 99 ;;
 esac
@@ -147,9 +150,9 @@ check "an ollama image or volume is not an ollama container" says "✓ Ollama co
 check "  exit 0"                               rc_is 0
 
 run STUB_DOCKER_DOWN=1
-check "docker daemon down: the 3 docker checks fail" crosses 3
+check "docker daemon down: the 3 docker checks fail, and the line that says why" crosses 4
 check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
-check "  exit 3"                               rc_is 3
+check "  exit 4"                               rc_is 4
 
 # docker missing: a PATH without any docker (bash runs by its full path).
 NODOCKER="$WORK/nodocker"
@@ -165,10 +168,10 @@ OUT=$(env -i HOME="$WORK/home" PATH="$NODOCKER" LOADOUT_STATE_FILE="$WORK/state.
     "$BASH_BIN" "$REPO/scripts/validate-phase03.sh" 2>&1 </dev/null)
 RC=$?
 OUT=$(plain <<<"$OUT")
-check "docker missing: the 3 docker checks fail" crosses 3
+check "docker missing: the 3 docker checks fail, and the line that says why" crosses 4
 check "  Ollama is not counted as removed"     says "✗ Ollama container removed"
-check "  still prints the summary"             says "Result: 4 passed, 3 failed"
-check "  exit 3"                               rc_is 3
+check "  still prints the summary"             says "Result: 4 passed, 4 failed"
+check "  exit 4"                               rc_is 4
 
 rm -rf "${DATA:?}/models/hf-cache"
 run
@@ -185,8 +188,9 @@ PAIR_RUNNING="vllm-pair-a vllm-embed loadout-manager"
 run STUB_RUNNING="$PAIR_RUNNING" STUB_CURL_DOWN=8002
 check "pair A loadout healthy: exits 0"        rc_is 0
 check "  says READY"                           says "Phase 03 READY"
-check "  vllm-4gpu skipped, with the reason"   says "vllm-4gpu not checked: vLLM pair A is using its GPUs"
-check "  5 default checks and 3 for pair A"    says "Result: 8 passed, 0 failed, 4 manual checks"
+check "  vllm-4gpu skipped, with the reason"   says "vllm-4gpu not checked: vllm-pair-a is using its GPUs"
+check "  and pair A has a healthy container"   says "✓ vllm-pair-a container healthy (state: healthy)"
+check "  5 default checks and 4 for pair A"    says "Result: 9 passed, 0 failed, 4 manual checks"
 run STUB_RUNNING="$PAIR_RUNNING" STUB_CURL_DOWN="8000 8002"
 check "pair A loadout, API down: exit 1"       rc_is 1
 check "compose reserves the GPUs the script expects" grep -qF "device_ids: ['0', '3']" \
@@ -196,7 +200,7 @@ run STUB_RUNNING="$DEFAULT_RUNNING vllm-pair-a"
 check "pair A healthy: exits 0"                rc_is 0
 check "  API checked on :8000"                 says "✓ vLLM pair A API responding"
 check "  on GPU 0+3"                           says "✓ vLLM pair A using GPU 0+3"
-check "  4 manual checks listed"               says "Result: 10 passed, 0 failed, 4 manual checks"
+check "  4 manual checks listed"               says "Result: 11 passed, 0 failed, 4 manual checks"
 check "  NCCL manual check named"              says "No NCCL errors"
 check "  nvidia-smi is only suggested, not run" log_lacks '^nvidia-smi'
 
@@ -298,6 +302,118 @@ run STUB_RUNNING=vllm-embed STUB_CURL_DOWN="8000 8002" STUB_PAIR_GPUS=none STUB_
 check "pair A loadout, pair A down: reported"  says "✗ vLLM pair A container running"
 check "  API too"                              says "✗ vLLM pair A API responding"
 check "  and the GPUs: exit 3"                 rc_is 3
+
+echo "validate-phase03.sh: the manager does not say what should run, another chat server does"
+# every chat server besides vllm-4gpu takes GPUs that it needs all of
+OTHERS=$(sed -n 's/^  \(vllm-[a-z0-9-]*\):$/\1/p' "$ROOT/docker/compose.inference.yml" \
+    | grep -vx -e vllm-4gpu -e vllm-embed)
+check "compose has the other chat servers"     test "$(wc -w <<<"$OTHERS")" -ge 6
+for svc in $OTHERS; do
+    run STUB_RUNNING="$svc vllm-embed" STUB_CURL_DOWN=8002
+    check "$svc healthy: exits 0"              rc_is 0
+    check "  vllm-4gpu skipped, naming it"     says "vllm-4gpu not checked: $svc is using its GPUs"
+    check "  its container health is checked"  says "✓ $svc container healthy (state: healthy)"
+    run STUB_RUNNING="$svc vllm-embed" STUB_CURL_DOWN=8002 STUB_SICK="$svc"
+    check "$svc unhealthy: fails"              says "✗ $svc container healthy (state: unhealthy)"
+    check "  only that"                        rc_is 1
+done
+ALONE=(STUB_RUNNING="vllm-huihui vllm-embed" STUB_CURL_DOWN=8002)
+run "${ALONE[@]}" STUB_HEALTH=starting
+check "still loading: fails"                   says "✗ vllm-huihui container healthy (state: starting)"
+check "  not READY"                            says "Phase 03 NOT READY"
+run "${ALONE[@]}" STUB_HEALTH=none
+check "a container without a health check: fails" says "✗ vllm-huihui container healthy (state: none)"
+run STUB_RUNNING="my-vllm-huihui vllm-embed" STUB_CURL_DOWN=8002
+check "only names that begin with vllm- count" says "✗ vllm-4gpu container running"
+run "${ALONE[@]}"
+check "the manager's silence is said"          says "the Loadout Manager did not answer: checking the default stack"
+run "${ALONE[@]}" STUB_METRICS="$(metrics "")"
+check "no loadout active: the same rule"       says "vllm-4gpu not checked: vllm-huihui is using its GPUs"
+check "  exits 0"                              rc_is 0
+run "${ALONE[@]}" STUB_METRICS="$(metrics gone-loadout)"
+check "unknown loadout: the same rule"         says "vllm-4gpu not checked: vllm-huihui is using its GPUs"
+check "  exits 0"                              rc_is 0
+DUAL=(STUB_RUNNING="vllm-huihui-coder-fp8 vllm-huihui-fp8 vllm-embed" STUB_CURL_DOWN=8002)
+run "${DUAL[@]}"
+check "two servers: one line names the first"  grep -qE 'vllm-4gpu not checked: vllm-huihui-coder-fp8 is using its GPUs$' <<<"$OUT"
+check "two servers: both checked"              says "✓ vllm-huihui-fp8 container healthy"
+check "  7 checks and no failure"              says "Result: 7 passed, 0 failed"
+run "${DUAL[@]}" STUB_SICK=vllm-huihui-fp8
+check "  the second one unhealthy: fails"      says "✗ vllm-huihui-fp8 container healthy (state: unhealthy)"
+check "  only that"                            rc_is 1
+run STUB_RUNNING="vllm-4gpu vllm-pair-b vllm-embed" STUB_SICK=vllm-pair-b
+check "vllm-4gpu runs beside a sick one: fails" says "✗ vllm-pair-b container healthy (state: unhealthy)"
+check "  vllm-4gpu is still checked"           says "✓ vllm-4gpu serving qwen3.8-27b"
+check "  only that"                            rc_is 1
+run STUB_RUNNING="vllm-4gpu vllm-huihui vllm-embed" STUB_CURL_DOWN=8002
+check "vllm-4gpu runs and does not answer: fails" says "✗ vllm-4gpu serving qwen3.8-27b"
+check "  only that"                            rc_is 1
+run STUB_RUNNING=vllm-embed STUB_CURL_DOWN=8002
+check "no chat server at all: fails"           says "✗ vllm-4gpu container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING="vllm-huihui" STUB_CURL_DOWN="8002 8003"
+check "vllm-embed is still checked"            says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING="$DEFAULT_RUNNING vllm-huihui" STUB_SICK=vllm-huihui \
+    STUB_METRICS="$(metrics inference-4gpu vllm-4gpu vllm-embed)"
+check "manager up: only the loadout's servers" says "Result: 7 passed, 0 failed, 0 manual checks"
+
+echo "validate-phase03.sh: the manager does not say what should run, pair B runs"
+# The script leaves vllm-embed out beside vllm-pair-b only. It holds while pair B
+# asks for so much of GPU 1 that both do not fit, and no other chat server does.
+# shellcheck disable=SC2016  # awk program, not shell expansions
+NO_ROOM=$(awk '
+    /^ *#/ { next }
+    /^  [a-z0-9-]+:( *#.*)?$/ { svc = $1; sub(/:$/, "", svc); next }
+    $1 == "--gpu-memory-utilization" { util[svc] = $2 }
+    $1 == "device_ids:" && /[^0-9]1[^0-9]/ { gpu1[svc] = 1 }
+    END { for (s in util)
+              if (s != "vllm-embed" && s in gpu1 && util[s] + util["vllm-embed"] > 0.999) print s }
+' "$ROOT/docker/compose.inference.yml")
+check "compose: only pair B leaves no room on GPU 1" test "$NO_ROOM" = vllm-pair-b
+# shellcheck disable=SC2016  # awk program, not shell expansions
+check "profiles.yaml: no loadout has pair B and vllm-embed" awk '
+    /^  [a-z0-9-]+:( *#.*)?$/ { p = $1 }
+    /^ +- vllm-pair-b( *#.*)?$/ { b[p] = 1 }
+    /^ +- vllm-embed( *#.*)?$/  { e[p] = 1 }
+    END { for (p in b) { n++; if (p in e) exit 1 }; exit !n }' "$ROOT/loadout-manager/profiles.yaml"
+
+NO_ROOM_SAID="vllm-embed not checked: vllm-pair-b leaves no room for it on GPU 1"
+PAIR_B=(STUB_RUNNING=vllm-pair-b STUB_CURL_DOWN="8002 8003")
+run "${PAIR_B[@]}"
+check "pair B alone: exits 0"                  rc_is 0
+check "  says READY"                           says "Phase 03 READY"
+check "  says why vllm-embed is left out"      says "$NO_ROOM_SAID"
+check "  pair B's container health is checked" says "✓ vllm-pair-b container healthy (state: healthy)"
+check "  4 checks"                             says "Result: 4 passed, 0 failed"
+run STUB_RUNNING="comfyui rembg vllm-pair-b" STUB_CURL_DOWN="8002 8003"
+check "what image-studio runs: exits 0"        rc_is 0
+run "${PAIR_B[@]}" STUB_SICK=vllm-pair-b
+check "pair B unhealthy: fails"                says "✗ vllm-pair-b container healthy (state: unhealthy)"
+check "  only that"                            rc_is 1
+for loadout in "" gone-loadout; do
+    run "${PAIR_B[@]}" STUB_METRICS="$(metrics "$loadout")"
+    check "loadout '$loadout': the same rule"  says "$NO_ROOM_SAID"
+    check "  exits 0"                          rc_is 0
+done
+run STUB_RUNNING="vllm-pair-b vllm-embed" STUB_CURL_DOWN="8002 8003"
+check "vllm-embed runs beside pair B: checked" says "✗ vllm-embed serving nomic-embed-text"
+check "  only that"                            rc_is 1
+run STUB_RUNNING="vllm-4gpu vllm-pair-b"
+check "vllm-4gpu runs too: vllm-embed is wanted" says "✗ vllm-embed container running"
+check "  not left out"                         lacks "vllm-embed not checked"
+run STUB_RUNNING=vllm-4gpu STUB_CURL_DOWN=8003
+check "vllm-4gpu without vllm-embed: fails"    says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING=vllm-huihui-fp8 STUB_CURL_DOWN="8002 8003"
+check "another server on GPU 1: vllm-embed is wanted" says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run STUB_RUNNING=vllm-pair-a STUB_CURL_DOWN="8002 8003"
+check "pair A without vllm-embed: fails"       says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
+run "${PAIR_B[@]}" STUB_METRICS="$(metrics my-custom vllm-pair-b vllm-embed)"
+check "manager up: the loadout decides"        says "✗ vllm-embed container running"
+check "  exit 2"                               rc_is 2
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

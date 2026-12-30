@@ -21,6 +21,11 @@ Environment:
                      container is running (default: the value in docker/.env)
 
 Exit status: 1 if a check failed.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -33,6 +38,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"        # wait_second
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"       # container_running
 # shellcheck source=lib/optional-services.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 LANGFUSE_WAIT=$(wait_seconds "${PHASE09_TIMEOUT:-120}" 120 PHASE09_TIMEOUT)   # as deploy-phase09.sh
 
 echo "=== Phase 09 Validation ==="
@@ -129,6 +135,8 @@ check_langfuse() {
 echo "Automated checks:"
 echo ""
 
+docker_ask || check_fail "$DOCKER_WHY"
+
 # 1. MinIO API responding
 if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     check_pass "MinIO API responding on :9000"
@@ -168,8 +176,15 @@ fi
 
 # 5. PostgreSQL responding: asked inside the container, as the host need not have
 # the PostgreSQL client (as deploy-phase09.sh)
-if docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1; then
+PG_RC=0
+(( ! DOCKER_ANSWERS )) \
+    || docker_within 1 docker exec postgres pg_isready -h 127.0.0.1 -U admin > /dev/null 2>&1 || PG_RC=$?
+if (( ! DOCKER_ANSWERS )); then
+    check_fail "PostgreSQL not checked: cannot query docker"
+elif (( PG_RC == 0 )); then
     check_pass "PostgreSQL accepting connections"
+elif [[ -n "$DOCKER_SILENT" ]]; then
+    check_fail "PostgreSQL not checked: docker exec gave no answer in $DOCKER_SILENT s (check: docker logs --tail 50 postgres)"
 else
     check_fail "PostgreSQL not accepting connections (check: docker logs postgres)"
 fi
@@ -188,15 +203,18 @@ else
     fi
 fi
 
-# 7. Docker compose file valid
-if docker compose -f docker/compose.storage.yml config > /dev/null 2>&1; then
+# 7. Docker compose file valid, 8. all services defined in it
+if (( ! COMPOSE_ANSWERS )); then
+    check_fail "docker/compose.storage.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.storage.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.storage.yml is valid"
 else
     check_fail "docker/compose.storage.yml syntax error"
 fi
 
-# 8. All services defined in compose
-for service in minio qdrant postgres langfuse; do
+COMPOSE_SERVICES=(minio qdrant postgres langfuse)
+(( COMPOSE_ANSWERS )) || COMPOSE_SERVICES=()
+for service in ${COMPOSE_SERVICES[@]+"${COMPOSE_SERVICES[@]}"}; do
     if docker compose -f docker/compose.storage.yml config --services 2>/dev/null | grep -qx "$service"; then
         check_pass "Service defined: $service"
     else

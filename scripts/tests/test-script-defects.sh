@@ -1896,17 +1896,17 @@ done
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
     check "$s: exits 0"                                      rc_is 0
-    check "$s: chowns to the invoking user"                  log_has '^sudo find .* -uid 0 -exec chown -h 4242:4343 '
+    check "$s: chowns to the invoking user"                  log_has '^sudo find .* -uid 0 -execdir chown -h 4242:4343 '
     check "$s: no recursive chown"                           bash -c '! grep -Eq "chown -R" "$STUB_DOCKER_LOG"'
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
-    check "$s: under sudo, chowns to the user behind it, not root" log_has ' -exec chown -h 1234:1235 '
+    check "$s: under sudo, chowns to the user behind it, not root" log_has ' -execdir chown -h 1234:1235 '
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
     check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -E "^sudo (find .*-exec )?chown" "$STUB_DOCKER_LOG" | grep -qv " 1000:1000 .*/data/n8n "'
 done
 run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
 check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -v "^sudo find " | grep -qv "^sudo chown -h 1000:1000 "; [ $? = 1 ]'
 check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -h 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
-check "phase07 storage: the user gets every other folder"    log_has "^sudo find $WORK/data/datasets .* $WORK/data/audio -maxdepth 0 -type d -uid 0 -exec chown -h 4242:4343 "
+check "phase07 storage: the user gets every other folder"    log_has "^sudo find $WORK/data/datasets .* $WORK/data/audio -maxdepth 0 -type d -uid 0 -execdir chown -h 4242:4343 "
 check "phase07 storage: exits 0"                             rc_is 0
 check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
 check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"

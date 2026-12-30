@@ -13,6 +13,12 @@
   text-align: center;
 }
 
+.config-managed {
+  margin: 0;
+  color: var(--text3);
+  font-size: var(--fs-xs);
+}
+
 .config-section.loading {
   text-align: center;
   color: var(--text3);

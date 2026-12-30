@@ -299,6 +299,7 @@ jobs:
       # and copies), convert-fp8-block.sh (the docker run line) and whisper-realtime.py
       # (fake pyaudio and websockets); docker, curl, df, nproc and sudo are stubs.
       - run: bash scripts/tests/test-validate-phase03.sh
+      - run: bash scripts/tests/test-validate-docker.sh
       - run: bash scripts/tests/test-host-consolidate-checkouts.sh
       - run: bash scripts/tests/test-convert-fp8-block.sh
       - run: python3 scripts/tests/test_whisper_realtime.py

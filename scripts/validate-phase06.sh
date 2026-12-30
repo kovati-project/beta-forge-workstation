@@ -9,6 +9,11 @@ Usage: bash scripts/validate-phase06.sh [-h|--help]
 
 Checks Phase 06: the loadout manager, its API, UI, profiles and Docker access.
 Changes nothing. Exit status: the number of failed checks.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -16,6 +21,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0
@@ -62,8 +68,10 @@ shipped_profiles_listed() {
 echo "=== Phase 06 Validation ==="
 echo ""
 
+docker_ask || check "$DOCKER_WHY" false
+
 # Service
-check "Loadout Manager container running" "container_running loadout-manager"
+docker_check "Loadout Manager container running" "container_running loadout-manager"
 check "API responding at :8800" "curl -sf --max-time 10 http://localhost:8800/health"
 
 # Endpoints
@@ -84,7 +92,7 @@ check "training-lora-text profile exists" "curl -sf --max-time 10 http://localho
 
 # Docker socket access
 echo ""
-check "Docker socket accessible" "docker ps --filter name=vllm-4gpu > /dev/null"
+docker_check "Docker socket accessible" "docker ps --filter name=vllm-4gpu > /dev/null"
 
 echo ""
 echo "Result: ${PASS} passed, ${FAIL} failed"

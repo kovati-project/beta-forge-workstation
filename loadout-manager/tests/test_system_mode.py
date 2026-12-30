@@ -32,6 +32,12 @@ def _client(api, host):
     return TestClient(api.client.app, client=(host, 50000))
 
 
+def _admin_key():
+    """PATCH refuses appliance mode while no admin could get in (test_sign_in_lockout.py)."""
+    from api import keys as keys_mod
+    keys_mod.create_key("admin")
+
+
 def test_status_reports_workstation_by_default(mode):
     assert mode.client.get("/status").json()["system_mode"] == "workstation"
 
@@ -75,6 +81,7 @@ def test_network_reports_the_same_mode(mode):
 
 def test_setting_it_on_the_settings_page_applies_without_a_restart(mode):
     mode.env_file.write_text("KOVATI_OS_MODE=workstation\n")
+    _admin_key()
     r = mode.client.patch("/api/config/KOVATI_OS_MODE", json={"value": "appliance"})
     assert r.status_code == 200
     assert "KOVATI_OS_MODE=appliance" in mode.env_file.read_text()
@@ -94,6 +101,7 @@ def test_patch_refuses_values_other_than_the_two_modes(mode, bad):
 
 
 def test_patch_accepts_both_modes_and_empty(mode):
+    _admin_key()
     for value in ("appliance", "workstation", ""):
         mode.env_file.write_text("KOVATI_OS_MODE=workstation\n")
         r = mode.client.patch("/api/config/KOVATI_OS_MODE", json={"value": value})

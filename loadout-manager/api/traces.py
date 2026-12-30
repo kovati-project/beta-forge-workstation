@@ -22,6 +22,7 @@ from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .json_depth import MAX_DEPTH, TOO_DEEP, too_deep
 from .log_limit import warn_env_unreadable
+from .upstream import SSL_CONTEXT, bad_status, no_answer
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ router = APIRouter()
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
-_TIMEOUT = 10.0
+_TIMEOUT = 10.0         # for the connection, and for each read
+_ANSWER_SECONDS = 25.0  # for the whole answer to one request to Langfuse (the page waits 30)
 
 # The latency filters are applied here, so matches are looked for
 # across Langfuse's pages: this many traces per request (the most Langfuse
@@ -98,7 +100,7 @@ def _langfuse_auth():
 
 # A field of a trace nested more than MAX_DEPTH levels deep is replaced by this
 # text: whatever was logged, FastAPI cannot write it into the answer (a 500 for
-# the whole page from about 100 levels on), and nobody reads it on the page.
+# the whole page a few hundred levels down), and nobody reads it on the page.
 DEEP_FIELD = f"(not shown: {TOO_DEEP})"
 
 # Arrays and objects that open deeper than this in Langfuse's answer are cut out
@@ -107,7 +109,7 @@ DEEP_FIELD = f"(not shown: {TOO_DEEP})"
 _PARSE_DEPTH = MAX_DEPTH + 8
 
 # A JSON string (with its escapes) or a bracket: the brackets in strings are text.
-_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
+_JSON_TOKEN = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)|[\[\]{}]', re.DOTALL)
 
 
 def _cut_deep(text: str, depth: int) -> str:
@@ -188,11 +190,13 @@ def _latency(trace: Dict) -> float:
 
 
 async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
-    resp = await client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth)
+    resp = await asyncio.wait_for(
+        client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth), _ANSWER_SECONDS)
     if resp.status_code == 401:
         raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
     if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
+        logger.error("Langfuse at %s answered with HTTP %d", LANGFUSE_URL, resp.status_code)
+        raise unavailable(bad_status("Langfuse", resp.status_code, "LOADOUT_LANGFUSE_URL"))
     return _read_page(resp)
 
 
@@ -203,7 +207,7 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
     from page `first` on, until there are `wanted` of them, Langfuse has no more,
     or MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
     `found` is every match from there. meta is that of the last page read, and
-    read the number of traces read."""
+    read the number of different traces read."""
     found: List[Dict] = []
     seen = set()
     read = 0
@@ -216,6 +220,7 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
             key = trace.get("id")
             if isinstance(key, str):
                 if key in seen:
+                    read -= 1
                     continue
                 seen.add(key)
             if matches(trace):
@@ -260,9 +265,9 @@ async def get_traces(
     max_latency are applied here: Langfuse's pages are read until page `page`
     of the matches is full, at most MAX_SCAN_PAGES of them. total counts the
     matches; with total_is_lower_bound true the scan stopped early and there may
-    be more. searched_only_newest is the number of traces read when the scan
-    stopped at MAX_SCAN_PAGES before the page was full: the matches counted are
-    those among the newest that many, and older traces were not searched (null
+    be more. searched_only_newest is the number of different traces read when the
+    scan stopped at MAX_SCAN_PAGES before the page was full: the matches counted
+    are those among the newest that many, and older traces were not searched (null
     otherwise).
 
     The search stops when the caller disconnects.
@@ -271,8 +276,9 @@ async def get_traces(
     DEEP_FIELD; the other fields and traces are answered as they are.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
-    keys, keys rejected, unreachable, or an answer that is not a list of
-    traces); until #289 that was 200 {"available": false, "reason": ...}.
+    keys, keys rejected, unreachable, no answer in time, another HTTP status, or
+    an answer that is not a list of traces); until #289 that was 200
+    {"available": false, "reason": ...}, and another HTTP status used to be a 502.
 
     400 for model or status, and for a start_date or end_date that is not a
     full date and time with offset (a plain date was a 502). An empty value asks
@@ -305,7 +311,7 @@ async def get_traces(
                 and (max_latency is None or _latency(trace) <= max_latency))
 
     async def answer() -> Dict:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, verify=SSL_CONTEXT) as client:
             searched_only = None
             if floor is None and max_latency is None:
                 if limit <= SCAN_PAGE_SIZE:
@@ -348,8 +354,7 @@ async def get_traces(
         return Response(status_code=499)
     except HTTPException:
         raise
-    except httpx.HTTPError as e:
-        logger.error("Langfuse is unreachable at %s: %s: %s", LANGFUSE_URL, type(e).__name__, e)
-        raise unavailable(
-            "Langfuse is unreachable; check that the langfuse container is running"
-        )
+    except (httpx.HTTPError, asyncio.TimeoutError) as e:
+        reason = no_answer("Langfuse", e)
+        logger.error("%s (at %s: %s: %s)", reason, LANGFUSE_URL, type(e).__name__, e)
+        raise unavailable(reason)
