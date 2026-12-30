@@ -69,6 +69,11 @@ jobs:
         id: unit
         run: |
           node --version
+          # The real filesystem server, for test_read_limits.py, at the image's version.
+          version="$(sed -n 's/^ARG SERVER_FILESYSTEM_VERSION=//p' docker/mcp/filesystem/Dockerfile)"
+          test -n "$version"
+          npm install --silent --ignore-scripts --prefix "$RUNNER_TEMP/filesystem" "@modelcontextprotocol/server-filesystem@$version"
+          export FILESYSTEM_PACKAGE="$RUNNER_TEMP/filesystem/node_modules/@modelcontextprotocol/server-filesystem"
           # The real fetch server, for test_fetch_limits.py: its packages do not fit in
           # one environment with the test client.
           python -m venv "$RUNNER_TEMP/fetch"
@@ -132,7 +137,9 @@ jobs:
         env:
           MCP_FILESYSTEM_URL: http://127.0.0.1:3100/mcp
           MCP_BROWSER_URL: http://127.0.0.1:3101/mcp
+          MCP_FILESYSTEM_DATASETS: /data/datasets
         run: |
+          sudo chown "$(id -u)" /data/datasets      # Docker made it; the tests put files there
           python -m pytest -v docker/mcp/filesystem/tests docker/mcp/browser/tests/test_browser_container.py
           # nothing but the test client's loopback ports is published
           docker port mcp-filesystem; docker port mcp-relay; docker port mcp-code-exec
