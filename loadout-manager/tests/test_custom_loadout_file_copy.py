@@ -9,8 +9,8 @@ import os
 import pytest
 
 SPEC = {"description": "d", "services": ["comfyui"], "vram_required_gb": 8}
-FILE = "(custom loadouts file)"
-KEPT = "(kept copy)"
+PENDING = "is copied before the next save"
+KEPT = "holds what a save would have lost"
 
 
 def _entry(name, description="d"):
@@ -37,8 +37,13 @@ def _copies(lm):
             for p in path.parent.glob(path.name + ".damaged*")}
 
 
-def _skipped(lm):
-    return lm.client.get("/loadouts/catalog").json()["skipped"]
+def _catalog(lm):
+    return lm.client.get("/loadouts/catalog").json()
+
+
+def _note(lm, about):
+    """The note that says ``about``, or "" without one."""
+    return "".join(n for n in _catalog(lm)["notes"] if about in n)
 
 
 def _activity(lm):
@@ -68,19 +73,19 @@ def test_the_previous_version_of_an_emptied_file_is_kept(lm, content):
 def test_an_emptied_file_is_named_before_and_after_the_save(lm, caplog):
     _emptied(lm)
     name = _path(lm).name
-    before = _skipped(lm)
-    assert f"{name}.bak" in before[FILE] and "copied before the next save" in before[FILE]
-    assert KEPT not in before and not _copies(lm)        # reading changes nothing
+    assert f"{name}.bak" in _note(lm, PENDING)
+    assert not _note(lm, KEPT) and not _copies(lm)       # reading changes nothing
+    assert _catalog(lm)["skipped"] == {}                 # and nothing is left out
     with caplog.at_level(logging.WARNING):
         r = _create(lm, "new-one")
     assert any(f"kept as {name}.damaged" in w for w in r.json()["warnings"])
     assert f"{name}.bak is kept as {name}.damaged" in caplog.text
     assert any(f"is kept as {name}.damaged" in d for d in _activity(lm))
-    after = _skipped(lm)
-    assert FILE not in after and f"{name}.damaged" in after[KEPT]
+    assert not _note(lm, PENDING) and f"{name}.damaged" in _note(lm, KEPT)
+    assert _catalog(lm)["skipped"] == {}
     # nothing was written: the note goes with the copy
     _file(lm, ".damaged").unlink()
-    assert KEPT not in _skipped(lm)
+    assert _catalog(lm)["notes"] == []
 
 
 @pytest.mark.parametrize("content,said", [
@@ -90,14 +95,19 @@ def test_an_emptied_file_is_named_before_and_after_the_save(lm, caplog):
     ("loadouts:\n  one:\n    description: a\n    description: b\n    services: [comfyui]\n"
      "    vram_required_gb: 8\n", "twice in one entry"),
     ("loadouts:\n" + _entry("one") + "dedented:\n  description: d\n", "outside 'loadouts:'"),
+    # of two merge keys only the last is applied: the description is lost
+    ("loadouts:\n  one: &base\n    description: d\n    services: [comfyui]\n"
+     "    vram_required_gb: 8\n  two:\n    <<: {description: lost}\n    <<: *base\n",
+     "twice in one entry"),
 ])
 def test_a_file_that_is_not_read_whole_is_kept(lm, content, said):
     _path(lm).write_text(content)
-    assert said in _skipped(lm)[FILE]
+    assert said.lower() in _note(lm, PENDING).lower()
+    assert _catalog(lm)["skipped"] == {}
     assert _create(lm, "new-one").status_code == 201
     assert _create(lm, "new-two").status_code == 201
     assert _copies(lm) == {".damaged": content}
-    assert FILE not in _skipped(lm) and KEPT in _skipped(lm)
+    assert not _note(lm, PENDING) and _note(lm, KEPT)
 
 
 @pytest.mark.parametrize("change", ["put", "delete"])
@@ -111,6 +121,34 @@ def test_a_change_and_a_delete_keep_it_too(lm, change):
     assert _copies(lm) == {".damaged": content}
 
 
+def test_the_previous_version_of_a_removed_file_is_kept(lm):
+    previous = _emptied(lm)
+    _path(lm).unlink()
+    name = _path(lm).name
+    assert f"is missing, but {name}.bak" in _note(lm, PENDING)
+    r = _create(lm, "new-one")
+    assert any(f"kept as {name}.damaged" in w for w in r.json()["warnings"])
+    assert _create(lm, "new-two").status_code == 201     # .bak is of the new file by now
+    assert "old-one" not in _file(lm, ".bak").read_text()
+    assert _copies(lm) == {".damaged": previous}
+
+
+def test_a_file_that_cannot_be_read_has_no_note(lm):
+    _emptied(lm, "- not a mapping\n")
+    assert _catalog(lm)["notes"] == []      # nothing is copied: saves are refused
+    assert "(custom loadouts file)" in _catalog(lm)["skipped"]
+
+
+def test_a_note_does_not_wait_for_the_loadout_list_to_be_read_again(lm, monkeypatch):
+    """load_profiles() keeps what it read while its files are as they were, and a
+    removed custom loadouts file looks as it did before the first save."""
+    stale = lm.main.load_profiles()
+    _emptied(lm)
+    _path(lm).unlink()
+    monkeypatch.setattr(lm.main, "load_profiles", lambda: stale)
+    assert _note(lm, PENDING)
+
+
 def test_both_faults_at_once_keep_both_files(lm):
     previous = _emptied(lm, "loadouts:\nstray: {}\n")
     assert _create(lm, "new-one").status_code == 201
@@ -122,26 +160,26 @@ def test_both_faults_at_once_keep_both_files(lm):
     "",
     "loadouts: {}\n",
     "# by hand\nloadouts:\n" + _entry("one"),
-    # an anchor shared by entries, and merge keys (also two of them), lose nothing
+    # an anchor shared by entries, one merge key, and one with a list, lose nothing
     "loadouts:\n  one: &base\n    description: d\n    services: [comfyui]\n"
     "    vram_required_gb: 8\n  two: &more\n    <<: *base\n    description: e\n"
-    "  three:\n    <<: *base\n    <<: *more\n",
+    "  three:\n    <<: [*more, *base]\n",
 ])
 def test_a_file_that_is_read_whole_is_not_copied(lm, content):
     if content is not None:
         _path(lm).write_text(content)
-    assert FILE not in _skipped(lm)
+    assert _catalog(lm)["notes"] == []
     assert _create(lm, "new-one").status_code == 201
     r = _create(lm, "new-two")
     assert r.status_code == 201 and not [w for w in r.json()["warnings"] if "kept" in w]
-    assert not _copies(lm) and KEPT not in _skipped(lm)
+    assert not _copies(lm) and _catalog(lm)["notes"] == []
 
 
 @pytest.mark.parametrize("previous", ["", "loadouts: {}\n", "loadouts:\n", "null\n", "{}\n"])
 def test_an_emptied_file_without_a_previous_loadout_is_not_copied(lm, previous):
     _path(lm).write_text("")
     _file(lm, ".bak").write_text(previous)
-    assert FILE not in _skipped(lm)
+    assert _catalog(lm)["notes"] == []
     assert _create(lm, "new-one").status_code == 201
     assert not _copies(lm)
 
@@ -151,7 +189,7 @@ def test_deleting_the_last_loadout_is_not_damage(lm):
     assert lm.client.delete("/loadouts/one").status_code == 200
     assert "loadouts: {}" in _path(lm).read_text()
     assert "one" in _file(lm, ".bak").read_text()        # the .bak does hold one
-    assert FILE not in _skipped(lm)
+    assert _catalog(lm)["notes"] == []
     assert _create(lm, "two").status_code == 201
     assert not _copies(lm)
 
@@ -187,7 +225,9 @@ def test_without_a_free_name_nothing_is_saved_and_no_copy_is_replaced(lm):
     _path(lm).write_text(content)
     r = _create(lm, "new-one")
     assert r.status_code == 503
-    assert "Nothing was changed" in r.json()["detail"]["message"]
+    message = r.json()["detail"]["message"]
+    assert "Nothing was changed" in message
+    assert "On the host, in /data/loadout-manager, move those away" in message
     assert str(_path(lm).parent) not in r.text
     assert _path(lm).read_text() == content and not _file(lm, ".bak").exists()
     assert _copies(lm) == {s: f"earlier {s}\n" for s in (".damaged", ".damaged-2", ".damaged-3")}

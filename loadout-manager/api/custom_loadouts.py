@@ -26,8 +26,8 @@ VRAM behind the manager's back.
 
 A save writes back what was read, so what reading leaves out would be gone: a
 repeated name, anything outside 'loadouts:', or every loadout of a file that was
-emptied. The file that still holds it is first kept as <name>.damaged, and
-skipped() says so.
+emptied or removed. The file that still holds it is first kept as <name>.damaged,
+and notes() says so.
 """
 
 import copy
@@ -81,11 +81,28 @@ INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log
 
 
 def skipped() -> Dict[str, str]:
-    # Looked up here, not in merge(): it must go when the copies are removed.
+    return dict(_skipped)
+
+
+def notes() -> List[str]:
+    """What to know about the custom loadouts file, apart from what is left out:
+    what the next save copies first, and the copies that are there."""
+    # Looked up now, not in merge(): load_profiles() caches that, and these change
+    # with files its cache does not watch.
+    found = []
+    try:
+        load_specs(CUSTOM_PATH)     # one that cannot be read is in skipped(), and stays
+    except Exception:
+        pass
+    else:
+        pending = _risk_note(CUSTOM_PATH)
+        if pending:
+            found.append(pending)
     kept = [c.name for c in _copy_names(CUSTOM_PATH) if os.path.lexists(c)]
-    note = {"(kept copy)": f"{', '.join(kept)} beside the custom loadouts file holds what a "
-                           f"save would have lost; remove it once you have what you need"}
-    return {**_skipped, **(note if kept else {})}
+    if kept:
+        found.append(f"{', '.join(kept)} beside it holds what a save would have lost; "
+                     f"remove it once you have what you need")
+    return found
 
 
 def unusable() -> Dict[str, str]:
@@ -503,7 +520,6 @@ def spec_version(spec) -> str:
 # ── What a save would lose ───────────────────────────────────────────────────
 
 _NULL = "tag:yaml.org,2002:null"
-_MERGE_KEY = "tag:yaml.org,2002:merge"
 
 
 def _bak(path: Path) -> Path:
@@ -529,11 +545,12 @@ def _compose(path: Path) -> Optional[yaml.Node]:
 
 
 def _repeated(node: yaml.Node) -> List[str]:
-    """The keys a mapping has more than once: loading keeps only the last."""
+    """The keys a mapping has more than once: loading keeps only the last, of
+    '<<' merge keys too."""
     seen: Set[Tuple] = set()
     twice: Dict[str, None] = {}
     for key, _ in node.value if isinstance(node, yaml.MappingNode) else []:
-        if key.tag == _MERGE_KEY or not isinstance(key, yaml.ScalarNode):
+        if not isinstance(key, yaml.ScalarNode):
             continue
         if (key.tag, key.value) in seen:
             twice[key.value] = None
@@ -598,16 +615,16 @@ def _holds_loadouts(path: Path) -> bool:
 def _at_risk(path: Path) -> List[Tuple[Path, str]]:
     """What the next save of ``path`` would lose for good: (the file that still
     holds it, what is wrong)."""
-    if not path.exists():
-        return []           # not there: a save overwrites nothing yet
-    root = _compose(path)
+    there = path.exists()
+    root = _compose(path) if there else None
     risks = []
     dropped = _dropped(root)
     if dropped:
         risks.append((path, "; ".join(dropped)))
     bak = _bak(path)
-    if _emptied(root) and _holds_loadouts(bak):
-        risks.append((bak, f"it holds no loadouts, but {bak.name}, the version before it, does"))
+    if _emptied(root) and _holds_loadouts(bak):    # a removed one: the second save takes .bak
+        now = "holds no loadouts" if there else "is missing"
+        risks.append((bak, f"it {now}, but {bak.name}, the version before it, still has some"))
     return risks
 
 
@@ -624,8 +641,8 @@ def _keep_copy(source: Path, path: Path) -> Path:
             continue
         return copy_path
     raise Unreadable(f"Nothing was changed: the save would lose part of {source.name}, and every "
-                     f"name for a copy of it is taken ({path.name}.damaged and on); move those "
-                     f"away first")
+                     f"name for a copy of it is taken ({path.name}.damaged and on). On the host, "
+                     f"in /data/loadout-manager, move those away first")
 
 
 def _keep_what_a_save_would_lose(path: Path) -> List[str]:
@@ -705,7 +722,7 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         skipped["(custom loadouts file)"] = (f"unreadable: {e}" if _safe(e)
                                              else UNREADABLE_FILE)
         return merged
-    _report_at_risk(path or CUSTOM_PATH, skipped)
+    _risk_note(path or CUSTOM_PATH)         # logged before any save
     if not specs:
         return merged
     try:
@@ -730,20 +747,21 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     return merged
 
 
-def _report_at_risk(path: Path, skipped: Dict[str, str]) -> None:
-    """Say what the next save would lose, before there is one. Never raises."""
+def _risk_note(path: Path) -> Optional[str]:
+    """What the next save of ``path`` would lose, logged and returned; None for
+    nothing. Never raises."""
     try:
         risks = _at_risk(path)
     except Exception as e:      # the save meets it again, and writes nothing
         warn_occasionally(logger, "Cannot check what a save of %s would lose (%s)",
                           path, type(e).__name__)
-        return
+        return None
     if not risks:
-        return
+        return None
     why = "; ".join(w for _, w in risks)
     files = " and ".join(source.name for source, _ in risks)
     warn_occasionally(logger, "The custom loadouts file %s: %s", path, why)
-    skipped["(custom loadouts file)"] = f"{why}; {files} is copied before the next save"
+    return f"{why[0].upper()}{why[1:]}; {files} is copied before the next save"
 
 
 def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:

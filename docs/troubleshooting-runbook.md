@@ -75,17 +75,17 @@ has checked what was left (up to 2 minutes after its start), activating is refus
 
 ### A Custom Loadout Is Missing
 
-**Symptom:** a loadout you made is gone, or the Loadout page says `Left out, cannot
-be used:` with `(custom loadouts file)` or `(kept copy)`.
+**Symptom:** a loadout you made is gone, or the Loadout page says `About the custom
+loadouts file:`, or `Left out, cannot be used:` with `(custom loadouts file)`.
 
 **Cause:** the custom loadouts file, `/data/loadout-manager/custom-profiles.yaml`,
-was edited by hand or damaged: it was emptied, it has a name or a `loadouts:` block
-twice (only the last one counts), or it has entries outside `loadouts:`. A save
-writes back only what was read, so before the first save that would lose something
-the Loadout Manager keeps the file that still holds it as
+was edited by hand or damaged: it was emptied or removed, it has a name or a
+`loadouts:` block twice (only the last one counts), or it has entries outside
+`loadouts:`. A save writes back only what was read, so before the first save that
+would lose something the Loadout Manager keeps the file that still holds it as
 `custom-profiles.yaml.damaged` (then `.damaged-2`, `.damaged-3`): the file itself,
-or for an emptied file the previous version, `custom-profiles.yaml.bak`. With all
-three names taken, saves are refused until you move a copy away.
+or for an emptied or removed file the previous version, `custom-profiles.yaml.bak`.
+With all three names taken, saves are refused until you move a copy away.
 
 **Fix:** look at the file the page names (`sudo cat`, in `/data/loadout-manager/`)
 and create the missing loadouts again on the Loadout page, or repair

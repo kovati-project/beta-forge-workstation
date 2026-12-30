@@ -1,10 +1,11 @@
 // A save over a loadout that changed since the editor was filled is refused (409,
 // code "changed"): the editor keeps what was typed and offers the current one.
 import { act, fireEvent, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { loadouts } from '../../tools/mock-api/data.js';
 import { error } from '../../tools/mock-api/index.js';
-import { buttonState, renderPage, settle } from './helpers.jsx';
+import { SAVE_TIMEOUT_MS } from '../../src/utils/saveLimit.js';
+import { buttonState, fakePollTimers, hangingApi, renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 
 const NAME = 'my-coder-pair';
@@ -184,6 +185,30 @@ describe('LoadoutEditor and a loadout changed elsewhere', () => {
     fail = false;
     await load(api);
     expect(field('Description').value).toBe(theirs.description);
+  });
+
+  it('gives the read up after the time limit of a save, says so and unlocks the form', async () => {
+    const server = hangingApi({
+      overrides: { [`PUT /loadouts/${NAME}`]: () => error(409, CHANGED, { code: 'changed' }) },
+    });
+    fakePollTimers();
+    await renderPage('/loadout', { api: server.api });
+    await click(button('Edit'));
+    await settle(server.api);
+    await type('Description', 'what I typed');
+    await save(server.api);
+    server.hang(['/loadouts']);
+    await click(button('Load current version'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(SAVE_TIMEOUT_MS - 1000); });
+    expect(buttonState(button('Loading…'))).toBe('busy');
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.getByRole('alert').textContent).toBe('The current version could not be read: '
+      + 'No answer from the server after 60 seconds. Nothing was changed.');
+    expect(field('Description').readOnly).toBe(false);
+    expect(field('Description').value).toBe('what I typed');
+    expect(buttonState(button('Save'))).toBe('ready');
+    expect(buttonState(button('Load current version'))).toBe('ready');
+    expect(document.activeElement).toBe(button('Load current version'));
   });
 
   it('says so when it has been deleted by the time it is loaded', async () => {

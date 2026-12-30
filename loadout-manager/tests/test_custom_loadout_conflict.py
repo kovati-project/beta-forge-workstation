@@ -106,6 +106,16 @@ def test_a_change_by_hand_or_by_the_assistant_counts(lm):
     assert _stored(lm)["shared"]["description"] == "hand"
 
 
+def test_the_order_of_the_keys_is_no_change(lm):
+    path = lm.main.custom_loadouts.CUSTOM_PATH
+    lines = ["    description: first\n", "    services: [vllm-pair-b]\n",
+             "    vram_required_gb: 44\n"]
+    path.write_text("loadouts:\n  shared:\n" + "".join(lines))
+    opened = _listed(lm)["version"]
+    path.write_text("loadouts:\n  shared:\n" + "".join(reversed(lines)))
+    assert _put(lm, {**BOTH, "version": opened}).status_code == 200
+
+
 def test_a_change_of_the_list_the_editor_does_not_send_counts(lm):
     _create(lm)
     opened = _listed(lm)["version"]

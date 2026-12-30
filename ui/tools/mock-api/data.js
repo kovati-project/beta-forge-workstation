@@ -139,6 +139,7 @@ export function catalog() {
     card_vram_gb: 24,
     accents: ['amber', 'cyan', 'purple'],
     skipped: [],
+    notes: [],
   };
 }
 

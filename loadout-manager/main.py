@@ -1576,6 +1576,8 @@ def loadout_catalog():
         "skipped": {**custom_loadouts.skipped(),
                     **{f"service {n}": e["unusable"]
                        for n, e in catalog.items() if "unusable" in e}},
+        # About the custom loadouts file; nothing here is left out.
+        "notes": custom_loadouts.notes(),
     }
 
 
