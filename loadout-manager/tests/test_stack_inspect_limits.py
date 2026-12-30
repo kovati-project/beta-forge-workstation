@@ -147,9 +147,13 @@ def test_update_with_a_slow_running_image_read_applies(limits, monkeypatch):
 
 # ── update: did the image change, after its `up` (_remember_previous) ────────
 
-def test_update_that_cannot_tell_whether_the_image_changed_removes_the_record(limits, monkeypatch):
+OLDER = "sha256:" + "c" * 64      # the record from before the update
+
+
+def test_update_that_cannot_tell_whether_the_image_changed_keeps_a_not_confirmed_record(
+        limits, monkeypatch):
     _grafana_runs(limits)
-    _record(limits, image_id="sha256:" + "c" * 64)     # an older record
+    _record(limits, image_id=OLDER)     # an older record
     _delay(limits, monkeypatch, _image_inspect(REF))
     lines, took = _timed(lambda: _post_update(limits))
     assert took < COMMAND, f"the update waited {took:.1f}s"
@@ -157,14 +161,40 @@ def test_update_that_cannot_tell_whether_the_image_changed_removes_the_record(li
     i = lines.index("✓ grafana is up to date")
     assert lines[i + 1] == (
         f"Note: grafana: Docker did not answer `docker image inspect` within {QUERY}s, so "
-        f"whether the update changed its image is not known. Its rollback record was removed, "
-        f"so it cannot be rolled back until an update changes its image again.")
-    # neither kept (could skip an image) nor replaced (could "roll back" onto this one)
-    assert _key() not in _stored(limits)
+        f"whether the update changed its image is not known. The image it ran before, "
+        f"{OLD[:19]} ({REF}), is kept as its rollback record, marked not confirmed: a rollback "
+        f"first checks which image it runs, and does not go back to one it still runs.")
+    # the image it ran before, not confirmed, with the older record beside it: kept
+    # as it was it could skip an image, as confirmed it could "roll back" onto this one
+    rec = _stored(limits)[_key()]
+    assert (rec["image_id"], rec["image_ref"], rec["not_confirmed"]) == (OLD, REF, True)
+    assert (rec["older"]["image_id"], rec["older"]["image_ref"]) == (OLDER, REF)
+    assert "not_confirmed" not in rec["older"]
     assert _reads_after(limits, _image_inspect(REF)) == []
     assert "Update complete" not in lines
     assert lines[-1].startswith("Update finished with 2 error(s): grafana: applied, but Docker "
                                 "did not answer whether its image changed")
+
+
+def test_update_that_cannot_tell_without_an_older_record_keeps_the_previous_image(
+        limits, monkeypatch):
+    _grafana_runs(limits)
+    _delay(limits, monkeypatch, _image_inspect(REF))
+    _post_update(limits)
+    rec = _stored(limits)[_key()]
+    assert (rec["image_id"], rec["not_confirmed"]) == (OLD, True)
+    assert "older" not in rec
+
+
+def test_a_second_unsure_update_keeps_the_record_that_still_holds(limits, monkeypatch):
+    """Not confirmed twice over: the older record is the one that held before."""
+    _grafana_runs(limits)       # runs OLD, as before the first unsure update
+    _not_confirmed(limits, older=OLDER)
+    _delay(limits, monkeypatch, _image_inspect(REF))
+    _post_update(limits)
+    rec = _stored(limits)[_key()]
+    # it still ran OLD, so the first update did not change it: OLDER still held
+    assert (rec["image_id"], rec["not_confirmed"], rec["older"]["image_id"]) == (OLD, True, OLDER)
 
 
 def test_update_with_a_slow_image_read_records_the_previous_image(limits, monkeypatch):
@@ -503,3 +533,137 @@ def test_held_back_by_a_hung_database_gives_the_true_reason(limits, monkeypatch)
     # not counted as unhealthy, which would say "not running and healthy" later
     assert unhealthy == set() and held.unhealthy == []
     assert [c[-1] for c in limits.exec.calls] == ["postgres"]
+
+
+# ── rollback with a not-confirmed record (follow-up to #1034) ────────────────
+
+def _not_confirmed(api, image_id=OLD, older=None):
+    """The record an update leaves when it could not tell whether it changed the image."""
+    import json
+    rec = {"image_id": image_id, "image_ref": REF, "not_confirmed": True,
+           "recorded_at": "2026-12-29T00:00:00"}
+    if older:
+        rec["older"] = {"image_id": older, "image_ref": REF, "recorded_at": "2026-11-28T00:00:00"}
+    api.record_path.parent.mkdir(parents=True, exist_ok=True)
+    api.record_path.write_text(json.dumps({_key(): rec}))
+
+
+def _runs_before_the_tag(api, image_id):
+    """What grafana runs until the rollback moves the tag (after it: _healthy_rollback)."""
+    api.exec.on(lambda a: (_inspect("{{.Image}}", "grafana")(a)
+                           and not api.exec.find("docker", "tag")),
+                lines=[f"{image_id} {REF}"])
+
+
+def _nothing_changed(api):
+    assert not api.exec.find("docker", "tag") and not _ups(api)
+
+
+def test_rollback_of_an_update_that_changed_the_image_goes_to_the_recorded_one(limits):
+    _not_confirmed(limits, older=OLDER)
+    _runs_before_the_tag(limits, NEW)        # the update did change it
+    _healthy_rollback(limits)                # and afterwards it runs OLD
+    r = _rollback(limits)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "rolled back" and r.json()["image_id"] == OLD
+    assert ["docker", "tag", OLD, REF] in limits.exec.calls
+    assert ["docker", "tag", OLDER, REF] not in limits.exec.calls
+
+
+def test_rollback_of_an_update_that_did_not_change_the_image_goes_to_the_older_one(limits):
+    _not_confirmed(limits, older=OLDER)
+    _runs_before_the_tag(limits, OLD)        # still on the image it ran before
+    _healthy_rollback(limits, image_id=OLDER)
+    r = _rollback(limits)
+    assert r.status_code == 200, r.text
+    assert r.json()["image_id"] == OLDER
+    tags = limits.exec.find("docker", "tag")
+    assert tags[0] == ["docker", "tag", OLDER, REF]
+    assert ["docker", "tag", OLD, REF] not in tags
+
+
+def test_the_resolved_record_is_stored_as_confirmed_before_the_tag_moves(limits):
+    """A rollback that is not confirmed keeps the record; run again, the service is
+    then on the image it names, which must not read as "the update did not change
+    it" and take it one image further back."""
+    _not_confirmed(limits, older=OLDER)
+    _runs_before_the_tag(limits, NEW)
+    _healthy_rollback(limits)
+    limits.exec.on(lambda a: a[:3] == ["docker", "compose", "--ansi"] and "up" in a, rc=1)
+    r = _rollback(limits)
+    assert r.status_code == 502, r.text
+    rec = _stored(limits)[_key()]
+    assert rec["image_id"] == OLD and "not_confirmed" not in rec and "older" not in rec
+
+
+def test_rollback_with_nothing_earlier_than_the_image_it_still_runs_is_refused(limits):
+    _not_confirmed(limits)                   # no older record
+    _runs_before_the_tag(limits, OLD)
+    _healthy_rollback(limits)
+    r = _rollback(limits)
+    assert r.status_code == 409, r.text
+    assert _message(r) == (
+        f"grafana was not rolled back: it still runs {OLD[:19]} ({REF}), the image it ran "
+        f"before its last update, so that update did not change its image, and no earlier "
+        f"image is recorded to roll back to. Nothing was changed.")
+    _nothing_changed(limits)
+    assert _stored(limits)[_key()]["not_confirmed"] is True
+
+
+def test_rollback_that_cannot_read_the_running_image_is_refused_with_the_facts(limits):
+    _not_confirmed(limits, older=OLDER)
+    _labels(limits)
+    limits.exec.on(_inspect("{{.Image}}", "grafana"), rc=1, lines=["No such object"])
+    r = _rollback(limits)
+    assert r.status_code == 409, r.text
+    detail = _message(r)
+    assert detail.startswith(
+        f"grafana was not rolled back: the last update of grafana did not say whether it "
+        f"changed its image, so its rollback record ({OLD[:19]}, {REF}, the image it ran before "
+        f"that update) is not confirmed, and the image its container runs could not be read")
+    assert "Nothing was changed." in detail
+    _nothing_changed(limits)
+
+
+def test_rollback_that_docker_does_not_answer_about_the_running_image_changes_nothing(
+        limits, monkeypatch):
+    _not_confirmed(limits, older=OLDER)
+    _labels(limits)
+    _delay(limits, monkeypatch, _inspect("{{.Image}}", "grafana"))
+    r, took = _timed(lambda: _rollback(limits))
+    _unchanged(limits, r, took)
+    assert _message(r).startswith(
+        f"grafana was not rolled back: {NO_ANSWER} about the image grafana runs, so the last "
+        f"update of grafana did not say whether it changed its image")
+
+
+def test_a_confirmed_record_is_not_checked_against_the_running_image(limits):
+    _record(limits)
+    _runs_before_the_tag(limits, OLD)        # would read as "not changed" if checked
+    _healthy_rollback(limits)
+    r = _rollback(limits)
+    assert r.status_code == 200, r.text
+    assert ["docker", "tag", OLD, REF] in limits.exec.calls
+
+
+@pytest.mark.parametrize("runs, older, offered", [
+    (NEW, OLDER, OLD), (OLD, OLDER, OLDER), (OLD, None, None)])
+def test_images_list_offers_the_record_that_holds(limits, monkeypatch, runs, older, offered):
+    from types import SimpleNamespace
+    _not_confirmed(limits, older=older)
+    c = SimpleNamespace(name="grafana", attrs={"Config": {"Image": REF}, "Image": runs})
+    monkeypatch.setattr(limits.stack, "docker_client",
+                        SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: [c])))
+    (img,) = limits.client.get("/api/stack/images").json()["images"]
+    assert img["previous_digest"] == offered
+
+
+@pytest.mark.parametrize("rec", [
+    {"image_id": OLD, "image_ref": REF, "not_confirmed": "yes"},
+    {"image_id": OLD, "image_ref": REF, "not_confirmed": True, "older": "x"},
+    {"image_id": OLD, "image_ref": REF, "not_confirmed": True,
+     "older": {"image_id": OLDER, "image_ref": REF, "not_confirmed": True}},
+])
+def test_a_damaged_not_confirmed_record_is_a_damaged_record(limits, rec):
+    with pytest.raises(ValueError):
+        limits.stack._checked_record(rec)
