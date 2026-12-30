@@ -202,6 +202,8 @@ jobs:
         run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       # Phase 02 never chowns existing service data under /data; sudo is a stub.
       - run: bash scripts/tests/test-phase02-storage.sh
+      # setup-storage*.sh: a re-run changes no owner, and modes under a strict umask; sudo is a stub.
+      - run: bash scripts/tests/test-storage-owner.sh
       # Partial installs: phase 02 keyring downloads, phase 04 ComfyUI-Manager; all but dpkg-deb is stubbed.
       - run: bash scripts/tests/test-deploy-partial-installs.sh
       # Container log limits: phase 02 adds them to an existing daemon.json; sudo and docker are stubs.

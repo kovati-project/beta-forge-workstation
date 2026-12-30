@@ -23,11 +23,12 @@ try:
     from config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
-from . import activation_gates, limits, operations, optional_services, runtime, state_files
+from . import activation_gates, limits, nvml_thread, operations, optional_services, runtime, state_files
 from .env_number import env_number
 from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env,
                       set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503, unavailable
+from .gpu import GATE_LIMIT, NOT_ANSWERING
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .llm_proxy import EMBED_SERVICES
 from . import secrets as secrets_api  # owns COMPOSE_DIR and the compose invocation
@@ -122,7 +123,12 @@ def _detect_nvlink_pairs() -> List[List[int]]:
 
 def _probe_gpus() -> tuple:
     """(gpus, total_vram_gb) from NVML. Blocking. nvmlShutdown runs even when a
-    query fails, so a failed probe does not leave NVML initialised (#274)."""
+    query fails, so a failed probe does not leave NVML initialised (#274).
+    Raises NvmlNotAnswering when the driver hangs."""
+    return nvml_thread.call(_probe_nvml, GATE_LIMIT)
+
+
+def _probe_nvml() -> tuple:
     import pynvml
     pynvml.nvmlInit()
     try:
@@ -185,6 +191,9 @@ async def probe_hardware() -> Dict:
     """Probe hardware and return configuration."""
     try:
         return await asyncio.to_thread(_probe_blocking)
+    except nvml_thread.NvmlNotAnswering:
+        logger.error("Hardware probe failed: %s", NOT_ANSWERING)
+        raise HTTPException(status_code=503, detail=f"Hardware probe failed: {NOT_ANSWERING}")
     except Exception:
         logger.exception("Hardware probe failed")
         raise HTTPException(status_code=500, detail="Hardware probe failed; see the loadout-manager log")

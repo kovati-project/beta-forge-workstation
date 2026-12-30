@@ -51,7 +51,10 @@ echo "  ✓ Loadout Manager running at :8800"
 
 # ── 2. Setup storage ──────────────────────────────────────────────────────────
 echo "[2/4] Setting up dataset and checkpoint directories..."
-bash "$REPO_ROOT/scripts/setup-storage-phase07.sh"
+STORAGE_OUT=$(bash "$REPO_ROOT/scripts/setup-storage-phase07.sh") || { rc=$?; printf '%s\n' "$STORAGE_OUT"; exit "$rc"; }
+printf '%s\n' "$STORAGE_OUT"
+# its NOTEs on file owners once more at the end, however the deploy ends
+trap 'sed -n "/^NOTE:/,/^\$/p" <<<"$STORAGE_OUT"' EXIT
 
 # ── 3. Verify training compose file ───────────────────────────────────────────
 echo "[3/4] Verifying docker compose file..."

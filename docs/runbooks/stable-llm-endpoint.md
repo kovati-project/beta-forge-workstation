@@ -29,6 +29,11 @@ that loadout's running vLLM server:
   goes to the server that serves it, unchanged.
 - `GET /v1/models` lists `kovati-chat` first (its `root` is the real model name,
   `max_model_len` is the real one) and then every model the loadout's servers list.
+  Once the chat server has answered, the others get half a second: the models of a
+  slower one are missing from that answer. They are in the next one if the list is
+  asked for again within about 10 seconds of that server answering, so a client that
+  asks less often does not see them in the list. Naming such a model, in a request
+  or as `GET /v1/models/<id>`, waits for its server.
 - Streaming (`"stream": true`, SSE) is passed through chunk by chunk.
 
 The proxy only forwards. It never starts a loadout or a GPU service; with nothing

@@ -32,7 +32,7 @@ from api import create_router
 from api import access as api_access
 from api.ui_files import UIFiles
 from api import backup as backup_api
-from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
+from api.gpu import HEALTH_LIMIT, cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
 from api import custom_loadouts
@@ -47,6 +47,7 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import container_watch
+from api import job_watch
 from api import alert_ends
 from api import notify
 from api import llm_proxy
@@ -745,13 +746,14 @@ def _annotate_gpus(gpus: List[Dict]) -> None:
             g["service_type"] = types.pop() if len(types) == 1 else None
 
 
-def get_gpu_telemetry(cached: bool = False) -> Dict:
+def get_gpu_telemetry(cached: bool = False, limit: Optional[float] = None) -> Dict:
     """read_gpu_telemetry() plus topology/claim annotations on each GPU.
 
     ``cached=True`` reuses a read up to LOADOUT_GPU_TELEMETRY_TTL seconds old
-    (api/gpu.py, #274): for the polled, display-only endpoints. The activation
-    gates use the default, a fresh read."""
-    telemetry = cached_gpu_telemetry() if cached else read_gpu_telemetry()
+    (api/gpu.py, #274): for the polled, display-only endpoints, which wait
+    up to `limit` seconds for the driver. The activation gates use the default, a
+    fresh read."""
+    telemetry = cached_gpu_telemetry(limit) if cached else read_gpu_telemetry()
     _annotate_gpus(telemetry["gpus"])
     return telemetry
 
@@ -1125,6 +1127,7 @@ async def do_switch(profile_name: str):
         switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         switch_outcome.stop_watch()     # its containers go down now
+        job_watch.taken_down()
         switch_recovery.begin(profile_name)
         marked = True
         failures = await switch_steps.stop_all_services()
@@ -1304,7 +1307,8 @@ def get_status():
     `health` is about the start of the active loadout (api/switch_outcome.py):
     null, or {state, services} with state "waiting" (started, not healthy yet),
     "not_healthy" (a service keeps restarting or has exited) or "unknown"
-    (Docker did not answer). null says that there is nothing to report: all were
+    (Docker did not answer). Later "job_finished", "job_stopped" or "job_failed"
+    say how its training job ended (api/job_watch.py). null says that there is nothing to report: all were
     healthy when last looked, or nothing is watched, as after a restart of
     loadout-manager. It is what the watch last saw; nothing is asked for here.
     """
@@ -1449,6 +1453,7 @@ async def do_stop() -> None:
     was_active = state["active_profile"]
     try:
         switch_outcome.stop_watch()
+        job_watch.taken_down()
         switch_recovery.begin(None)
         was_active = state["active_profile"]
         failures = await switch_steps.stop_all_services()
@@ -1879,8 +1884,10 @@ def assistant_dismiss(body: Dict):
 @app.get("/health")
 def health():
     """Health check with GPU info. `status` reflects the API process only;
-    GPU availability is reported separately in `gpu_telemetry`."""
-    telemetry = get_gpu_telemetry(cached=True)
+    GPU availability is reported separately in `gpu_telemetry`. It barely waits
+    for the GPUs: the container's healthcheck asks this, and a driver that hangs
+    does not make this process unhealthy."""
+    telemetry = get_gpu_telemetry(cached=True, limit=HEALTH_LIMIT)
     return {"status": "ok", "gpus": telemetry["gpus"],
             "gpu_telemetry": _telemetry_summary(telemetry)}
 
@@ -2569,6 +2576,17 @@ async def _stop_alert_ends():
 @app.on_event("shutdown")
 async def _stop_alert_queue():
     await notify.stop()
+
+
+@app.on_event("startup")
+async def _start_job_watch():
+    """How a training job of the active loadout ends; it only reads from Docker."""
+    job_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_job_watch():
+    await job_watch.stop()
 
 
 @app.on_event("shutdown")

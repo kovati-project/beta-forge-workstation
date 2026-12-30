@@ -34,6 +34,9 @@ const HEALTH_TEXT = {
   waiting: 'Started, not healthy yet',
   not_healthy: 'Keeps restarting or has exited',
   unknown: 'Started, but Docker did not say whether this is healthy',
+  job_finished: 'Training job finished',
+  job_stopped: 'Training job stopped',
+  job_failed: 'Training job failed or was killed',
 };
 
 export function ActiveLoadoutBanner() {

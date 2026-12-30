@@ -588,6 +588,18 @@ def _container_status(container, uptime: int):
     return _STATUS_MAP.get(container.status, container.status), None
 
 
+def _job_end(name: str, container) -> Optional[str]:
+    """How a training job ended, for its status_detail; None for anything else."""
+    if name not in BATCH_SERVICES:
+        return None
+    try:
+        from . import job_watch
+    except ImportError:
+        import api.job_watch as job_watch
+    end = job_watch.explain(name, container)
+    return end[1] if end else None
+
+
 # A running container is not proof the service works: whisper-stt's own
 # /health does not load a model, so it stays "healthy" while every
 # transcription fails (#246). A functional probe turns running into degraded.
@@ -659,7 +671,8 @@ async def list_services() -> Dict:
 
     ``status`` is Docker's container state (_STATUS_MAP), "stopped" with no
     container, "degraded" (a functional probe fails) or "crash_loop"
-    (_container_status); ``status_detail`` says why for the last two. An opt-in
+    (_container_status); ``status_detail`` says why for the last two, and of a
+    training job that has ended how it did (api/job_watch.py). An opt-in
     service that was never set up is not listed (config.OPT_IN_SERVICES).
 
     503 ``{"detail": {"message": ...}}`` when Docker cannot be queried (until
@@ -685,6 +698,7 @@ async def list_services() -> Dict:
             continue
         uptime = _get_uptime(container) if container else 0
         status, detail = _container_status(container, uptime) if container else ("stopped", None)
+        detail = detail or _job_end(svc_name, container)
         if detail is None:
             status, detail = await _functional_status(svc_name, status, uptime)
 
@@ -727,6 +741,7 @@ async def get_service(name: str) -> Dict:
 
     uptime = _get_uptime(container)
     status, detail = _container_status(container, uptime)
+    detail = detail or _job_end(name, container)
     if detail is None:
         status, detail = await _functional_status(name, status, uptime)
     return {
