@@ -77,6 +77,7 @@ case "$1" in
   inspect)
     # only the state is answered; no labels, so remove_orphan finds nothing
     n=${!#}
+    [[ "$*" != *'{{.State.Status}} {{if .State.Health}}'* ]] || { echo "running healthy"; exit 0; }
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" $n "* ]] || exit 1
     [[ "$*" == *State.Restarting* ]] || { echo true; exit 0; }
     looks=$(grep -c "^docker inspect .*State.Restarting.* $n\$" "$LOG")
@@ -141,11 +142,13 @@ chmod +x "$STUB"/*
 export LOG
 unset DISABLED_SERVICES JUPYTER_TOKEN
 
+: > "$WORK/Caddyfile"       # the deployed one: never the host's
 run() { # run <script> [VAR=value ...]: sets OUT and RC
     local script=$1
     shift
     : > "$LOG"
     OUT=$(cd "$REPO" && env PATH="$STUB:$PATH" SSHD_CONFIG="$WORK/sshd_config" PHASE07_TIMEOUT=12 \
+          CADDYFILE="$WORK/Caddyfile" \
           PHASE08_TIMEOUT=4 "$@" timeout 60 bash "scripts/$script" 2>&1 </dev/null)
     RC=$?
     OUT=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$OUT")    # the validate scripts colour their marks
