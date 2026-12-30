@@ -156,7 +156,7 @@ export function ConfigSection({ isAppliance }) {
     }
   }
 
-  const banner = error && !(error.field && error.field === editing)
+  const banner = error && !(error.field && error.field === editing && !loadError)
     && <div role="alert" className="error-banner">{error.text}</div>;
 
   // Appliance mode leaves one thing to change here, the mode itself, and only for

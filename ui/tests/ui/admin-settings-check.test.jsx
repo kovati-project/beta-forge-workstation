@@ -38,4 +38,20 @@ describe('a change the check refuses', () => {
       expect(input.getAttribute('aria-invalid')).toBe('true');
       expect(input.value).toBe('10.9.9.9');
     });
+
+  it('stays on screen when a Refresh fails while the field is still open', async () => {
+    let read = config;
+    const { container, api } = await renderPage('/settings', {
+      overrides: { 'GET /api/config': () => read(), 'PATCH /api/config/LOADOUT_ADMIN_GROUP': () => error(409, REFUSED) },
+    });
+    const section = container.querySelector('.config-section');
+    const row = () => within(section).getByText('LOADOUT_ADMIN_GROUP').closest('tr');
+    await click(api, within(row()).getByRole('button', { name: 'Edit' }));
+    await act(async () => { fireEvent.change(within(row()).getByRole('textbox'), { target: { value: 'nobody' } }); });
+    await click(api, within(row()).getByRole('button', { name: 'Save' }));
+    read = () => error(503, 'the settings file cannot be read');
+    await click(api, within(section).getByRole('button', { name: /Refresh/ }));
+    expect(section.textContent).toContain('the settings file cannot be read');
+    expect(section.textContent).toContain(REFUSED);
+  });
 });

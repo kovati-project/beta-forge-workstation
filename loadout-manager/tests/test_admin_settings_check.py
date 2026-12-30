@@ -70,7 +70,8 @@ def test_a_value_that_keeps_the_caller_admin_is_saved(lock, key, value):
     assert _still_admin(lock)
 
 
-@pytest.mark.parametrize("key,value", [(GROUP, "'users'"), (GROUP, '"authentik Admins"')])
+@pytest.mark.parametrize("key,value", [(GROUP, "'users'"), (GROUP, '"authentik Admins"'),
+                                       (GROUP, "' users '")])
 def test_the_value_is_checked_as_it_will_be_read(lock, key, value):
     lock.env_file.write_text(ON)
     assert _as_authentik_admin(lock, key, value).status_code == 200
