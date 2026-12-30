@@ -17,7 +17,7 @@ import re
 import secrets
 import signal
 from pathlib import Path
-from typing import AsyncIterator, Callable, Dict, List, Optional, Set, Tuple
+from typing import AsyncIterator, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote
 
 import anyio
@@ -50,6 +50,16 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
+# seconds a read-only `docker compose ps` gets (api-failure-run B2). A config save
+# or a rotation asks it about every service while it holds the switch slot, so
+# Stop, every loadout switch and every rotation are refused (409) meanwhile. With
+# COMMAND_TIMEOUT for each, a hung Docker held them for 180 s per service; now
+# the first `ps` that times out ends the asking (recreate_consumers), so a hung
+# Docker costs this once. It is not short: a busy daemon may be slow and still
+# working (DAEMON_CHECK_TIMEOUT allows it 30 s), and giving up on one leaves its
+# services with the old value, after a rotation even with a database password
+# they no longer match.
+QUERY_TIMEOUT = 60
 STOP_GRACE = 10  # seconds a command being stopped gets after SIGTERM, and after SIGKILL
 # seconds `docker version` gets before a rotation; a busy daemon can be slow to answer
 DAEMON_CHECK_TIMEOUT = 30
@@ -701,6 +711,44 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 HELD_BACK = "held back"
 
 
+class DockerNotAnswering(Exception):
+    """A read-only `docker compose ps` did not answer within QUERY_TIMEOUT."""
+
+
+def _not_answered(compose_file: str, service: str, asked: bool,
+                  keys: Sequence[str] = ()) -> Dict:
+    """The result for a service left as it is because Docker did not answer: the
+    one whose `ps` timed out (``asked``), or one after it, which is not asked at
+    all, as each would only wait for the same timeout. ``keys``: the secrets just
+    rotated (none for a config save).
+
+    The hint looks at no container, as Docker is not answering: for a running or a
+    stopped one alike (db_gate.how_to_recreate), which says to recreate the Redis
+    of a rotated Redis password first. A batch job is the exception: a stopped one keeps its last run's
+    log (_recreate_if_stopped), so only the command for a running one is given."""
+    from . import db_gate, stack  # both import this module
+
+    why = (f"Docker did not answer `docker compose ps` within {QUERY_TIMEOUT}s" if asked
+           else "Docker did not answer for a service before it, so it was not asked")
+    mine = [k for k in keys if (compose_file, service) in MANAGED_SECRETS[k]["recreate"]]
+    databases = [k for k in mine if MANAGED_SECRETS[k]["db_roles"]]
+    redis = [c for c, k in db_gate.REDIS_PASSWORD_KEYS.items() if k in mine]
+    if databases:
+        state = (f"The database password ({', '.join(databases)}) has already been changed, "
+                 f"so it cannot connect to its database until it is recreated")
+    else:
+        state = "Its container, if any, may still have the old value"
+    if service in BATCH_SERVICES:
+        hint = (f"recreate it on the host if it is running: "
+                f"`{stack.recreate_command(compose_file, service)}`. If it is stopped, leave "
+                f"it until its last run's log has been read, and recreate it before it "
+                f"runs again")
+    else:
+        hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, redis)
+    return {"service": service, "status": "error",
+            "detail": f"not recreated: {why}. {state}; once Docker answers, {hint}"}
+
+
 async def _still_busy(compose_file: str, service: str, running: str,
                       not_recreated: Set[str]) -> Dict:
     """The held back result for a service that stayed busy. What to do about it
@@ -717,7 +765,8 @@ async def _still_busy(compose_file: str, service: str, running: str,
                       f"{await _host_hint(compose_file, service, first, claimed=False)}"}
 
 
-async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) -> List[Dict]:
+async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]],
+                             keys: Sequence[str] = ()) -> List[Dict]:
     """Recreate ``consumers`` ((compose file, service, compose profile)) so they
     pick up a new value, one result each. What runs, or is restarting, is applied;
     what depends on a database or Redis that is not healthy, or that could not be
@@ -728,15 +777,27 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     The new value is already saved, so a service another action is running on is
     waited for, not refused (api/service_locks.py), and held back only if it stays
     busy. The claim covers the "is it running" check, the database wait and the
-    `up`, so a stop or start cannot slip in between and be undone."""
+    `up`, so a stop or start cannot slip in between and be undone.
+
+    A `ps` that times out (QUERY_TIMEOUT) means Docker is not answering: that
+    service and every one after it get an error result, and Docker is not asked
+    about the rest, which would each only wait for the same timeout. ``keys``:
+    the rotated secrets, which that result names (_not_answered)."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
+    silent = False          # a `ps` timed out: Docker is not asked again
+    skipped = []            # the services not asked because of it
     # Redis first, so that what reads its password finds the new one there:
     # rotating everything lists Authentik (its database password) before its Redis.
     for compose_file, service, profile in sorted(
             consumers, key=lambda c: c[:2] not in db_gate.WAIT_ONLY):
         container = db_gate.container_of(COMPOSE_DIR, compose_file, service)
+        if silent:
+            not_recreated.add(container)
+            skipped.append(service)
+            results.append(_not_answered(compose_file, service, asked=False, keys=keys))
+            continue
         try:
             release = await service_locks.claim_when_free(
                 "a recreate after a settings change", container, COMMAND_TIMEOUT, name=service)
@@ -747,6 +808,11 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
             try:
                 result = await _recreate_if_running(compose_file, service, profile,
                                                     unhealthy, not_recreated)
+            except DockerNotAnswering:
+                logger.error("%s not recreated: docker compose ps timed out after %ss; "
+                             "not asking Docker about the rest", service, QUERY_TIMEOUT)
+                silent = True
+                result = _not_answered(compose_file, service, asked=True, keys=keys)
             except EnvPendingError as e:
                 logger.warning("%s not recreated: %s", service, e)
                 hint = await _host_hint(compose_file, service, [])
@@ -766,7 +832,21 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
         if result["status"] in ("error", HELD_BACK):
             not_recreated.add(container)
         results.append(result)
+    if skipped:
+        logger.error("not recreated, as Docker did not answer before: %s", ", ".join(skipped))
     return results
+
+
+async def _ps(compose_file: str, profile: Optional[str], service: str,
+              *states: str) -> Tuple[int, str]:
+    """`docker compose ps -q` of ``service`` in ``states``, with QUERY_TIMEOUT.
+    DockerNotAnswering when it times out."""
+    status = [arg for state in states for arg in ("--status", state)]
+    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", *status, service],
+                         timeout=QUERY_TIMEOUT)
+    if rc == 124:
+        raise DockerNotAnswering(service)
+    return rc, out
 
 
 def _ps_failed(service: str, rc: int, out: str) -> Dict:
@@ -784,8 +864,7 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
     (_recreate_if_stopped)."""
     from . import db_gate  # db_gate imports this module
 
-    rc, out = await _run(_compose(compose_file, profile)
-                         + ["ps", "-q", "--status", "running", "--status", "restarting", service])
+    rc, out = await _ps(compose_file, profile, service, "running", "restarting")
     if rc != 0:
         return _ps_failed(service, rc, out)
     if not out:
@@ -824,8 +903,7 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
     batch job's container is kept, as its log is what the last run left."""
     from . import db_gate  # db_gate imports this module
 
-    rc, out = await _run(_compose(compose_file, profile)
-                         + ["ps", "-q", "--status", "exited", "--status", "created", service])
+    rc, out = await _ps(compose_file, profile, service, "exited", "created")
     if rc != 0:
         return _ps_failed(service, rc, out)
     if not out:
@@ -1147,7 +1225,7 @@ async def rotate_secret(key: str) -> Dict:
             raise HTTPException(status_code=e.status, detail=e.public)
         # before the recreate, which takes minutes: the value has changed already
         at = rotation_times.record_rotated(key)
-        services = await recreate_consumers(_consumers([key]))
+        services = await recreate_consumers(_consumers([key]), [key])
         rotation_times.record_recreated({k: at for k in _all_recreated([key], services)})
     finally:
         _main()._release_rotation()
@@ -1193,7 +1271,7 @@ async def rotate_all_secrets() -> Dict:
             except RotationError as e:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
-        services = await recreate_consumers(_consumers(rotated))
+        services = await recreate_consumers(_consumers(rotated), rotated)
         rotation_times.record_recreated(
             {k: recorded[k] for k in _all_recreated(rotated, services)})
     finally:
