@@ -85,6 +85,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/comfyui-manager.sh": T + "test-deploy-partial-installs.sh",
     "scripts/lib/phase13-networks.sh": T + "test-phase13-networks.sh",
     "scripts/lib/ssh-access.sh": T + "test-phase-leftovers.sh",
+    "scripts/lib/storage-owner.sh": T + "test-storage-owner.sh",
     "scripts/lib/vllm-image.sh": (T + "test-convert-fp8-block.sh", "scripts/convert-fp8-block.sh"),
     "scripts/lib/wait-helpers.sh": T + "test-phase-leftovers.sh",
     "scripts/lib/webui-admin.sh": T + "test-env-file.sh",

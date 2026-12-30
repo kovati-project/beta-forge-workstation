@@ -10,13 +10,19 @@ usage() {
 Usage: bash scripts/setup-storage.sh [-h|--help]
 
 Creates the base directories under /data with sudo (loadout-manager, models/vllm,
-models/hf-cache, docker, checkpoints, datasets) and gives models, checkpoints and
-datasets to the user running it, also under sudo. Safe to re-run.
+models/hf-cache, docker, checkpoints, datasets) and gives the models, checkpoints and
+datasets ones to the user running it, also under sudo. Only a directory that still
+belongs to root changes owner, never what is inside it. Safe to re-run.
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+# shellcheck source=lib/storage-owner.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/storage-owner.sh"
+
+# sudo adds the caller's umask to its own: keep new directories traversable
+umask 022
 
 sudo mkdir -p /data/loadout-manager
 sudo mkdir -p /data/models/vllm
@@ -25,12 +31,19 @@ sudo mkdir -p /data/docker
 sudo mkdir -p /data/checkpoints
 sudo mkdir -p /data/datasets
 
-# The invoking user owns the model and data trees, also under `sudo bash ...`. As plain root
+# The invoking user owns the model and data directories, also under `sudo bash ...`. As plain root
 # there is no such user: ownership is left as it is.
 OWNER_UID="${SUDO_UID:-$(id -u)}"
 OWNER_GID="${SUDO_GID:-$(id -g)}"
 if [ "$OWNER_UID" != 0 ]; then
-    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/models /data/checkpoints /data/datasets
+    own_dirs "$OWNER_UID:$OWNER_GID" /data/models /data/models/{vllm,hf-cache} /data/checkpoints /data/datasets
+fi
+
+# A run under umask 077, before this script set its own, left these closed to all but root.
+closed=$(sudo find /data /data/loadout-manager -maxdepth 0 -type d -uid 0 -perm 700)
+if [ -n "$closed" ]; then
+    echo "NOTE: only root can open ${closed//$'\n'/ }. If that is not on purpose:"
+    echo "  sudo chmod 755 ${closed//$'\n'/ }"
 fi
 
 echo "Storage layout created:"

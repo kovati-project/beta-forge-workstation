@@ -276,6 +276,9 @@ ls -ld /data /data/n8n /data/models /data/datasets
 ```
 
 `/data/n8n` belongs to uid 1000, the others to you. `*-init-permissions` containers fix other owners.
+The scripts change the owner of a folder only while it is root's (the two n8n folders aside), and
+never of what is inside. A folder that another user owns, say on a disk you kept, stays that user's:
+[Owners under `/data`](../../scripts/README.md#owners-under-data).
 
 ## 6. Docker volumes
 
