@@ -38,7 +38,7 @@ describe('Hotspots power', () => {
   });
 
   it('ignores a card without a reading when comparing limits', () => {
-    const c = hotspots(card({ power_limit_w: 300 }), card({ temp: null, power_limit_w: null }));
+    const c = hotspots(card({ power_limit_w: 300 }), card({ vram_used_gb: null, temp: null, power_limit_w: null }));
     expect(power(c)).toEqual([['150 W', '50%']]);
     expect(pageText(c)).toMatch(/power against the 300 W limit/);
   });
