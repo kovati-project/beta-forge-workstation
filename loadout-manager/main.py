@@ -385,6 +385,24 @@ def load_state() -> None:
                           STATE_PATH, type(e).__name__)
 
 
+# When this process started, and how long after that a state file that could not be
+# read still counts as "not known yet" (what_runs_known). It is read again on every
+# scheduler pass; one that is still unreadable after this is not going to be.
+_STARTED = time.monotonic()
+STATE_UNREAD_WAIT_S = 120.0
+
+
+def what_runs_known() -> bool:
+    """False while what runs may still change without anyone acting: a switch that a
+    restart cut off (switch_recovery settles it), or a state file not read yet that
+    is still read again (no save tried since; STATE_UNREAD_WAIT_S after start at
+    most). The LLM endpoint then asks clients to retry instead of "no loadout"."""
+    if state.get("switch_in_progress"):
+        return False
+    return not (_state_unread and not _state_save_tried
+                and time.monotonic() - _STARTED < STATE_UNREAD_WAIT_S)
+
+
 def _retry_state_read() -> None:
     """Read a state file again that could not be read, while no save has been
     tried since and no switch is under way."""
