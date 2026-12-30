@@ -32,10 +32,13 @@
 #             --check would change it; change nothing
 #
 # Overrides: MINIO_ROOT_USER (admin), MINIO_ROOT_PASSWORD (from docker/.env),
-#            MINIO_CONTAINER (minio), OUTPUTS_EXPIRY_DAYS (90, whole days)
+#            MINIO_CONTAINER (minio), OUTPUTS_EXPIRY_DAYS (90, whole days),
+#            DOCKER_CALL_TIMEOUT (30, seconds for one docker call; five times that
+#            for the call that logs in and checks the buckets)
 #
-# Exit: 0 ok, 1 something missing or different (--check) or a step failed, 2 usage,
-#       3 minio not running or the credentials are rejected
+# Exit: 0 ok, 1 something missing or different (--check), a step failed, or a docker
+#       call got no answer in time, 2 usage, 3 minio not running or not answering, or
+#       the credentials are rejected
 
 set -euo pipefail
 
@@ -46,7 +49,7 @@ CHECK_ONLY=0
 case "${1:-}" in
     "") ;;
     --check) CHECK_ONLY=1 ;;
-    -h|--help) sed -n '3,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '3,41p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown argument: $1 (usage: $0 [--check])" >&2; exit 2 ;;
 esac
 
@@ -73,6 +76,17 @@ command -v docker >/dev/null 2>&1 || { echo "ERROR: docker not found" >&2; exit 
 command -v python3 >/dev/null 2>&1 || { echo "ERROR: python3 not found" >&2; exit 1; }
 
 MINIO_CONTAINER="${MINIO_CONTAINER:-minio}"
+# A time limit on every docker call: deploy-phase09.sh must not wait for ever.
+# shellcheck source=lib/docker-limit.sh
+source "$REPO_ROOT/scripts/lib/docker-limit.sh"
+# shellcheck disable=SC2329  # called by lib/docker-limit.sh
+docker_gave_up() {
+    if [ "$1" = exec ]; then   # inspect answered just before, so most likely mc waits
+        echo "ERROR: MinIO is not answering: 'docker exec' gave no answer in ${DOCKER_LIMIT}s. Look at: docker logs $MINIO_CONTAINER"
+    else
+        echo "ERROR: Docker does not answer (docker $1, waited ${DOCKER_LIMIT}s)"
+    fi
+}
 if [ "$(docker inspect -f '{{.State.Running}}' "$MINIO_CONTAINER" 2>/dev/null)" != "true" ]; then
     echo "ERROR: container '$MINIO_CONTAINER' is not running (deploy-phase09.sh starts it)" >&2
     exit 3
@@ -89,13 +103,28 @@ set -u
 # Without keys on the command line mc reads them from stdin, one per line, as
 # they are. As arguments, any user on the host could read them in `ps` (#407).
 # The alias is saved either way; backup.sh uses it.
-if ! err=$(mc alias set local http://localhost:9000 2>&1 >/dev/null <<KEYS
+# Exit 3: the keys are refused. 4: no login for another reason, tried 5 times as
+# MinIO may still be starting.
+tries=1
+while ! err=$(mc alias set local http://localhost:9000 2>&1 >/dev/null <<KEYS
 $MINIO_ROOT_USER
 $MINIO_ROOT_PASSWORD
 KEYS
-); then
-    echo "ERROR: cannot log in to MinIO: $err" >&2; exit 3
-fi
+); do
+    case $err in
+    *"Invalid secret key"* | *"Invalid access key"*)
+        # own message instead of mc's
+        echo "ERROR: cannot log in to MinIO: mc refuses the user name or password as too short" >&2
+        exit 3 ;;
+    *"request signature we calculated does not match"* | *"Access Key Id you provided does not exist"*)
+        echo "ERROR: cannot log in to MinIO: $err" >&2; exit 3 ;;
+    esac
+    if [ "$tries" -ge 5 ]; then
+        echo "ERROR: MinIO is not answering yet: $err" >&2; exit 4
+    fi
+    tries=$((tries + 1))
+    sleep 2
+done
 rc=0
 for b in $BUCKETS_LIST; do
     if mc ls "local/$b" >/dev/null 2>&1; then
@@ -248,7 +277,9 @@ outputs_expiry() {
 
 echo "MinIO buckets (container $MINIO_CONTAINER):"
 set +e
-docker exec \
+# This one call holds up to 5 login tries and the buckets: a longer limit, or tries
+# that fail slowly would read as no answer.
+DOCKER_LIMIT=$((DOCKER_LIMIT * 5)) docker exec \
     -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
     -e BUCKETS_LIST -e CHECK_ONLY \
     "$MINIO_CONTAINER" sh -c "$MC_SCRIPT"
@@ -266,6 +297,8 @@ case $rc in
     1) if [ "$CHECK_ONLY" = 1 ]; then echo "MinIO buckets: missing or different items (run without --check to apply)"
        else echo "MinIO buckets: one or more steps FAILED" >&2; fi ;;
     3) echo "Check MINIO_ROOT_PASSWORD in docker/.env matches the running minio container." >&2 ;;
+    4) echo "Nothing was checked or changed. Look at: docker logs $MINIO_CONTAINER   then run this again." >&2
+       rc=3 ;;
     *) echo "ERROR: mc exited with $rc" >&2 ;;
 esac
 exit $rc
