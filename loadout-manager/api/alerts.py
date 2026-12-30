@@ -21,7 +21,8 @@ When the file is read but a notification cannot be written to it (a full disk),
 the webhook answers 503 so that Alertmanager sends it again (it retries a 5xx,
 never a 4xx). What was received stays in memory: a record is keyed by the
 alert's fingerprint and start, so the retry updates the same record, and the
-next write that succeeds saves it.
+next write that succeeds saves it. A retried firing notification can so arrive
+after the alert's resolve; it does not reopen the ended alert (_late_firing).
 """
 
 import errno
@@ -298,18 +299,42 @@ def _prune(now: datetime) -> None:
             del _history[key]
 
 
+def _key(alert: WebhookAlert) -> str:
+    """The history key of an alert occurrence: its fingerprint and start. Not the
+    time of receipt when the start cannot be read, or every delivery of the alert
+    (a retry, a repeat) would be another record."""
+    parsed = _parse_ts(alert.startsAt)
+    fp = _fingerprint(alert)
+    return f"{fp}:{_iso(parsed)}" if parsed else f"{fp}:{alert.startsAt}"
+
+
+def _late_firing(alert: WebhookAlert) -> bool:
+    """A firing delivery of an occurrence already recorded as resolved: the same
+    fingerprint and the same readable start. Alertmanager gives an alert that
+    fires again after its resolve a new start, so this is an older notification
+    that arrived after the resolve (a retry after a 503, or a delivery that came
+    late), not news: the alert has ended. Without a readable start the two
+    cannot be told apart, and _record takes it as another occurrence."""
+    if alert.status == "resolved" or _parse_ts(alert.startsAt) is None:
+        return False
+    rec = _history.get(_key(alert))
+    return rec is not None and rec["status"] == "resolved"
+
+
 def _record(alert: WebhookAlert, receiver: str, now: datetime) -> None:
+    if _late_firing(alert):
+        return      # the resolved record stays as it is: its end, duration, last_seen
     name = alert.labels.get("alertname", "unknown")
     parsed = _parse_ts(alert.startsAt)
     fp = _fingerprint(alert)
-    # Not keyed on the time of receipt when the start cannot be read, or every
-    # delivery of the alert (a retry, a repeat) would be another record.
-    key = f"{fp}:{_iso(parsed)}" if parsed else f"{fp}:{alert.startsAt}"
+    key = _key(alert)
     rec = _history.get(key)
     if parsed is None and rec is not None and rec["status"] == "resolved" \
             and alert.status != "resolved":
-        # It fires again after it was resolved: another occurrence, as a start
-        # that can be read would say. The old record keeps its end, under its own id.
+        # It fires again after it was resolved: with no start to tell a late
+        # delivery from another occurrence, taken as another occurrence (a lost
+        # firing is worse than a spare record). The old record keeps its end,
+        # under its own id.
         old = f"{key}@{rec.get('resolved_at')}"
         _history[old] = {**_history.pop(key), "id": old}
         rec = None
@@ -474,6 +499,8 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     history cannot be written, so that Alertmanager sends the notification again."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
+    _load()
+    late = bool(payload.alerts) and all(_late_firing(a) for a in payload.alerts)
     try:
         recorded = record_webhook(payload)
         failure = None
@@ -485,7 +512,10 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     # Off-box channels (email / webhook, api/notify.py): off unless configured,
     # and never able to fail this call. Passed on even when the save failed (a
     # full disk is when an alert matters), and then not again for the retry.
-    _notify_once(payload, saved=failure is None)
+    # Not when every alert in it is a late firing (_late_firing): its resolve
+    # has been passed on already, and "FIRING" after it would say it fired again.
+    if not late:
+        _notify_once(payload, saved=failure is None)
     if failure is not None:
         why = DISK_FULL_ADVICE if disk_full(failure) else "See the loadout-manager log"
         raise unavailable("The alert could not be saved to the alert history; Alertmanager "

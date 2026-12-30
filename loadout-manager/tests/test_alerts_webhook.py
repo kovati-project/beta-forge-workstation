@@ -813,3 +813,112 @@ def test_while_saving_fails_the_oldest_remembered_notification_is_forgotten_firs
         post(gpu)
     # "0" repeated before "2" came, so "1" was the oldest and was forgotten
     assert [s["alerts"][0]["labels"]["gpu"] for s in unsaved.sent] == ["0", "1", "2", "1"]
+
+
+# ── a firing delivery that arrives after the resolve (alert-late-firing) ─────
+
+def test_a_late_firing_delivery_does_not_reopen_a_resolved_alert(alerts):
+    """Alertmanager retries an older firing notification after a 503, and it
+    lands after the resolve: the alert has still ended (note A10 in #1031)."""
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == (
+        "resolved", f"{DAY}T10:05:30.500000Z", 330)
+    assert _stored_names(alerts) == ["GPUHighTemp"]
+    assert json.loads(alerts.mod.ALERT_HISTORY_PATH.read_text())["alerts"][0]["status"] == \
+        "resolved"
+    # not shown as firing while Alertmanager cannot be reached
+    assert alerts.client.get("/api/alerts").json() == []
+    # and no second "firing" in the activity feed
+    details = [e["detail"] for e in alerts.activity.activity_log]
+    assert sum("firing" in d for d in details) == 1 and sum("resolved" in d for d in details) == 1
+
+
+def test_a_late_firing_delivery_leaves_when_the_resolved_alert_was_last_seen(alerts, monkeypatch):
+    """last_seen ages a record out of the history; a stale delivery is not a sighting."""
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    [before] = _history(alerts)
+    later = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+    monkeypatch.setattr(alerts.mod, "datetime", Clock)
+    _post_ok(alerts, _alert("firing"))
+    [after] = _history(alerts)
+    assert after == before
+
+
+def test_a_resolve_that_arrives_before_the_firing_stays_resolved(alerts):
+    """A new alert whose firing notification was delayed past its resolve."""
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == (
+        "resolved", f"{DAY}T10:05:30.500000Z", 330)
+    assert alerts.client.get("/api/alerts").json() == []
+
+
+def test_the_same_alert_firing_again_with_a_later_start_gets_a_new_record(alerts):
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    again = {**_alert("firing"), "startsAt": f"{DAY}T11:00:00Z"}
+    _post_ok(alerts, again)
+    _post_ok(alerts, _alert("firing"))          # the old one's late firing, after all that
+    records = _history(alerts)                  # newest first
+    assert [(r["status"], r["fired_at"], r["resolved_at"], r["duration"]) for r in records] == [
+        ("firing", f"{DAY}T11:00:00Z", None, None),
+        ("resolved", f"{DAY}T10:00:00.123456Z", f"{DAY}T10:05:30.500000Z", 330)]
+    assert [a["starts_at"] for a in alerts.client.get("/api/alerts").json()] == [
+        f"{DAY}T11:00:00Z"]
+
+
+def test_a_repeated_resolve_still_updates_the_record(alerts):
+    """Only a firing delivery is held back; a resolve sent again is recorded as before."""
+    later = f"{DAY}T10:06:00Z"
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("resolved", ends=later))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"]) == ("resolved", later)
+
+
+def test_a_late_firing_delivery_is_not_passed_on(alerts, monkeypatch):
+    """Its resolve has gone out already; "FIRING" after it would say it fired again."""
+    sent = []
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    assert [s["status"] for s in sent] == ["firing", "resolved"]
+    # one with news in it goes out as it came, the late alert included
+    mixed = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
+    r = alerts.client.post("/api/alerts/webhook", json=mixed)
+    assert r.status_code == 200 and r.json()["recorded"] == 2
+    assert len(sent) == 3 and len(sent[2]["alerts"]) == 2
+    assert sorted(r["status"] for r in _history(alerts)) == ["firing", "resolved"]
+
+
+def test_while_saving_fails_a_late_firing_delivery_is_not_passed_on(alerts, unsaved):
+    unsaved.post(_payload("firing", [_hot("firing", 90)]))
+    unsaved.post(_payload("resolved", [_hot("resolved", 80, ends=ENDS)]), after=2 * 60 * 60)
+    unsaved.post(_payload("firing", [_hot("firing", 91)]), after=2 * 60 * 60)
+    assert [s["status"] for s in unsaved.sent] == ["firing", "resolved"]
+    [rec] = alerts.mod.history()
+    assert rec["status"] == "resolved" and rec["duration"] == 330
+
+
+def test_after_a_restart_a_late_firing_delivery_is_told_from_the_file(alerts, monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    monkeypatch.setattr(alerts.mod, "_history", {})
+    monkeypatch.setattr(alerts.mod, "_loaded", False)
+    _post_ok(alerts, _alert("firing"))
+    assert [s["status"] for s in sent] == ["firing", "resolved"]
+    assert [r["status"] for r in _history(alerts)] == ["resolved"]
