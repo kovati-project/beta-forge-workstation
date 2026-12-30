@@ -452,7 +452,7 @@ jobs:
         working-directory: ui
       # Of one part the coverage is too low by nature: the floor is checked in `ui`.
       - run: >-
-          npm run test:coverage -- --shard=${{ matrix.part }}/$PARTS
+          npm run test:coverage -- --shard="${{ matrix.part }}/$PARTS"
           --coverage.thresholds.lines=0 --coverage.thresholds.branches=0
           --reporter=default --reporter=github-actions
           --reporter=blob --outputFile.blob=vitest-parts/part-${{ matrix.part }}.json
@@ -512,8 +512,9 @@ jobs:
           rc=0
           npm run test:coverage -- --merge-reports=vitest-parts 2>&1 | tee "$RUNNER_TEMP/vitest.log" || rc=$?
           files=$(npx vitest list --filesOnly | grep -c '^tests/ui/')
-          if ! sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/vitest.log" | grep -qE "^ *Test Files .*\($files\)$"; then
-            echo "::error::The parts did not run all $files UI test files together."
+          ran=$(sed 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/vitest.log" | sed -n 's/^ *Test Files .*(\([0-9]*\))$/\1/p')
+          if [ "$ran" != "$files" ]; then
+            echo "::error::The parts together ran ${ran:-no} of the $files UI test files."
             rc=1
           fi
           # No report is written when a test fails.
