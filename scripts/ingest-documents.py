@@ -7,7 +7,8 @@ Usage:
   ingest-documents.py                                   the /data/documents/ directories
   ingest-documents.py FILE [FILE...] [--collection NAME]  these files (default: documents)
 
-Needs requests and qdrant-client, plus pypdf for PDF files (see INSTALL_HINT).
+Needs requests and qdrant-client, plus pypdf for PDF files and cryptography for
+encrypted (AES) PDF files (see INSTALL_HINT).
 Point IDs come from the file's path and the chunk number, so a re-run replaces a
 file's chunks instead of adding copies of them. They are written in batches; of
 the earlier version nothing stays once the first batch is in, also not under the
@@ -23,11 +24,20 @@ Of HTML only the visible text is taken, and base64 data: URIs are cut out of
 Markdown. A chunk too long for the model is cut into overlapping pieces.
 Without FILEs, only regular files that resolve inside their directory are read,
 and linked subfolders are not followed; what is passed over is listed.
+A file larger than --max-file-mb, a PDF of more than --max-pages pages, or a text
+of more than --max-chunks chunks is passed over with a SKIP line and keeps its
+earlier version (0 turns a limit off). The text is chunked as it is embedded, so
+memory stays a few times the file's size.
+Output is written line by line, also into a pipe or through ssh. If its reader goes
+away (| head, a closed connection), it goes to stderr or is dropped, and the run
+goes on; so it does after SIGHUP. Ctrl-C or SIGTERM stops the run with a short
+summary of what was done.
 
 Exit: 0 ok, 1 a service, package or collection is missing, a file was not ingested,
-      the run was stopped, or none of the directories exists, 2 usage
-Without FILEs, empty directories and files without text are ok, and so is a missing
-directory while another one exists.
+      the run was stopped, or none of the directories exists, 2 usage,
+      130 Ctrl-C, 143 SIGTERM
+Without FILEs, empty directories, files without text and files over a limit are ok,
+and so is a missing directory while another one exists.
 """
 import argparse
 import bisect
@@ -37,6 +47,7 @@ import itertools
 import json
 import os
 import re
+import signal
 import stat
 import sys
 import hashlib
@@ -44,12 +55,12 @@ import unicodedata
 import uuid
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Iterable, Iterator, List, Optional, Tuple
 
 # A venv, not pip into the system Python: PEP 668 hosts refuse that (#291).
 VENV = "~/.local/share/beta-forge/ingest-venv"
 INSTALL_HINT = f"""  python3 -m venv {VENV}
-  {VENV}/bin/pip install requests qdrant-client pypdf
+  {VENV}/bin/pip install requests qdrant-client pypdf cryptography
   {VENV}/bin/python scripts/ingest-documents.py"""
 
 try:
@@ -79,6 +90,11 @@ PROBE_TEXT = "test"
 MAX_TIMEOUTS = 3
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 64
+# Defaults of --max-file-mb, --max-pages and --max-chunks. 5000 chunks are about
+# 2.3 million words, some 5000 requests to the embedding server.
+MAX_FILE_MB = 100
+MAX_PAGES = 2000
+MAX_CHUNKS = 5000
 # Words can be any length (minified code, base64, Chinese), and vllm-embed answers
 # HTTP 400 to more than --max-model-len 8192 tokens. Its BERT tokenizer makes at
 # most one token per character of the NFD form, plus 2 of its own, so this many
@@ -112,6 +128,9 @@ class EmbedError(Exception):
 class ServiceDown(Exception):
     """A service keeps failing: the run stops."""
 
+class Stopped(BaseException):
+    """SIGTERM: like Ctrl-C, not an error of a file."""
+
 def timed_out(e: Exception) -> bool:
     # qdrant-client wraps the error of the connection in its own.
     return "timeout" in type(getattr(e, "source", e)).__name__.lower()
@@ -119,11 +138,17 @@ def timed_out(e: Exception) -> bool:
 class Run:
     """What the files of one run share."""
 
-    def __init__(self):
+    def __init__(self, max_file_mb: int = MAX_FILE_MB, max_pages: int = MAX_PAGES,
+                 max_chunks: int = MAX_CHUNKS):
         self.client = QdrantClient(url=QDRANT_URL, timeout=QDRANT_TIMEOUT)
         self.failures = 0  # embeddings failed in a row
         self.timeouts = 0  # requests to Qdrant in a row not answered in time
         self.skipped = 0  # entries a directory run did not read
+        self.over_limit = 0  # files passed over for a limit
+        self.max_file_mb, self.max_pages, self.max_chunks = max_file_mb, max_pages, max_chunks
+        # What a summary after Ctrl-C reports.
+        self.done = self.chunks = self.failed = 0
+        self.current: Optional[Path] = None  # the file being ingested
 
     def qdrant_failed(self, message: str, e: Exception):
         """Count a failed request to Qdrant; after MAX_TIMEOUTS timeouts in a row, stop.
@@ -185,39 +210,75 @@ def get_embedding(text: str) -> List[float]:
             refused=status in (400, 413, 422),  # this text; 401 or 404 is the setup, which can be fixed
         )
 
+SPACE = re.compile(r"\s")  # what str.split() splits at
+WORDS_AT_ONCE = 256 * 1024  # characters split into words at a time
+
+def iter_words(text: str) -> Iterator[List[str]]:
+    """text.split() in parts, so that the words of a large text are never all held."""
+    start = 0
+    while start < len(text):
+        space = SPACE.search(text, start + WORDS_AT_ONCE)
+        end = space.end() if space else len(text)
+        yield text[start:end].split()
+        start = end
+
+def iter_chunks(parts: Iterable[str]) -> Iterator[str]:
+    """The overlapping chunks of the text that the parts (pages) make, joined by line
+    breaks, one at a time: words[i:i + CHUNK_SIZE] for i = 0, step, 2 * step, ..."""
+    step = CHUNK_SIZE - CHUNK_OVERLAP
+    words: List[str] = []  # from the start of the next chunk on
+    for part in parts:
+        for more in iter_words(part):
+            words += more
+            i = 0
+            while len(words) - i >= CHUNK_SIZE:
+                yield from iter_pieces(" ".join(words[i:i + CHUNK_SIZE]))
+                i += step
+            del words[:i]
+    for i in range(0, len(words), step):
+        yield from iter_pieces(" ".join(words[i:i + CHUNK_SIZE]))
+
 def chunk_text(text: str) -> List[str]:
     """Split text into overlapping chunks."""
-    words = text.split()
-    chunks = []
-    for i in range(0, len(words), CHUNK_SIZE - CHUNK_OVERLAP):
-        chunk = " ".join(words[i:i + CHUNK_SIZE])
-        if chunk.strip():
-            chunks.extend(cap_chunk(chunk))
-    return chunks
+    return list(iter_chunks([text]))
+
+def iter_pieces(chunk: str) -> Iterator[str]:
+    """A chunk longer than MAX_CHUNK_CHARS cut into overlapping pieces, at spaces if it can."""
+    # Longer than that in characters, it is longer in NFD too.
+    if (len(chunk) <= MAX_CHUNK_CHARS
+            and len(unicodedata.normalize("NFD", chunk)) <= MAX_CHUNK_CHARS):
+        yield chunk
+        return
+    start = 0
+    while True:
+        # A piece ends within MAX_CHUNK_CHARS characters (each is at least one in NFD),
+        # so only the sizes of those and one more are needed, not one number for every
+        # character of a long chunk. sizes[i]: length of chunk[base:base + i] in NFD.
+        base = start
+        window = chunk[base:base + MAX_CHUNK_CHARS + 1]
+        if unicodedata.is_normalized("NFD", window):  # every character is one
+            sizes = range(len(window) + 1)
+        else:
+            sizes = [0, *itertools.accumulate(len(unicodedata.normalize("NFD", c))
+                                              for c in window)]
+        if sizes[-1] <= MAX_CHUNK_CHARS:  # the rest fits (window holds all of it)
+            yield chunk[start:].strip() if start else chunk
+            return
+        end = bisect.bisect_right(sizes, MAX_CHUNK_CHARS) - 1
+        # A space in the first half would make a short piece, or one that the overlap
+        # starts again from the same place: cut the long word instead.
+        half = bisect.bisect_left(sizes, MAX_CHUNK_CHARS // 2)
+        space = chunk.rfind(" ", base + half, base + end + 1)
+        end = space - base if space != -1 else end
+        yield chunk[start:base + end].strip()
+        start = base + bisect.bisect_left(sizes, sizes[end] - CHAR_OVERLAP)
+        space = chunk.find(" ", start - 1, base + end)  # begin the overlap with a whole word
+        if space != -1:
+            start = space + 1
 
 def cap_chunk(chunk: str) -> List[str]:
     """Cut a chunk longer than MAX_CHUNK_CHARS into overlapping pieces, at spaces if it can."""
-    if len(unicodedata.normalize("NFD", chunk)) <= MAX_CHUNK_CHARS:
-        return [chunk]
-    # sizes[i]: length of chunk[:i] in NFD
-    sizes = [0, *itertools.accumulate(len(unicodedata.normalize("NFD", c)) for c in chunk)]
-    pieces = []
-    start = 0
-    while sizes[-1] - sizes[start] > MAX_CHUNK_CHARS:
-        end = bisect.bisect_right(sizes, sizes[start] + MAX_CHUNK_CHARS) - 1
-        # A space in the first half would make a short piece, or one that the overlap
-        # starts again from the same place: cut the long word instead.
-        half = bisect.bisect_left(sizes, sizes[start] + MAX_CHUNK_CHARS // 2)
-        space = chunk.rfind(" ", half, end + 1)
-        if space != -1:
-            end = space
-        pieces.append(chunk[start:end].strip())
-        start = bisect.bisect_left(sizes, sizes[end] - CHAR_OVERLAP)
-        space = chunk.find(" ", start - 1, end)  # begin the overlap with a whole word
-        if space != -1:
-            start = space + 1
-    pieces.append(chunk[start:].strip())
-    return pieces
+    return list(iter_pieces(chunk))
 
 class VisibleText(HTMLParser):
     """Collects the text of a page without tags, scripts, styles and templates."""
@@ -263,13 +324,20 @@ def html_text(markup: str) -> str:
 class IngestError(Exception):
     """A file that could not be ingested (completely)."""
 
-def read_bytes(path: Path) -> bytes:
+class OverLimit(IngestError):
+    """A file over --max-file-mb, --max-pages or --max-chunks: passed over, not read on."""
+
+def read_bytes(path: Path, max_mb: int = 0) -> bytes:
     """Content of a regular file. Opened once, without blocking, and then checked, so
     that a name which has meanwhile become a pipe or a device cannot hang the run."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise IngestError("not a regular file")
+        if max_mb and info.st_size > max_mb * 1024 * 1024:
+            raise OverLimit(f"{info.st_size / 1024 / 1024:.1f} MB, more than --max-file-mb "
+                            f"{max_mb}")
         os.set_blocking(fd, True)
         with open(fd, "rb", closefd=False) as f:
             return f.read()
@@ -348,32 +416,83 @@ def decode(data: bytes, html: bool = False) -> str:
         raise IngestError(binary)
     return text
 
-def pdf_text(data: bytes) -> str:
-    """Text of a PDF, extracted with pypdf (optional dependency)."""
+def pdf_pages(data: bytes, max_pages: int = 0) -> Iterator[str]:
+    """Text of a PDF page by page, extracted with pypdf (optional dependency)."""
     try:
         from pypdf import PdfReader
     except ImportError:
         raise IngestError(f"pypdf is needed for PDF files. Install it with:\n{INSTALL_HINT}")
-    return "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages)
+    try:
+        pages = PdfReader(io.BytesIO(data)).pages
+        if max_pages and len(pages) > max_pages:
+            raise OverLimit(f"{len(pages)} pages, more than --max-pages {max_pages}")
+        for page in pages:
+            yield page.extract_text() or ""
+    except IngestError:
+        raise
+    except Exception as e:
+        # pypdf decrypts AES only with the cryptography package; an encryption that
+        # only sets permissions opens without a password, but needs it all the same.
+        if "cryptography" in str(e):
+            raise IngestError("the PDF is encrypted (AES), and reading it needs the "
+                              f"cryptography package. Install it with:\n{INSTALL_HINT}")
+        if type(e).__name__ == "FileNotDecryptedError":
+            raise IngestError("the PDF needs a password to open; ingest a copy without one")
+        raise
 
-def read_text(filepath: Path, source: Optional[Path] = None) -> str:
-    """Text of a file (source: where filepath leads, if the caller has resolved it)."""
-    data = read_bytes(source or filepath.resolve())
+def pdf_text(data: bytes) -> str:
+    """Text of a PDF, extracted with pypdf (optional dependency)."""
+    return "\n".join(pdf_pages(data))
+
+def valid_unicode(parts: Iterable[str], filepath: Path) -> Iterator[str]:
+    """The parts, with half a surrogate pair (e.g. from a PDF's font table) as U+FFFD."""
+    noted = False
+    for text in parts:
+        try:
+            text.encode()
+        except UnicodeEncodeError:
+            text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+            if not noted:
+                print(f"  NOTE {shown(filepath)}: it holds invalid Unicode, stored as U+FFFD")
+                noted = True
+        yield text
+
+def read_parts(filepath: Path, source: Optional[Path] = None,
+               max_file_mb: int = 0, max_pages: int = 0) -> Iterator[str]:
+    """Text of a file: one part, or for a PDF one per page, read as they are asked for
+    (source: where filepath leads, if the caller has resolved it)."""
+    data = read_bytes(source or filepath.resolve(), max_file_mb)
     suffix = filepath.suffix.lower()
     if suffix == ".pdf" or data.startswith(b"%PDF-"):
-        text = pdf_text(data)
-    elif suffix in HTML_SUFFIXES:
+        return valid_unicode(pdf_pages(data, max_pages), filepath)
+    if suffix in HTML_SUFFIXES:
         text = html_text(decode(data, html=True))
     else:
         text = decode(data)
         if suffix in (".md", ".markdown"):
             text = DATA_URI.sub(r"\1", text)
-    try:
-        text.encode()
-    except UnicodeEncodeError:  # half a surrogate pair, e.g. from a PDF's font table
-        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-        print(f"  NOTE {shown(filepath)}: it holds invalid Unicode, stored as U+FFFD")
-    return text
+    return valid_unicode([text], filepath)
+
+def read_text(filepath: Path, source: Optional[Path] = None) -> str:
+    """Text of a file (source: where filepath leads, if the caller has resolved it)."""
+    return "\n".join(read_parts(filepath, source))
+
+def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int]:
+    """The parts of a file's text and how many chunks they make. A PDF is read only
+    until it is found to make more than run.max_chunks."""
+    parts = []
+
+    def kept(texts):
+        for text in texts:
+            parts.append(text)
+            yield text
+
+    count = 0
+    for _ in iter_chunks(kept(read_parts(filepath, source, run.max_file_mb, run.max_pages))):
+        count += 1
+        if run.max_chunks and count > run.max_chunks:
+            raise OverLimit(f"more than {run.max_chunks} chunks, the limit of --max-chunks")
+    return parts, count
 
 def point_id(source: str, chunk_index: int) -> str:
     """Same file and chunk number, same ID: a re-run overwrites the point."""
@@ -397,7 +516,7 @@ def write_error(name: str, e: Exception) -> str:
     return f"writing {name} to Qdrant: {one_line(e)}"
 
 def store_chunks(run: Run, collection: str, filepath: Path, source: str,
-                 chunks: List[str]) -> Tuple[int, int]:
+                 chunks: Iterable[str], total: int) -> Tuple[int, int]:
     """Embed the chunks and write them batch by batch; returns (stored, refused).
 
     Order of the requests: the first batch is written, then every other point of the
@@ -428,7 +547,7 @@ def store_chunks(run: Run, collection: str, filepath: Path, source: str,
         try:
             embedding = get_embedding(chunk)
         except EmbedError as e:
-            print(f"  ERROR embedding {name}, chunk {i + 1} of {len(chunks)}: {e}")
+            print(f"  ERROR embedding {name}, chunk {i + 1} of {total}: {e}")
             refused += e.refused
             run.failures = 0 if e.refused else run.failures + 1
             if run.failures < MAX_FAILURES:
@@ -460,7 +579,7 @@ def store_chunks(run: Run, collection: str, filepath: Path, source: str,
             "source": source,
             "filename": filepath.name,
             "chunk_index": i,
-            "total_chunks": len(chunks),
+            "total_chunks": total,
             "hash": hashlib.md5(chunk.encode()).hexdigest()
         }
         batch.append(PointStruct(id=point_id(source, i), vector=embedding, payload=payload))
@@ -489,13 +608,15 @@ def ingest_file(run: Run, filepath: Path, collection: str, root: Optional[Path] 
             (source + filepath.name).encode()
         except UnicodeEncodeError:
             raise IngestError("the path is not valid UTF-8, which Qdrant cannot store; rename it")
-        text = read_text(filepath, path)
+        parts, total = read_chunked(run, filepath, path)
+    except OverLimit as e:
+        raise OverLimit(f"{name}: {e}")
     except IngestError as e:
         raise IngestError(f"{name}: {e}")
     except Exception as e:
         raise IngestError(f"reading {name}: {one_line(e) or type(e).__name__}")
 
-    if not text.strip():
+    if not total:
         # Read fine, so the file really has no text now: its old chunks are stale.
         try:
             delete_chunks(run.client, collection, source)
@@ -507,10 +628,9 @@ def ingest_file(run: Run, filepath: Path, collection: str, root: Optional[Path] 
         print(f"  SKIP no text in: {name} (any earlier chunks of it removed from '{collection}')")
         return 0
 
-    chunks = chunk_text(text)
-    stored, refused = store_chunks(run, collection, filepath, source, chunks)
+    stored, refused = store_chunks(run, collection, filepath, source, iter_chunks(parts), total)
 
-    missing = len(chunks) - stored
+    missing = total - stored
     if missing:
         advice = "run again"
         if refused == missing:
@@ -518,26 +638,41 @@ def ingest_file(run: Run, filepath: Path, collection: str, root: Optional[Path] 
         if not stored:
             advice += "; any earlier version of it was left as it was"
         raise IngestError(
-            f"{name}: only {stored} of {len(chunks)} chunks embedded; {advice}"
+            f"{name}: only {stored} of {total} chunks embedded; {advice}"
         )
 
-    print(f"  ✓ {shown(filepath.name)}: {len(chunks)} chunks")
-    return len(chunks)
+    print(f"  ✓ {shown(filepath.name)}: {total} chunks")
+    return total
 
 def try_file(run: Run, filepath: Path, collection: str,
              root: Optional[Path] = None) -> Optional[int]:
     """ingest_file, but whatever is wrong with this file is reported and the run goes on.
 
-    Returns the number of chunks, or None if the file failed."""
+    Returns the number of chunks (0 also for a file over a limit), or None if the
+    file failed."""
+    run.current = filepath  # left set if the run is stopped: the summary names it
+    count = None
     try:
-        return ingest_file(run, filepath, collection, root)
+        count = ingest_file(run, filepath, collection, root)
     except ServiceDown:
         raise
+    except OverLimit as e:
+        print(f"  SKIP {e}; not read on, any earlier version of it was left as it was "
+              "(a larger limit, or 0 for none, ingests it)")
+        run.over_limit += 1
+        run.current = None
+        return 0
     except IngestError as e:
         print(f"  ERROR {e}")
     except Exception as e:
         print(f"  ERROR {shown(filepath)}: {type(e).__name__}: {one_line(e)}")
-    return None
+    run.current = None
+    if count is None:
+        run.failed += 1
+    elif count:
+        run.done += 1
+        run.chunks += count
+    return count
 
 def skip_reason(filepath: Path, root: Path) -> Optional[str]:
     """Why a directory run passes over this entry, if it does."""
@@ -639,6 +774,8 @@ def ingest_directories(run: Run) -> int:
     if run.skipped:
         print(f"Skipped without reading: {run.skipped} (links leading outside, linked folders, "
               "pipes or devices; see the SKIP lines above)")
+    if run.over_limit:
+        print(f"Skipped for a limit: {run.over_limit} (see the SKIP lines above)")
     if failed:
         print(f"ERROR: {failed} file(s) or folder(s) not ingested, see above")
         return 1
@@ -674,17 +811,122 @@ def parse_args(argv=None):
                     help="files to ingest; none: the /data/documents/ directories")
     ap.add_argument("--collection",
                     help="collection for the FILEs (default: documents)")
+
+    def limit(text):
+        value = int(text)
+        if value < 0:
+            raise ValueError
+        return value
+
+    limit.__name__ = "number"  # what argparse calls a value it cannot read
+    ap.add_argument("--max-file-mb", type=limit, default=MAX_FILE_MB, metavar="N",
+                    help=f"pass over larger files (default {MAX_FILE_MB}; 0: no limit)")
+    ap.add_argument("--max-pages", type=limit, default=MAX_PAGES, metavar="N",
+                    help=f"pass over PDFs of more pages (default {MAX_PAGES}; 0: no limit)")
+    ap.add_argument("--max-chunks", type=limit, default=MAX_CHUNKS, metavar="N",
+                    help=f"pass over files of more chunks (default {MAX_CHUNKS}; 0: no limit)")
     args = ap.parse_args(argv)
     if args.collection and not args.files:
         ap.error("--collection needs at least one FILE")
     return args
 
+def stopped_summary(run: Optional[Run], why: str):
+    """What a run that was stopped from outside had done."""
+    print(f"\n=== Stopped by {why} ===")
+    if run is None:
+        print("Nothing was ingested.")
+        return
+    if run.current is not None:
+        print(f"While ingesting {shown(run.current)}: it may be stored only in part, or with "
+              "part of its earlier version, until you run it again.")
+    print(f"Before that: {run.done} file(s) ingested ({run.chunks} chunks), "
+          f"{run.failed} failed, {run.skipped + run.over_limit} skipped.")
+    print("Files not reached yet were not touched. Run the same command again to finish.")
+
+class Output:
+    """stdout that a reader who went away (`| head`, a closed ssh connection, a `| tee`
+    stopped by Ctrl-C) cannot stop: the lines then go to stderr, and once that fails
+    too, nowhere. The files are ingested all the same."""
+
+    def __init__(self, stream, fallback):
+        self.stream = stream
+        self.streams = [stream, fallback]
+
+    def write(self, text: str) -> int:
+        while self.streams:
+            try:
+                return self.streams[0].write(text)  # a line is flushed as it ends
+            except (OSError, ValueError):
+                self.drop()
+        return len(text)
+
+    def flush(self):
+        while self.streams:
+            try:
+                return self.streams[0].flush()
+            except (OSError, ValueError):
+                self.drop()
+
+    def drop(self):
+        """Give up the first stream. Its descriptor is pointed at the null device, so
+        that what is left in its buffer, now or at exit, can be written without error."""
+        stream = self.streams.pop(0)
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, stream.fileno())
+            os.close(null)
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):  # encoding and the like
+        return getattr(self.stream, name)
+
+def set_signal(name: str, handler):
+    """signal.signal for a signal this system may lack; returns the old handler or None."""
+    sig = getattr(signal, name, None)
+    try:
+        return None if sig is None else (sig, signal.signal(sig, handler))
+    except ValueError:  # not the main thread
+        return None
+
 def main(argv=None):
     """Main entry point."""
     args = parse_args(argv)
-    # What the output's encoding cannot hold is written as an escape, not raised.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
+    stdout = sys.stdout
+    # What the output's encoding cannot hold is written as an escape, not raised. Line
+    # by line, so that a pipe or ssh shows progress, and a stop loses nothing printed.
+    if hasattr(stdout, "reconfigure"):
+        stdout.reconfigure(errors="backslashreplace", line_buffering=True)
+        sys.stdout = Output(stdout, sys.stderr)
+
+    def terminate(signum, frame):
+        raise Stopped
+
+    old = [set_signal("SIGTERM", terminate),
+           # A closed pipe is an error of a write (Output), not the end of the run; nor
+           # is the end of the terminal session (ssh -t) that the run was started from.
+           set_signal("SIGPIPE", signal.SIG_IGN),
+           set_signal("SIGHUP", signal.SIG_IGN)]
+    runs: List[Run] = []  # the run, once the services have answered
+    try:
+        ingest(args, runs)
+    except (KeyboardInterrupt, Stopped) as e:
+        why, status = ("SIGTERM", 143) if isinstance(e, Stopped) else ("Ctrl-C", 130)
+        # A second Ctrl-C does not cut the summary short.
+        old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            stopped_summary(runs[0] if runs else None, why)
+        finally:
+            signal.signal(signal.SIGINT, old_int)
+        sys.exit(status)
+    finally:
+        for sig, handler in filter(None, old):
+            signal.signal(sig, handler)
+        sys.stdout = stdout
+
+def ingest(args, runs: List[Run]):
+    """Check the services and ingest; exits with the status."""
     print("=== Document Ingestion to Qdrant ===\n")
     
     # Verify the embedding server is available
@@ -710,7 +952,8 @@ def main(argv=None):
     print("✓ Embedding server available")
     print("✓ Qdrant available\n")
     
-    run = Run()
+    run = Run(args.max_file_mb, args.max_pages, args.max_chunks)
+    runs.append(run)
     try:
         if args.files:
             sys.exit(ingest_files(run, args.files, args.collection or "documents"))
