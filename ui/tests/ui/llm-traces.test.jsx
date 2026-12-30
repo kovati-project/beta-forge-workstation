@@ -649,16 +649,22 @@ describe('the time of a row', () => {
   const time = (container, i) => rows(container)[i].querySelector('.time').textContent;
 
   it('is the time of day for a trace of today, and has the date for another day', async () => {
-    const today = new Date();
-    today.setHours(9, 30, 0, 0);
+    // A fixed "now", so that the same day of another month or year exists.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+    const at = (year, month) => new Date(year, month, 15, 9, 30, 0).toISOString();
     const { container } = await open(list(
-      trace('today', { timestamp: today.toISOString() }),
+      trace('today', { timestamp: at(2026, 5) }),
       trace('later', { timestamp: '2030-06-01T12:00:00Z' }),
+      trace('last-month', { timestamp: at(2026, 4) }),
+      trace('last-year', { timestamp: at(2025, 5) }),
     ));
     expect(time(container, 0)).toBe('09:30:00');
     const other = new Date('2030-06-01T12:00:00Z');
     expect(time(container, 1))
       .toBe(`2030-06-01 ${other.toLocaleTimeString('en-US', { hour12: false })}`);
+    expect(time(container, 2)).toBe('2026-05-15 09:30:00');
+    expect(time(container, 3)).toBe('2025-06-15 09:30:00');
   });
 });
 
@@ -676,7 +682,7 @@ describe('metadata that is not an object of named values', () => {
     expect(cell.textContent).not.toContain('0=r');
   });
 
-  it.each([[42, '42'], [true, 'true']])('a value %s is shown as it is', async (metadata, text) => {
+  it.each([[42, '42'], [true, 'true'], [0, '0'], [false, 'false']])('a value %s is shown as it is', async (metadata, text) => {
     expect((await metadataOf(metadata)).textContent).toBe(text);
   });
 

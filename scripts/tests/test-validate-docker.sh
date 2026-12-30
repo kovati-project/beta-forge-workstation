@@ -282,6 +282,10 @@ for n in $PHASES; do
     check "phase $n: ...at the limit (${TOOK}s)" test "$TOOK" -lt 60
 done
 
+run 03 STUB_HANG=. DOCKER_CALL_TIMEOUT=1 DOCKER_SOFT=1
+check "a DOCKER_SOFT from the environment changes nothing: exit 1" rc_is 1
+check "...and Docker is not asked again" times "Docker does not answer (no reply to 'docker ps' within 1s)" 1
+
 # Docker answers at first: the later calls are inside check(), $(...) and pipes.
 hangs_at() { # hangs_at <phase> <regex of the call> <command named> [VAR=value]...
     local n=$1 at=$2 named=$3

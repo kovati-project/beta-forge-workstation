@@ -59,8 +59,16 @@ Errors are OpenAI-shaped ({"error": {"message", "type", "param", "code"}}) so th
 tools show them as they would show an OpenAI error. These are local to /v1; the
 main API's exception handlers are not used here.
   503 loadout_switching   a switch or stop is in progress (Retry-After)
+  503 loadout_unknown     what runs is not known yet after a restart: a switch it cut
+                          off, or a state file not read yet (Retry-After; see
+                          main.what_runs_known)
   503 no_active_model     no loadout, or none with a running vLLM chat server
-  503 model_not_ready     the server is not answering yet (vLLM still loading)
+  503 model_not_ready     the server is not answering yet (vLLM still loading; Retry-After)
+  503 access_settings_unavailable  docker/.env cannot be read
+A 503 that waiting can end has Retry-After. The others need a person (activate a
+loadout, fix docker/.env): they have no Retry-After and `x-should-retry: false`, so
+that SDK clients (openai-python and the tools built on it) show the error at once
+instead of retrying it for a minute.
   404 model_not_found     a `model` the active loadout does not serve
   404 not_found           not a plain /v1 path
   413 request_too_large   body over LLM_PROXY_MAX_BODY_BYTES
@@ -125,6 +133,8 @@ MODELS_DEADLINE_S = 6.0         # for the whole lookup, however slowly bytes arr
 MODELS_EXTRA_WAIT_S = 0.5       # for another server, once the needed one has answered
 MODELS_CLOSE_WAIT_S = 1.0       # for closing a lookup's client; the close goes on after it
 RETRY_AFTER_S = "30"
+# The 503 codes that end without anyone doing anything; only these have Retry-After.
+RETRY_CODES = {"loadout_switching", "loadout_unknown", "model_not_ready"}
 
 # Request and response headers that are not forwarded: hop-by-hop ones, what
 # httpx sets itself, and the client's credentials.
@@ -208,7 +218,9 @@ def openai_error(status: int, message: str, code: str, err_type: Optional[str] =
                     404: "invalid_request_error", 413: "invalid_request_error"}.get(
                         status, "service_unavailable" if status in (502, 503, 504) else "api_error")
     if status == 503:
-        headers = {"Retry-After": RETRY_AFTER_S, **(headers or {})}
+        wait = ({"Retry-After": RETRY_AFTER_S} if code in RETRY_CODES
+                else {"x-should-retry": "false"})
+        headers = {**wait, **(headers or {})}
     return JSONResponse({"error": {"message": message, "type": err_type, "param": None, "code": code}},
                         status_code=status, headers=headers)
 
@@ -235,7 +247,7 @@ def active_servers() -> Tuple[str, List[Tuple[str, str]]]:
     loadout, in the profile's `services` order. Raises _ProxyError (503) while a
     switch or stop runs and when nothing is serving."""
     if _host is None:
-        raise _unavailable("The loadout manager is not ready.", "no_active_model")
+        raise _unavailable("The loadout manager is not ready. Retry shortly.", "loadout_unknown")
     state = _host.state
     if state.get("switching"):
         raise _unavailable("The workstation is switching loadouts; the model is unavailable "
@@ -243,8 +255,8 @@ def active_servers() -> Tuple[str, List[Tuple[str, str]]]:
     profile = state.get("active_profile")
     running = list(state.get("running_services") or [])
     if not profile or not running:
-        raise _unavailable("No loadout is active, so no model is being served. Activate a "
-                           "loadout in the Loadout Manager.", "no_active_model")
+        raise _nothing_served("No loadout is active, so no model is being served. "
+                                     "Activate a loadout in the Loadout Manager.")
     try:
         order = list((_host.load_profiles().get(profile) or {}).get("services") or [])
     except Exception as e:      # a broken profiles file must not hide what is running
@@ -253,8 +265,17 @@ def active_servers() -> Tuple[str, List[Tuple[str, str]]]:
     ordered = [s for s in order if s in running] + [s for s in running if s not in order]
     servers = [(s, url) for s in ordered if (url := _upstream_url(s))]
     if not any(s not in EMBED_SERVICES for s, _ in servers):
-        raise _unavailable(f"The active loadout ({profile}) serves no chat model.", "no_active_model")
+        raise _nothing_served(f"The active loadout ({profile}) serves no chat model.")
     return profile, servers
+
+
+def _nothing_served(message: str) -> _ProxyError:
+    """no_active_model, which only a person ends; unless the manager does not know yet
+    what runs, after a restart (main.what_runs_known): that ends by itself."""
+    if not getattr(_host, "what_runs_known", lambda: True)():
+        return _unavailable("The loadout manager is still finding out which loadout runs "
+                            "(after a restart). Retry shortly.", "loadout_unknown")
+    return _unavailable(message, "no_active_model")
 
 
 # service -> (switch key, expires, [model entries], or None if it did not answer)

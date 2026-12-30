@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { NoAnswerYet } from './NoAnswerYet';
+import { FieldProblem } from './FieldProblem';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
@@ -17,6 +18,21 @@ import './ConfigSection.css';
 const TRAINING_JOBS = ['axolotl'];
 const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
 
+const MODE_SETTING = 'KOVATI_OS_MODE';
+// The settings that can turn sign-in on: which values do, as the API reads them
+// (loadout-manager/api/access.py), and what to say before saving one.
+const word = (value) => value.trim().toLowerCase();
+const SIGN_IN_SETTINGS = {
+  LOADOUT_REQUIRE_AUTH: {
+    turnsOn: (value) => ['1', 'true', 'yes', 'on'].includes(word(value)),
+    warning: 'This turns sign-in on. From then on, to use this page you must sign in through https://ai.local/loadout/, and anything else needs an API key. Opened any other way, this page stops working.',
+  },
+  [MODE_SETTING]: {
+    turnsOn: (value) => word(value) === 'appliance',
+    warning: 'Appliance mode requires sign-in. From then on, to use this page you must sign in through https://ai.local/loadout/, and anything else needs an API key. Opened any other way, this page stops working. Of these settings, only the mode can then be changed here, by an admin.',
+  },
+};
+
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
   const { confirm, notifyIfGone } = useDialogs();
@@ -26,7 +42,8 @@ export function ConfigSection({ isAppliance }) {
   const [draft, setDraft] = useState('');
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
-  const [error, setError] = useState(null);  // { text, mayBeSaved }
+  const [error, setError] = useState(null);  // { text, mayBeSaved, field? }
+  const problemId = useId();
   const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
 
@@ -96,6 +113,11 @@ export function ConfigSection({ isAppliance }) {
         }))) {
       return;
     }
+    const signIn = SIGN_IN_SETTINGS[key];
+    if (signIn?.turnsOn(draft) && !signIn.turnsOn(entry.current_value)
+        && !(await confirm({ title: `Save ${key}?`, message: signIn.warning, confirmLabel: 'Save' }))) {
+      return;
+    }
     setSaving(key);
     setError(null);
     setBusy(null);
@@ -121,7 +143,8 @@ export function ConfigSection({ isAppliance }) {
         const text = saidSaved ? err.message
           : mayBeSaved ? `${key} may not have been saved: ${err.message}`
             : `Failed to save ${key}: ${err.message}`;
-        setError({ text, mayBeSaved });
+        // A refusal about sign-in says what to do first: shown at the field.
+        setError({ text, mayBeSaved, field: signIn && !mayBeSaved ? key : undefined });
         notifyIfGone(text, { kind: saidSaved ? 'error' : noticeKind(err) });
       }
     } finally {
@@ -129,9 +152,17 @@ export function ConfigSection({ isAppliance }) {
     }
   }
 
-  if (isAppliance) {
+  const banner = error && !(error.field && error.field === editing)
+    && <div role="alert" className="error-banner">{error.text}</div>;
+
+  // Appliance mode leaves one thing to change here, the mode itself, and only for
+  // an admin. The settings are read by admins only (the API answers others 403),
+  // so having the mode's entry is what tells the two apart.
+  const shown = isAppliance ? entries.filter((e) => e.key === MODE_SETTING) : entries;
+  if (isAppliance && shown.length === 0) {
     return (
       <div className="config-section appliance">
+        {banner}
         <p>Configuration managed by administrator. Contact your administrator to update settings.</p>
       </div>
     );
@@ -151,7 +182,7 @@ export function ConfigSection({ isAppliance }) {
   }
 
   // Group entries by category
-  const grouped = entries.reduce((acc, entry) => {
+  const grouped = shown.reduce((acc, entry) => {
     if (!acc[entry.category]) acc[entry.category] = [];
     acc[entry.category].push(entry);
     return acc;
@@ -160,8 +191,14 @@ export function ConfigSection({ isAppliance }) {
   return (
     <div className="config-section">
       {refresh}
-      {error && <div role="alert" className="error-banner">{error.text}</div>}
+      {banner}
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
+      {isAppliance && (
+        <p className="config-managed">
+          Configuration managed by administrator. As an admin you can change the system mode here;
+          the other settings cannot be changed on this page in appliance mode.
+        </p>
+      )}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
@@ -180,6 +217,7 @@ export function ConfigSection({ isAppliance }) {
                 const isEditing = editing === entry.key;
                 const isSaving = saving === entry.key;
                 const wasSaved = saved === entry.key;
+                const problem = isEditing && error?.field === entry.key ? error.text : null;
 
                 return (
                   <tr key={entry.key} className={isEditing ? 'config-entry editing' : 'config-entry'}>
@@ -200,6 +238,8 @@ export function ConfigSection({ isAppliance }) {
                             <input
                               className="config-input"
                               aria-label={`New value for ${entry.key}`}
+                              aria-describedby={problem ? problemId : undefined}
+                              aria-invalid={problem ? true : undefined}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
                               onChange={(e) => setDraft(e.target.value)}
@@ -228,6 +268,7 @@ export function ConfigSection({ isAppliance }) {
                               </button>
                             )}
                           </div>
+                          <FieldProblem id={problemId} problem={problem} />
                           {draft.includes('$') && (
                             <div className="literal-notice">
                               A changed value is saved as typed: {'${NAME}'} in it is not filled in.

@@ -47,7 +47,7 @@ The Settings panel is where the operator configures and maintains the platform i
 - Docker image updates and rollback
 - Backup scheduling and execution
 
-In **appliance mode**, most of this panel is read-only. Controls that are restricted show a lock icon and "Managed by administrator" tooltip. **[Changed]** No lock icons: restricted controls are hidden, and the Secrets and Stack Management panels show a "managed by administrator" sentence instead. The mode comes from `/status` (#284).
+In **appliance mode**, most of this panel is read-only. Controls that are restricted show a lock icon and "Managed by administrator" tooltip. **[Changed]** No lock icons: restricted controls are hidden, and the Secrets and Stack Management panels show a "managed by administrator" sentence instead, as does Configuration, which also shows an admin the mode so that it can be set back. The mode comes from `/status` (#284).
 
 ---
 

@@ -33,10 +33,9 @@ sudo mkdir -p /data/datasets
 
 # The invoking user owns the model and data directories, also under `sudo bash ...`. As plain root
 # there is no such user: ownership is left as it is.
-OWNER_UID="${SUDO_UID:-$(id -u)}"
-OWNER_GID="${SUDO_GID:-$(id -g)}"
-if [ "$OWNER_UID" != 0 ]; then
-    own_dirs "$OWNER_UID:$OWNER_GID" /data/models /data/models/{vllm,hf-cache} /data/checkpoints /data/datasets
+OWNER=$(run_owner)
+if [ "${OWNER%:*}" != 0 ]; then
+    own_dirs "$OWNER" /data/models /data/models/{vllm,hf-cache} /data/checkpoints /data/datasets
 fi
 
 # A run under umask 077, before this script set its own, left these closed to all but root.

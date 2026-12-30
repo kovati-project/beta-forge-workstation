@@ -70,6 +70,7 @@ done
 #   STUB_RM_KILL         rm of a path that ends in this text removes one file, then
 #                        sends SIGTERM to the script
 #   STUB_ALIAS_RC        exit status of `alias ls`
+#   STUB_ALIAS_NOKEYS    `alias ls` answers as a new mc does: `local` without keys
 #   STUB_ALIAS_SET_ERR   `alias set` fails with this reason
 #   STUB_HANG            a command starting with this never answers ("$" at its end:
 #                        only the whole command); the timeout stub cuts it after 1 s
@@ -118,7 +119,16 @@ def files_under(root):
 
 if command == "alias":
     if words[1] == "ls":
-        sys.exit(int(knob("STUB_ALIAS_RC", "0")))
+        rc = int(knob("STUB_ALIAS_RC", "0"))
+        if rc == 0:
+            # the answer of the pinned mc: a field without a value is left out
+            entry = {"status": "success", "alias": "local", "URL": "http://localhost:9000",
+                     "accessKey": "admin", "secretKey": "fake-stored-key", "api": "S3v4", "path": "auto"}
+            if knob("STUB_ALIAS_NOKEYS"):
+                del entry["accessKey"], entry["secretKey"], entry["api"]
+            if "--json" in args:
+                print(json.dumps(entry, separators=(",", ":")))
+        sys.exit(rc)
     sys.stdin.read()
     if knob("STUB_ALIAS_SET_ERR"):
         sys.exit("mc: <ERROR> Unable to initialize new alias from the provided credentials. "
@@ -738,6 +748,49 @@ check "...and prunes the marked ones as usual" has_copies loras 20260101-000000 
 NOW=20260603-120000 run -- --keep 2 --prune-unmarked
 check "--prune-unmarked removes it" has_copies loras 20260602-120000 20260603-120000
 
+echo "a new mc: its own \`local\` has no keys"
+new_case
+run STUB_ALIAS_NOKEYS=1 --
+check "it is set up, then the run goes on" eval '[ "$RC" -eq 0 ] && called "^mc alias set local" && called "^mc mirror"'
+run --
+check "an alias with keys is left as it is" eval '[ "$RC" -eq 0 ] && ! called "^mc alias set"'
+check "...and its secret is not printed" eval '! says "fake-stored-key"'
+run STUB_ALIAS_NOKEYS=1 MC_HOST_local=http://localhost:9000 --
+check "MC_HOST_local is left as the caller set it" eval '[ "$RC" -eq 0 ] && ! called "^mc alias set"'
+printf '' > "$REPO/docker/.env"
+run STUB_ALIAS_NOKEYS=1 --
+check "no keys and no password: exit 1, says so, nothing sent" \
+    eval '[ "$RC" -eq 1 ] && says "MINIO_ROOT_PASSWORD is not set" && ! called "^mc mirror"'
+run STUB_ALIAS_NOKEYS=1 -- --dry-run
+check "no keys, --dry-run: exit 1, and it is not set up" eval '[ "$RC" -eq 1 ] && says "does not set it up" && ! called "alias set"'
+
+echo "nothing to upload and the bucket cannot be listed"
+three_old
+rm -rf "$DATA"; mkdir -p "$DATA"
+for how in fail error junk; do
+    run "STUB_PLAN_LS=$how" --
+    check "$how: exit 1, says so" eval '[ "$RC" -eq 1 ] && says "nothing was uploaded, and local/models could not be listed"'
+    check "$how: does not say it completed" eval '! says "Sync complete"'
+done
+run STUB_PLAN_LS=fail -- --keep 1 --prune-only
+check "--prune-only: exit 1, nothing deleted" eval '[ "$RC" -eq 1 ] && ! says "Pruning complete" && no_rm'
+run STUB_PLAN_LS=fail -- --keep 1 --dry-run
+check "--dry-run: warns, exit 0 as before" eval '[ "$RC" -eq 0 ] && says "nothing deleted there" && says "Dry run complete"'
+run --
+check "nothing to upload, the listing works: it completed" eval '[ "$RC" -eq 0 ] && says "Sync complete"'
+
+echo "no mc"
+new_case
+mv "$STUB/mc" "$WORK/mc.away"
+run --
+mv "$WORK/mc.away" "$STUB/mc"
+check "exit 1, says to copy it out of the image the repo builds" \
+    eval '[ "$RC" -eq 1 ] && says "sudo docker cp minio:/usr/bin/mc /usr/local/bin/mc" && says "deploy-phase09.sh"'
+check "...and names no download address" eval '! says "dl.min.io"'
+# the hint rests on these two
+check "the image has mc where the hint says" grep -qE "^COPY --from=build .*/out/mc .* /usr/bin/$" "$ROOT/docker/minio/Dockerfile"
+check "...and the container has the name it says" grep -qx "    container_name: minio" "$ROOT/docker/compose.storage.yml"
+
 echo "--prune-only"
 three_old
 seed_all 20251201-000000 unmarked
@@ -832,6 +885,13 @@ check "...before anything is uploaded" eval '! called "^mc mirror"'
 check "...and no temp file is left" no_temp
 run --
 check "...and the lock is free for the next run" [ "$RC" -eq 0 ]
+new_case
+run STUB_ALIAS_NOKEYS=1 MC_CALL_TIMEOUT=77 -- --keep 1
+check "a set MC_CALL_TIMEOUT reaches timeout: the login" called "^timeout --foreground -k 5 77 mc alias set local "
+check "...the first call and the listings" eval \
+    'called "^timeout --foreground -k 5 77 mc ls local/\$" && called "^timeout --foreground -k 5 77 mc ls --recursive "'
+check "...and no call with another limit" eval \
+    '[ "$RC" -eq 0 ] && ! grep "^timeout " "$LOG" | grep -qv "^timeout --foreground -k 5 77 "'
 new_case
 run STUB_ALIAS_RC=1 STUB_HANG="alias set" MC_CALL_TIMEOUT=$LIMIT --
 check "a login that hangs: exit 1, says so" eval '[ "$RC" -eq 1 ] && says "cannot set up the mc alias" && says "gave no answer in ${LIMIT}s"'

@@ -6,7 +6,7 @@ Extends with Kovati OS backend API for all frontend operations.
 """
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 import subprocess
 import threading
@@ -46,6 +46,7 @@ from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
+from api.caller_left import CallerLeft, unless_gone
 from api import container_watch
 from api import job_watch
 from api import alert_ends
@@ -58,6 +59,7 @@ from api import schedule_missed
 from api import profiles_file
 from api import runtime
 from api import restart_busy
+from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
 from api.activity import log_event
@@ -77,6 +79,9 @@ app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
+
+# Added first, so innermost: other refusals come before it, and CORS covers its 413.
+app.add_middleware(RequestSizeLimit)
 
 # CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
@@ -379,6 +384,24 @@ def load_state() -> None:
         _state_unread = True
         warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
                           STATE_PATH, type(e).__name__)
+
+
+# When this process started, and how long after that a state file that could not be
+# read still counts as "not known yet" (what_runs_known). It is read again on every
+# scheduler pass; one that is still unreadable after this is not going to be.
+_STARTED = time.monotonic()
+STATE_UNREAD_WAIT_S = 120.0
+
+
+def what_runs_known() -> bool:
+    """False while what runs may still change without anyone acting: a switch that a
+    restart cut off (switch_recovery settles it), or a state file not read yet that
+    is still read again (no save tried since; STATE_UNREAD_WAIT_S after start at
+    most). The LLM endpoint then asks clients to retry instead of "no loadout"."""
+    if state.get("switch_in_progress"):
+        return False
+    return not (_state_unread and not _state_save_tried
+                and time.monotonic() - _STARTED < STATE_UNREAD_WAIT_S)
 
 
 def _retry_state_read() -> None:
@@ -1826,17 +1849,19 @@ async def test_assistant_config(name: str, body: Optional[Dict] = None):
 
 
 @app.post("/api/assistant/chat")
-async def assistant_chat(body: Dict):
+async def assistant_chat(body: Dict, request: Request):
     """One user turn: body.messages is the [{role, content}] history, last one
     from the user. The assistant may call loadout tools; see api/assistant.py.
-    Activate/stop come back as `proposals` for the user to confirm."""
+    Activate/stop come back as `proposals` for the user to confirm. The turn stops
+    when the caller disconnects."""
     cfg = await asyncio.to_thread(assistant_api.load_config)   # the store lock: not on the loop
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg,
-                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
-                                        catalog, custom_loadouts.GPU_COUNT,
-                                        custom_loadouts.CARD_VRAM_GB)
+        return await unless_gone(request, assistant_api.chat(
+            body.get("messages"), cfg, _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
+            catalog, custom_loadouts.GPU_COUNT, custom_loadouts.CARD_VRAM_GB))
+    except CallerLeft:
+        return Response(status_code=499)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except assistant_api.AssistantUnavailable as e:

@@ -27,7 +27,8 @@ because the UI has nowhere to put a key. Flipping it needs one operator action
 with a known recovery path (below), not a side effect of a code deploy.
 
 Set it to `true` in `docker/.env` (or the Settings page) as soon as you have
-confirmed sign-in works through `https://ai.local/loadout/`.
+confirmed sign-in works through `https://ai.local/loadout/`. The Settings page
+refuses it while [no admin could get in](#turning-sign-in-on-from-the-settings-page).
 
 ### What enforcement protects (default-deny)
 
@@ -88,6 +89,9 @@ order of steps as below. Only `workstation` and `appliance` are accepted
 (`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
 hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
 the mode in effect as `system_mode`, which is what the UI switches on.
+In appliance mode Settings > Configuration shows an admin the mode, so that it
+can be set back there, and no other setting. Everyone else sees only that the
+configuration is managed by the administrator.
 
 ### Roles
 
@@ -144,7 +148,7 @@ Writes that stay open to any signed-in user, on purpose (#353 sweep):
 * `POST /api/alerts/webhook`: Alertmanager, authenticated by its own bearer
   token (see "Alertmanager webhook" below), not by a user,
 * `POST /api/keys/bootstrap`: answers only on loopback inside the container
-  while no key exists (see "First key and lockout safety" below).
+  while no admin key exists (see "First key and lockout safety" below).
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -248,18 +252,33 @@ key with `scope: "read-only"`, and logs a warning, so existing scripts keep
 working. Update them to send `read-only`.
 
 Keys created before scopes were enforced have no scope and keep full access. The
-scope cannot be changed afterwards: revoke the key and create another. The first
-key from `bootstrap` has no scope (admin) unless `scope=` is given.
+scope cannot be changed afterwards: create another key, then
+[revoke the old one](#replacing-and-revoking-keys). The first key from
+`bootstrap` has no scope (admin) unless `scope=` is given.
 
 These keys are for the Loadout API only. Scopes do not restrict anything on the
 model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
 takes no key at all.
 
+### Replacing and revoking keys
+
+To replace a key, create the new one first, move what uses it over, then revoke
+the old one (Expose > API Keys, or `DELETE /api/keys/<name>`). The host scripts
+use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`;
+`healthcheck.sh` reads only its environment): put the new one there before you
+revoke the old one.
+
+While sign-in is on, revoking the last admin key answers 409 and removes
+nothing: create another admin key first. An Authentik admin signed in through
+`https://ai.local/loadout/` may still revoke it, because they can create a new
+one there. The host scripts have no working key until the new one is in
+`LOADOUT_API_KEY`.
+
 ### First key and lockout safety
 
 `POST /api/keys/bootstrap?name=<n>[&scope=<s>]` creates a key only if
 
-1. no keys exist (checked and written atomically), and
+1. no admin key exists (checked and written atomically), and
 2. the caller connects from loopback inside the container, with no
    `X-Forwarded-For` / `X-Real-IP` / `Forwarded` header.
 
@@ -267,8 +286,13 @@ takes no key at all.
 docker exec loadout-manager curl -sX POST 'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'
 ```
 
-It returns the key once. After that it answers 409. Every other source,
-including the LAN, Caddy and Docker's bridge gateway, gets 403.
+It returns the key once. While an admin key exists it answers 409. Every other
+source, including the LAN, Caddy and Docker's bridge gateway, gets 403.
+
+The same command makes a new admin key when only read-only keys are left (leave
+`scope` out, and pick a name that is not taken); the other keys stay. With a key
+file that cannot be read, or has a damaged entry, bootstrap is refused as before
+and the file is left as it is.
 
 Why loopback and not a one-time token in the logs: the token would sit in
 `docker logs` (and anything that ships them) until used, and a leaked or
@@ -290,7 +314,26 @@ Recommended order to turn enforcement on:
    returns 401 and `-H "X-API-Key: nk_..."` returns 200.
 
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
-`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
+`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key. With no
+admin key left, the bootstrap command above makes one.
+
+### Turning sign-in on from the Settings page
+
+`PATCH /api/config/<key>` (Settings > Configuration) answers 409, with nothing
+saved, to a change that turns sign-in on (`LOADOUT_REQUIRE_AUTH`, or
+`KOVATI_OS_MODE=appliance`) while no admin could get in afterwards. One of
+these is needed:
+
+* an admin API key in the key file: scope `admin`, or none. A read-only key
+  does not count, nor does `LOADOUT_API_KEY` unless it is such a key. Create one
+  on Expose > API Keys and keep it;
+* a request that comes through Authentik as a member of `LOADOUT_ADMIN_GROUP`,
+  that is, the change is made at `https://ai.local/loadout/` by an admin.
+
+While the key file cannot be read, only the second one works. A setting that the
+process environment overrides is saved without this check, as it has no effect.
+Editing `docker/.env` on the host is not checked either. The page asks for
+confirmation before it saves either change.
 
 Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
 `scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,
@@ -653,7 +696,8 @@ which its clients expect.
 **For API consumers.** Until #289 `detail` was usually a string (and a raw list
 for validation errors). Read `detail.message`; to support both versions, use
 `detail.message` when `detail` is an object and `detail` itself when it is a
-string. Status codes did not change, except the 200 → 503 below.
+string. Status codes did not change, except the 200 → 503 below. Later,
+`GET /api/traces` went from 502 to 503 when Langfuse answers with another HTTP status.
 
 ### "Cannot be read right now" is 503
 
@@ -669,7 +713,7 @@ that service cannot be read. Until #289 they answered 200
 | `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
 | `GET /api/metrics/containers` | Prometheus cannot be queried |
 | `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails every query, or has no data for the range. When only some of its metrics fail, the answer is 200 and each of those has its reason in `error` |
-| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable, or it answers 200 with something that is not a list of traces |
+| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable or times out, it answers with another HTTP status, or with something that is not a list of traces |
 | `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
 
 When Docker is the source the message is fixed (`Docker cannot be queried; see

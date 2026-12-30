@@ -75,12 +75,58 @@ def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):
     assert "rejected" in r.json()["detail"]["message"]
 
 
-def test_other_langfuse_error_is_502(api, lf):
-    lf.state["handler"] = lambda request: httpx.Response(500)
+@pytest.mark.parametrize("status,reason", [
+    (503, "Langfuse returned HTTP 503; it may still be starting"),
+    (429, "Langfuse is busy (HTTP 429); try again in a moment"),
+    (404, "Langfuse returned HTTP 404; check its address (LOADOUT_LANGFUSE_URL)"),
+    (302, "Langfuse returned HTTP 302; check its address (LOADOUT_LANGFUSE_URL)"),
+    (500, "Langfuse returned HTTP 500"),
+])
+def test_another_status_is_named_with_what_to_do(api, lf, status, reason):
+    lf.state["handler"] = lambda request: httpx.Response(status, text="secret")
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 502
+    assert (r.status_code, r.json()) == (503, {"detail": {"message": reason}})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_langfuse_that_is_not_there_is_not_said_to_time_out(api, lf, error):
+    def gone(request):
+        raise error("no route")
+    lf.state["handler"] = gone
+    assert (api.client.get("/api/traces").json()["detail"]["message"]
+            == "Langfuse is unreachable; check that the langfuse container is running")
+
+
+def _timed_out(api):
+    r = api.client.get("/api/traces")
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith("Langfuse timed out") and "unreachable" not in message
+
+
+def test_a_langfuse_that_hangs_is_not_called_unreachable(api, lf):
+    def hang(request):
+        raise httpx.ReadTimeout("slow")
+    lf.state["handler"] = hang
+    _timed_out(api)
+
+
+def test_an_answer_that_trickles_in_is_cut_off(api, lf):
+    import asyncio
+    import time
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                yield b" "
+    lf.monkeypatch.setattr(lf.traces, "_ANSWER_SECONDS", 0.3)
+    lf.state["handler"] = lambda request: httpx.Response(200, stream=Trickle())
+    began = time.monotonic()
+    _timed_out(api)
+    assert time.monotonic() - began < 5         # 10 s without the limit
 
 
 def test_success_sends_basic_auth_and_filters(api, lf):
@@ -414,7 +460,7 @@ def test_an_error_on_a_later_page_is_not_a_partial_answer(api, lf):
     lf.state["handler"] = lambda request: (
         first(request) if request.url.params["page"] == "1" else httpx.Response(500))
 
-    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 502
+    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 503
 
 
 @pytest.mark.parametrize("params", [{}, {"min_latency": 0, "name": ""}], ids=["none", "UI default"])
@@ -480,6 +526,22 @@ def test_a_scan_that_did_not_reach_its_bound_names_no_limit(api, lf, rows, param
     assert body["searched_only_newest"] is None
 
 
+def test_a_trace_read_twice_is_not_counted_twice_as_searched(api, lf):
+    size, pages = lf.traces.SCAN_PAGE_SIZE, lf.traces.MAX_SCAN_PAGES
+    rows = _rows(size * pages * 2)
+
+    def handler(request):       # one new trace arrives between two pages
+        start = (int(request.url.params["page"]) - 1) * (size - 1)
+        return httpx.Response(200, json={"data": rows[start:start + size],
+                                         "meta": {"totalPages": 2 * pages}})
+    lf.state["handler"] = handler
+
+    body = _get(api, min_latency=5)
+
+    assert len(lf.seen) == pages
+    assert body["searched_only_newest"] == size * pages - (pages - 1)
+
+
 # ── the search stops when the caller has gone (T2) ──────────────────────────
 
 def test_the_scan_stops_when_the_caller_disconnects(api, lf):
@@ -534,6 +596,42 @@ def test_the_scan_stops_when_the_caller_disconnects(api, lf):
     assert cancelled == ["1"]                   # the read it was waiting for ends too
 
 
+def test_a_caller_who_is_still_there_is_not_cancelled(api, lf):
+    import asyncio
+
+    HANG = 30
+    heard = asyncio.Event()     # the watch has had a message and asks again
+    calls = 0
+
+    async def handler(request):       # a slow Langfuse
+        await asyncio.wait_for(heard.wait(), HANG)
+        return httpx.Response(200, json={"data": _rows(3, slow={1}), "meta": {"totalPages": 1}})
+
+    lf.state["handler"] = handler
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/traces",
+             "raw_path": b"/api/traces", "query_string": b"min_latency=5",
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = []
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        if calls == 1:          # the GET's empty body: a message, but no goodbye
+            return {"type": "http.request", "body": b"", "more_body": False}
+        heard.set()
+        await asyncio.get_running_loop().create_future()
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(asyncio.wait_for(api.client.app(scope, receive, send), HANG))
+
+    assert sent[0]["status"] == 200
+    body = json.loads(b"".join(m.get("body", b"") for m in sent[1:]))
+    assert [t["id"] for t in body["traces"]] == ["t1"]
+
+
 # ── one trace nested too deeply does not take the others down (T5) ──────────
 
 def _nested(depth):
@@ -572,3 +670,5 @@ def test_brackets_in_strings_do_not_count_as_nesting():
 
     assert json.loads(traces._cut_deep(text, 4)) == {
         "data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [None]}]}
+    # Cut off inside a string: what follows the quote is still text.
+    assert traces._cut_deep('["[[[[[[', 4) == '["[[[[[['

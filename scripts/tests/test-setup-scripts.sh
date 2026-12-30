@@ -113,23 +113,34 @@ fi
 echo "quiet unless it fails" >&2
 echo "content of $1" > "$out"
 EOF
-# The system Python that has huggingface_hub: records the model and the cache.
+# The system Python that has huggingface_hub: records the model, the cache, and who
+# downloads with which HOME. STUB_NO_HUB: it has none, and the venv that is made
+# records its own path.
 cat > "$STUB/python3" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" != -c ] || exit 0
+[ "$1" != -c ] || exit "${STUB_NO_HUB:-0}"
+if [ "$1 $2" = "-m venv" ]; then
+    mkdir -p "$3/bin" && printf '#!/bin/sh\n[ "$1" = -c ] || { cat > /dev/null; echo "venv-download $0" >> "$STUB_LOG"; }\n' > "$3/bin/python"
+    chmod +x "$3/bin/python"
+    exit
+fi
 [ "$1" = - ] || { echo "stub python3: unhandled: $*" >&2; exit 99; }
 cat > /dev/null
 echo "hf $2 cache=$HF_HUB_CACHE" >> "$STUB_LOG"
+echo "download-as ${AS_OTHER:+another }HOME=$HOME" >> "$STUB_LOG"
 [ "${STUB_HF_RC:-0}" = 0 ] || echo "PermissionError: [Errno 13] Permission denied (stub)" >&2
 exit "${STUB_HF_RC:-0}"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/huggingface-cli"
 # Another user needs root: the ids are recorded, the command runs as this user, and
 # AS_OTHER tells the cat below that it is the one that writes the voice.
+# STUB_SETPRIV_FAIL: it cannot change the ids.
 cat > "$STUB/setpriv" <<'EOF'
 #!/usr/bin/env bash
 echo "setpriv ${*:1:5}" >> "$STUB_LOG"
 echo "setpriv-path $PATH" >> "$STUB_LOG"
+echo "setpriv-runs ${*:6:2}" >> "$STUB_LOG"
+[ -z "${STUB_SETPRIV_FAIL:-}" ] || { echo "setpriv: setresuid failed: Operation not permitted" >&2; exit 127; }
 shift 5
 PATH="${0%/*}:$PATH" AS_OTHER=1 exec "$@"
 EOF
@@ -178,6 +189,13 @@ elif [ -n "${STUB_HUB_UID:-}" ] && [[ "$*" == "-c %u -- "*/hub ]]; then echo "$S
 elif [ -n "${STUB_HUB_UID:-}" ] && [[ "$*" == "-c %U -- "*/hub ]]; then echo somebody
 else exec /usr/bin/stat "$@"; fi
 EOF
+# The passwd entry of the sudo caller of these tests; no other uid above 4000 has one.
+cat > "$STUB/getent" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = passwd ] && [[ $2 == 4??? ]] || exec /usr/bin/getent "$@"
+[ "$2" = 4242 ] || exit 2
+echo "caller:x:4242:4343::$STUB_CALLER_HOME:/bin/sh"
+EOF
 chmod +x "$STUB"/*
 
 RUN_IN=()   # (setsid -w): a process group of its own, for the cases that send a signal
@@ -188,7 +206,7 @@ run() { # SCRIPT [VAR=value...] [-- ARGS...]
     [ $# -eq 0 ] || shift
     : > "$WORK/log"
     OUT=$(env -u WHISPER_MODEL -u PIPER_VOICE -u WORKSTATION_HOST -u SUDO_UID -u SUDO_GID PATH="$STUB:$PATH" HOME="$WORK/home" \
-        TMPDIR="$WORK/tmp" STUB_LOG="$WORK/log" STUB_NETS="$WORK/nets" "${vars[@]}" \
+        TMPDIR="$WORK/tmp" STUB_LOG="$WORK/log" STUB_NETS="$WORK/nets" STUB_CALLER_HOME="$WORK/caller-home" "${vars[@]}" \
         ${RUN_IN[@]+"${RUN_IN[@]}"} bash "$COPY/scripts/$script.sh" "$@" 2>&1)
     RC=$?
 }
@@ -274,11 +292,16 @@ downloads_in_tmp() { [ "$(grep -c "^wget-to $WORK/tmp/" "$WORK/log")" -eq "$1" ]
 check "the voices are downloaded into a temporary folder in TMPDIR" downloads_in_tmp 6
 check "...which is removed afterwards" no_temp
 check "...and put in place with the ids of Piper's user, each file" \
-    [ "$(grep -cx 'setpriv --reuid 911 --regid 911 --clear-groups' "$WORK/log")" -eq 6 ]
+    [ "$(grep -cx 'setpriv-runs bash -c' "$WORK/log")" -eq 6 ]
+check "...every call with those ids" eval '[ "$(grep -c "^setpriv " "$WORK/log")" -eq "$(grep -cx "setpriv --reuid 911 --regid 911 --clear-groups" "$WORK/log")" ]'
 check "...without sudo for the download or the move" eval '! grep -Eq "^sudo (wget|mv|cp|install|tee|rm) " "$WORK/log"'
 run pull-voice-models
 check "again: exit 0" [ "$RC" -eq 0 ]
 check "...and no voice is downloaded twice" not_logged "wget "
+rm -rf "$DATA"
+old=$(umask); umask 077; run pull-voice-models; umask "$old"
+check "under umask 077 the new folders can still be entered" \
+    [ "$(stat -c %a "$DATA/models" "$DATA/models/whisper" "$DATA/models/whisper/hub" "$P" | sort -u)" = 755 ]
 
 printf 'WHISPER_MODEL=org/from-env-file\nPIPER_VOICE=de_DE-thorsten-medium\n' > "$COPY/docker/.env"
 run pull-voice-models
@@ -478,6 +501,33 @@ run pull-voice-models "STUB_SECURE_PATH=.:$STUB:/usr/bin:/bin"
 popd > /dev/null || exit 1
 check "a setpriv found only by a relative path is refused" eval \
     '[ "$RC" -eq 1 ] && has "no setpriv with an absolute path" && [ ! -e "$WORK/stray-ran" ] && [ -z "$(find "$P" -type f)" ]'
+check "...said once, with nothing about a full disk" eval \
+    '[ "$(grep -c "no setpriv" <<<"$OUT")" -eq 1 ] && hasnt "full disk"'
+check "...before anything is downloaded" eval 'not_logged "wget " && not_logged "hf "'
+rm -rf "$DATA"
+run pull-voice-models STUB_SETPRIV_FAIL=1
+check "a setpriv that cannot change the ids: exit 1, its reason once, no full disk" eval \
+    '[ "$RC" -eq 1 ] && [ "$(grep -c "setresuid failed" <<<"$OUT")" -eq 1 ] && hasnt "full disk"'
+check "...before anything is downloaded" eval 'not_logged "wget " && not_logged "hf "'
+run pull-voice-models
+run pull-voice-models STUB_SETPRIV_FAIL=1
+check "...with every voice in place nothing is needed from it: exit 0, silent" eval \
+    '[ "$RC" -eq 0 ] && hasnt "setresuid" && hasnt "part file"'
+
+# part files of runs that could not remove them
+rm -rf "$DATA"; run pull-voice-models
+old_parts=(en_US-ryan-high.onnx.part.AbC123 my-voice.onnx.json.part.zZ9999)
+kept=(en_US-lessac-high.onnx.part.NeW123 unrelated.part.AbC123 en_US-ryan-high.onnx.part.longer7)
+for f in "${old_parts[@]}" "${kept[@]}"; do : > "$P/$f"; done
+mkdir "$P/folder.onnx.part.AbC123"
+touch -d '25 hours ago' "$P/folder.onnx.part.AbC123" "$P/${old_parts[0]}" "$P/${old_parts[1]}" "$P/${kept[1]}" "$P/${kept[2]}"
+touch -d '23 hours ago' "$P/${kept[0]}"
+run pull-voice-models
+check "part files older than a day are removed" eval \
+    '[ "$RC" -eq 0 ] && [ ! -e "$P/${old_parts[0]}" ] && [ ! -e "$P/${old_parts[1]}" ]'
+check "...a younger one and other files stay" eval '[ -e "$P/${kept[0]}" ] && [ -e "$P/${kept[1]}" ] && [ -e "$P/${kept[2]}" ]'
+check "...and so does a folder" [ -d "$P/folder.onnx.part.AbC123" ]
+check "...as Piper's user" eval 'logged "setpriv-runs find ." && not_logged "sudo find $P"'
 
 for bad in en_US-lessac a/b; do
     rm -rf "$DATA"
@@ -501,7 +551,7 @@ H="$DATA/models/whisper/hub"
 MORE="$WORK/more"
 ME="$(id -u):$(id -g)"
 SUDOER=(STUB_UID=0 SUDO_UID=4242 SUDO_GID=4343)   # under sudo: the same lines whoever runs the tests
-TAKE="sudo find $H -maxdepth 0 -type d -uid 0 -exec chown -h 4242:4343 {} +"
+TAKE="sudo find $H -maxdepth 0 -type d -uid 0 -execdir chown -h 4242:4343 {} +"
 LOOK="sudo find $H -mindepth 1 -uid 0 -print -quit"
 LINK_NOTE="NOTE: a cache folder that is a link is left to you: $H"
 times() { [ "$(grep -cxF -- "$1" <<<"$2")" -eq "$3" ]; }   # LINE TEXT COUNT
@@ -513,15 +563,48 @@ check "of the cache, only the folder itself is given to the user, and only from 
 check "...and below it, root's entries are looked for" logged "$LOOK"
 run pull-voice-models
 [ "$(id -u)" -eq 0 ] || check "without sudo, the user is the one who runs it" \
-    logged "sudo find $H -maxdepth 0 -type d -uid 0 -exec chown -h $ME {} +"
+    logged "sudo find $H -maxdepth 0 -type d -uid 0 -execdir chown -h $ME {} +"
 [ "$(id -u)" -eq 0 ] || {
     run pull-voice-models SUDO_UID=4242 SUDO_GID=4343
     check "under sudo -u, SUDO_UID is the caller: the cache goes to the user of this run" \
-        logged "sudo find $H -maxdepth 0 -type d -uid 0 -exec chown -h $ME {} +"
+        logged "sudo find $H -maxdepth 0 -type d -uid 0 -execdir chown -h $ME {} +"
 }
-run pull-voice-models STUB_UID=0 SUDO_UID=0 SUDO_GID=0 STUB_HF_RC=1
-check "as plain root, owners are left alone, also after a failed download" \
-    eval '[ "$RC" -eq 1 ] && chowns 0 && not_logged "sudo find"'
+run pull-voice-models STUB_UID=0 SUDO_UID=0 SUDO_GID=0
+check "as plain root, owners are left alone" eval '[ "$RC" -eq 0 ] && chowns 0 && not_logged "sudo find"'
+rm -rf "$DATA"
+for who in "SUDO_UID= SUDO_GID=" "SUDO_UID=0 SUDO_GID=0" "SUDO_UID=caller SUDO_GID=4343" \
+    "SUDO_UID=4242 SUDO_GID=" "SUDO_UID=4999 SUDO_GID=4343"; do
+    # shellcheck disable=SC2086  # two assignments
+    run pull-voice-models STUB_UID=0 $who
+    check "root, $who: the Whisper model is not downloaded" eval \
+        '[ "$RC" -eq 0 ] && not_logged "hf " && not_logged "download-as" && not_logged "--init-groups"'
+    check "...it says so, and the voices are there" eval \
+        'has "not downloading the Whisper model as root" && has "Whisper: not downloaded" && hasnt "cached (large-v3" && voices_there'
+    [[ $who == SUDO_UID=4999* ]] || check "...and no owner step on the cache" chowns 0
+done
+rm -rf "$DATA"
+run pull-voice-models "${SUDOER[@]}"
+check "under sudo, the download runs with the ids of the caller" eval \
+    'logged "setpriv --reuid 4242 --regid 4343 --init-groups" && logged "download-as another HOME=$WORK/caller-home"'
+check "...into the cache the container reads" logged "hf Systran/faster-whisper-large-v3 cache=$H"
+run pull-voice-models "${SUDOER[@]}" STUB_NO_HUB=1
+check "...and a venv that has to be made is under that HOME" \
+    logged "venv-download $WORK/caller-home/.local/share/beta-forge/hf-venv/bin/python"
+run pull-voice-models "${SUDOER[@]}" STUB_NO_HUB=1 "HF_VENV=$WORK/named-venv"
+check "...unless HF_VENV names one" logged "venv-download $WORK/named-venv/bin/python"
+run pull-voice-models
+check "not root: the download runs as it is" eval \
+    '[ "$RC" -eq 0 ] && logged "download-as HOME=$WORK/home" && not_logged "--init-groups"'
+[ "$(id -u)" -eq 0 ] || {
+    run pull-voice-models SUDO_UID=4242 SUDO_GID=4343
+    check "...also under sudo -u" eval '[ "$RC" -eq 0 ] && logged "download-as HOME=$WORK/home" && not_logged "--init-groups"'
+}
+mkdir -p "$WORK/here"; stray "$WORK/here"; rm -f "$WORK/stray-ran"
+pushd "$WORK/here" > /dev/null || exit 1
+run pull-voice-models "${SUDOER[@]}" "PATH=.:$STUB:$PATH" "STUB_SECURE_PATH=$STUB:/usr/bin:/bin"
+popd > /dev/null || exit 1
+check "the caller's download needs a setpriv with an absolute path too" eval \
+    '[ "$RC" -eq 1 ] && has "no setpriv with an absolute path" && [ ! -e "$WORK/stray-ran" ] && not_logged "hf "'
 run pull-voice-models "${SUDOER[@]}" STUB_FIND_FAIL=1
 check "a search that fails: one line, and the download goes on" eval \
     '[ "$RC" -eq 0 ] && has "NOTE: could not check $H for files of root." && logged "hf Systran/faster-whisper-large-v3 cache=$H"'
@@ -719,10 +802,14 @@ run setup-phase08 SUDO_UID= SUDO_GID=
 if [ "$(id -u)" != 0 ]; then
     check "the folders belong to the user" logged "sudo chown -R $(id -u):$(id -g) $N8N_DIRS"
 fi
-run setup-phase08 SUDO_UID=1234 SUDO_GID=1235
+run setup-phase08 STUB_UID=0 SUDO_UID=1234 SUDO_GID=1235
 check "under sudo, the folders belong to the user behind it" logged "sudo chown -R 1234:1235 $N8N_DIRS"
-run setup-phase08 SUDO_UID=0 SUDO_GID=0
+run setup-phase08 STUB_UID=0 SUDO_UID=0 SUDO_GID=0
 check "as plain root, ownership is left alone" not_logged "sudo chown"
+if [ "$(id -u)" != 0 ]; then
+    run setup-phase08 SUDO_UID=1234 SUDO_GID=1235
+    check "under sudo -u, the folders belong to the user of the run" logged "sudo chown -R $(id -u):$(id -g) $N8N_DIRS"
+fi
 printf 'WORKSTATION_HOST=box.example\n' > "$COPY/docker/.env"
 run setup-phase08
 check "again, with a host in docker/.env: exit 0" [ "$RC" -eq 0 ]
@@ -848,7 +935,8 @@ cat > "$S/mc" <<'EOF'
 #!/usr/bin/env bash
 echo "mc $*" >> "$STUB_LOG"
 case "$1 ${2:-}" in
-    "alias ls") exit "${STUB_ALIAS_RC:-0}" ;;
+    "alias ls") [ "${STUB_ALIAS_RC:-0}" != 0 ] || echo '{"status":"success","alias":"local","accessKey":"admin"}'
+        exit "${STUB_ALIAS_RC:-0}" ;;
     "alias set") cat > /dev/null ;;
 esac
 EOF

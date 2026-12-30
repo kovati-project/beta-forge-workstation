@@ -203,7 +203,7 @@ sk-kovati-xxxxxxxxxxxxxxxxxxxx
 
 **[Built]**
 
-**Revoke button:** `DELETE /api/keys/{name}` — confirmation dialog first. **[Built]**
+**Revoke button:** `DELETE /api/keys/{name}` — confirmation dialog first. **[Built]** While sign-in is on the API refuses (409) the last admin key, except to an Authentik admin.
 
 ---
 

@@ -36,6 +36,7 @@ trap 'exit 130' INT
 # before 5.0, which has no EPOCHREALTIME, falls back to it.
 docker_now() { local t=${1:-$SECONDS.000000}; DOCKER_NOW=${t//[!0-9]/}; }
 
+unset DOCKER_SOFT     # only a caller in this script may set it, not the environment
 docker() {
     docker_now "${EPOCHREALTIME:-}"
     local rc=0 started=$DOCKER_NOW
