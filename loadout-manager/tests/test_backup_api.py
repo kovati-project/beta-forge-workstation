@@ -748,3 +748,42 @@ def test_delete_when_the_backup_folder_is_missing(api):
     r = api.client.delete("/api/backup/20261001-020000")
     assert r.status_code == 503     # not "not found": nothing can be told
     assert r.json() == {"detail": {"message": api.backup.DELETE_MISSING}}
+
+
+# ── found unnoticed by mutation-pass-5 ───────────────────────────────────────
+
+class _TimesOutLater(_SlowProc):
+    """`docker run` that has printed its first line, then fails with a
+    TimeoutError of its own: not the silence before the first line."""
+
+    async def wait(self):
+        raise TimeoutError()
+
+
+@pytest.mark.anyio
+async def test_a_timeout_after_the_first_line_is_not_called_no_sign_of_life(api, monkeypatch):
+    gate, stopped = asyncio.Event(), []
+    gate.set()
+
+    async def fake_exec(*argv, **kwargs):
+        return _TimesOutLater(gate, b"=== AI Workstation Backup ===\n")
+
+    async def stop(proc):
+        stopped.append(proc)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(api.backup.secrets_api, "stop_process", stop)
+    await api.backup.run_backup_now()
+    await asyncio.wait_for(api.backup._job_task, 10)
+    job = (await api.backup.get_backup_job())["job"]
+    assert job["status"] != "success" and "No sign of life" not in (job["result"] or "")
+    assert len(stopped) == 1 and not api.backup._run_lock.locked()
+
+
+@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "I/O error")])
+def test_delete_when_the_backup_folder_cannot_be_read(api, monkeypatch, error):
+    def unreadable(backup_id):
+        raise error
+    monkeypatch.setattr(api.backup, "_why_not_delete", unreadable)
+    r = api.client.delete("/api/backup/20261001-020000")
+    assert r.status_code == 503
+    assert r.json() == {"detail": {"message": api.backup.DELETE_UNREADABLE}}
