@@ -800,6 +800,7 @@ async def update_all_services():
     if _stack_lock.locked():
         raise errors.busy("A stack update or rollback is already running; try again when it finishes")
     secrets_api.refuse_if_env_pending()     # nothing pulled either, as in update.sh
+    secrets_api.refuse_if_env_unreadable()
 
     # Not locked and nothing awaited since the check: acquire() returns at once.
     await _stack_lock.acquire()
@@ -1024,6 +1025,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {service} not found")
     compose_file, svc, container = entry["compose_file"], entry["name"], entry["container"]
     secrets_api.refuse_if_env_pending()
+    secrets_api.refuse_if_env_unreadable()
     if (compose_file, svc) in REPORT_ONLY.values():
         raise HTTPException(status_code=409, detail=_database_rollback_steps(container, compose_file, svc))
     owner = _lockstep_owner(compose_file, svc)

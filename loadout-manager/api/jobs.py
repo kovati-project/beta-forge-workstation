@@ -13,6 +13,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional, Set
 
+from .envfile import EnvUnreadableError
+
 logger = logging.getLogger(__name__)
 
 _tasks: Set["asyncio.Task"] = set()   # strong references: the loop keeps only weak ones
@@ -121,6 +123,8 @@ def launch(job: Job, work: Callable[[Job], Awaitable[None]],
         except Exception as e:
             # The text can name paths (#364): log it, keep it out of the stream.
             logger.exception("Run failed")
+            if isinstance(e, EnvUnreadableError):     # fixed text, nothing from the file
+                job.finish("fail", f"✗ {e}")
             job.finish("fail", f"✗ Error: {type(e).__name__}; see the loadout-manager log")
         finally:
             job.finish("fail", "✗ The run ended without a result")   # no-op if it finished

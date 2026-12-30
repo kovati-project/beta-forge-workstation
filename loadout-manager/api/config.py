@@ -15,9 +15,9 @@ except ImportError:
 from . import access as api_access
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_env,
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal,
                       reference_line, set_env_values)
-from .errors import DISK_FULL_ADVICE, disk_full, unavailable
+from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -68,12 +68,7 @@ async def _recreate_services(service_names: List[str]) -> List[Dict]:
 async def get_config() -> Dict:
     """Return all user-configurable settings (sensitive values masked). 503
     when docker/.env cannot be read."""
-    try:
-        env_vars = read_env(secrets_api.ENV_FILE)
-    except (OSError, UnicodeError) as e:
-        # the type only: the text of the error can quote the file
-        logger.error("Cannot read docker/.env (%s)", type(e).__name__)
-        raise unavailable("Cannot read docker/.env; see the loadout-manager log")
+    env_vars = read_env_or_503(secrets_api.ENV_FILE)
     result = []
     for category, key, description, sensitive, affects in CONFIG_SCHEMA:
         raw = env_vars.get(key, "")
@@ -125,7 +120,8 @@ def _write_value(key: str, value: str) -> None:
     form is filled with the value as docker/.env has it, so one that refers to a
     variable and comes back unchanged is left as it is."""
     env_file = secrets_api.ENV_FILE
-    if value == read_env(env_file).get(key) and reference_line(env_file, key):
+    # a 503 before anything is written when the file cannot be read
+    if value == read_env_or_503(env_file).get(key) and reference_line(env_file, key):
         return
     set_env_values(env_file, {key: literal(value)})
 

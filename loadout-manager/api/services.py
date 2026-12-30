@@ -795,6 +795,7 @@ async def _gated_start(name: str, report: Optional[progress.Report]) -> Dict:
         raise HTTPException(status_code=404, detail=f"Service {name} not found")
     _refuse_log_only(name)
     secrets_api.refuse_if_env_pending()     # before the opt-out list is read from it
+    secrets_api.refuse_if_env_unreadable()
     optional_services.refuse_if_opted_out(_ENV_FILE, _compose_service(name))
     await _lookup(f"Starting {name}", get_client)       # before anything is claimed
     gate = _gpu_gate(name, "starting")

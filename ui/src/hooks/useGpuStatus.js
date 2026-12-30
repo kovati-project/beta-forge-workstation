@@ -40,7 +40,9 @@ export function useGpuStatus() {
     } catch (error) {
       if (!active()) return;
       console.error('Failed to fetch GPU status:', error);
-      setStatusError(error.message || 'GET /status failed', UNREACHABLE);
+      // a 200 whose body is not JSON is an answer, not "unreachable"
+      const shown = failureLine(await readFailure(error), UNREACHABLE);
+      if (active()) setStatusError(error.message || 'GET /status failed', shown);
     }
   }, switching ? STATUS_POLL_SWITCHING_MS : STATUS_POLL_MS);
 

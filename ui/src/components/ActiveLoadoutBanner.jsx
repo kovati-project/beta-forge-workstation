@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
-import { apiError, busyText } from '../utils/apiErrors';
+import { apiError, asSentence, busyText } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { LoadoutError } from './LoadoutError';
@@ -73,7 +73,7 @@ export function ActiveLoadoutBanner() {
 
   // The /status poll is failing: what the banner shows is from the last good one.
   const stale = state.statusError ? (
-    <Unavailable what="active loadout refresh" reason={`${state.statusError}. This is the last status received.`} />
+    <Unavailable what="active loadout refresh" reason={`${asSentence(state.statusError)} This is the last status received.`} />
   ) : null;
 
   // Checked first: a switch from "no profile" (or a stop) is still a switch.
@@ -103,7 +103,7 @@ export function ActiveLoadoutBanner() {
   if (!state.activeProfile && state.statusError) {
     return (
       <div className="loadout-banner loadout-banner-empty">
-        <Unavailable what="active loadout" reason={`${state.statusError}. Retrying.`} />
+        <Unavailable what="active loadout" reason={`${asSentence(state.statusError)} Retrying.`} />
       </div>
     );
   }

@@ -7,6 +7,7 @@ import { useSeen } from '../hooks/useSeen';
 import { LiveStatus } from './LiveStatus';
 import { Tag } from './Tag';
 import { Unavailable } from './Unavailable';
+import { asSentence } from '../utils/apiErrors';
 import './AlertHistorySection.css';
 import './StackedAlerts.css';
 
@@ -50,7 +51,7 @@ export function AlertHistorySection() {
   const notice = error && (
     <Unavailable
       what="alert history"
-      reason={list ? `${error}. Showing the list read at ${new Date(list.readAt).toLocaleTimeString()}.` : error}
+      reason={list ? `${asSentence(error)} Showing the list read at ${new Date(list.readAt).toLocaleTimeString()}.` : error}
     />
   );
 

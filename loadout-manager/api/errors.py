@@ -25,11 +25,14 @@ handlers (the access middleware) use ``error_response``.
 ``unavailable(message)`` is the 503 a route raises when the thing it reports on
 cannot be read (Authentik, Langfuse, Prometheus, Docker). These routes used to
 answer 200 ``{"available": false, "reason": ...}``.
+``read_env_or_503(path)`` is that 503 for docker/.env (no permission, not
+UTF-8, an I/O error), with the same fixed text on every route that reads it.
 """
 
 import errno
 import logging
 from http import HTTPStatus
+from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -38,7 +41,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .envfile import PENDING_COMMAND, EnvPendingError, EnvUncheckedError
+from .envfile import (ENV_UNREADABLE, PENDING_COMMAND, EnvPendingError, EnvUncheckedError,
+                      EnvUnreadableError, read_env, refuse_pending)
 
 logger = logging.getLogger(__name__)
 
@@ -143,6 +147,27 @@ def unavailable(message: str, **extra: Any) -> HTTPException:
     return HTTPException(status_code=503, detail=error_body(message, **extra))
 
 
+def env_unreadable(path: Path, error: Exception) -> HTTPException:
+    """The 503 for a docker/.env that cannot be read (``error``: the OSError or
+    UnicodeError of reading it), or EnvPendingError (a 409) when an unfinished
+    write is why. Only the type is logged: the text of a UnicodeDecodeError
+    quotes bytes of the file, and an OSError's can name the path."""
+    logger.error("Cannot read docker/.env (%s)", type(error).__name__)
+    try:
+        refuse_pending(path)
+    except EnvUncheckedError:   # its directory cannot be read either: the same 503
+        pass
+    return unavailable(ENV_UNREADABLE)
+
+
+def read_env_or_503(path: Path) -> Dict[str, str]:
+    """envfile.read_env(path), or the 503 of env_unreadable when it cannot be read."""
+    try:
+        return read_env(path)
+    except (OSError, UnicodeError) as e:
+        raise env_unreadable(path, e) from None
+
+
 async def _http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     return JSONResponse(status_code=exc.status_code,
                         content=jsonable_encoder({"detail": normalize_detail(exc.detail, exc.status_code)}),
@@ -184,5 +209,6 @@ def install(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_exception)
     app.add_exception_handler(EnvPendingError, _env_pending)
     app.add_exception_handler(EnvUncheckedError, _env_unchecked)
+    app.add_exception_handler(EnvUnreadableError, _env_unchecked)
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(Exception, _unhandled)
