@@ -715,6 +715,30 @@ def test_rotate_all_that_can_no_longer_look_for_copies_says_what_was_rotated(
     assert "Too many" not in r.text and str(host.env_file.parent) not in r.text
 
 
+def test_rotate_all_gives_no_other_os_error_text(host, monkeypatch):
+    # the text of an OSError other than EnvUncheckedError names paths: the log has it
+    host.env_file.write_text(WHOLE)
+    from api import rotation_times
+    record, real = rotation_times.record_rotated, host.secrets.check_env_values
+
+    def cannot_read(path, keys):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    def then_fail(key):
+        monkeypatch.setattr(host.secrets, "check_env_values", cannot_read)
+        return record(key)
+
+    monkeypatch.setattr(host.secrets, "check_env_values", real)
+    monkeypatch.setattr(rotation_times, "record_rotated", then_fail)
+    r = host.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["rotated"]) == 1 and body["status"] == "partial"
+    assert body["failed"] and {f["detail"] for f in body["failed"]} == {
+        "An error; see the loadout-manager log"}
+    assert "Permission denied" not in r.text and str(host.env_file) not in r.text
+
+
 def test_a_settings_change_is_refused_and_not_saved(pending):
     r = pending.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "hf_fake_new"})
     _refused(r)
