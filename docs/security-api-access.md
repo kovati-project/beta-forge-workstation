@@ -849,6 +849,27 @@ added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
 
+### A schedule file that cannot be used
+
+The schedule is used as a whole or not at all. While the file cannot be read, is
+not a list of entries, or holds one entry that cannot be used, no scheduled switch
+runs, `GET /schedule` and the changes to it answer **503**, a loadout cannot be
+deleted, and the file is not changed. It is tried again about every 30 seconds.
+The Activity feed gets one entry when this begins, one when the reason changes and
+one when the file can be used again (or is gone). Restarts add none while the last
+of these is still in the feed. A read that fails after another reason was given
+adds none either, as a failing disk can alternate the two.
+`loadout_schedule_file_usable` is 0 meanwhile, and the
+[ScheduleFileUnusable](runbooks/alerts.md#schedulefileunusable) alert fires after
+5 minutes.
+
+An empty file counts as no scheduled switches. If the scheduler had entries the
+last time it looked, the Activity feed says the file is empty; this raises no
+alert.
+
+Damage, or a file that has been emptied, is noticed when loadout-manager starts,
+not while it is running with a schedule it has already read.
+
 ### A missed scheduled switch is reported, not run late
 
 The scheduler starts an entry only in its own minute. When loadout-manager was
