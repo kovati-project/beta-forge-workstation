@@ -741,7 +741,7 @@ docker logs --since 1h loadout-manager 2>&1 | grep 'schedule file' | tail -5
 
 Keep the damaged file before you change it:
 ```bash
-sudo cp -pn /data/loadout-manager/schedule.json /data/loadout-manager/schedule.json.damaged
+sudo cp -p /data/loadout-manager/schedule.json "/data/loadout-manager/schedule.json.damaged-$(date +%F-%H%M%S)"
 ```
 
 **Causes and fix:**
@@ -767,8 +767,8 @@ test -s ~/schedule.json && jq -e 'type == "array" and length > 0' ~/schedule.jso
   && sudo cp ~/schedule.json /data/loadout-manager/schedule.json && rm ~/schedule.json
 ```
 The entries are as they were at that run: remove any that you have deleted since.
-If the Activity feed already said that the file can be used again and the entries
-are wrong, run `docker restart loadout-manager` after copying (not while `/status`
+If the Activity feed already said that the file is empty or can be used again, and
+the entries are wrong, run `docker restart loadout-manager` after copying (not while `/status`
 shows a switch running): a file it has read is not read again.
 
 The file is read again about every 30 seconds, so a repaired one needs no restart:

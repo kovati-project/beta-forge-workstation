@@ -848,7 +848,8 @@ deleted, and the file is not changed. It is tried again about every 30 seconds.
 The Activity feed gets one entry when this begins, one when the reason changes and
 one when the file can be used again (or is gone). Restarts add none while the last
 of these is still in the feed. A read that fails after another reason was given
-adds none either, as a failing disk can alternate the two. `loadout_schedule_file_usable` is 0 meanwhile, and the
+adds none either, as a failing disk can alternate the two.
+`loadout_schedule_file_usable` is 0 meanwhile, and the
 [ScheduleFileUnusable](runbooks/alerts.md#schedulefileunusable) alert fires after
 5 minutes.
 
