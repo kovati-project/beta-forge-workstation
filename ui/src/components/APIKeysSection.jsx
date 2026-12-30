@@ -11,7 +11,7 @@ import { localTime } from '../utils/localTime';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { KEY_SCOPES as SCOPES, keyNotShown, keyTakenAfterUnconfirmed, keyUnconfirmed } from '../utils/keyScopes';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noAnswer } from '../utils/apiErrors';
 import { POLL_TIMEOUT_MS } from '../utils/poll';
 import { StaleList } from './StaleList';
 import './APIKeysSection.css';
@@ -106,7 +106,7 @@ export function APIKeysSection() {
       await reloadAndTell();
     } catch (error) {
       const taken = error.status === 409 && unsureNames.current.has(name);
-      if (error.unanswered || taken) {
+      if (noAnswer(error) || taken) {
         unsureNames.current.add(name);
         unconfirmed.current = true;
         unread.current = true;
@@ -147,7 +147,7 @@ export function APIKeysSection() {
       await revokeAPIKey(name);
       await reloadAndTell();
     } catch (error) {
-      if (error.unanswered) {
+      if (noAnswer(error)) {
         unread.current = true;
         notify(errorNotice(`revoking API key "${name}"`, error), { kind: 'warning' });
         await reloadAndTell();

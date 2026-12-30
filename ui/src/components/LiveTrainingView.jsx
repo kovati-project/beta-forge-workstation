@@ -7,7 +7,7 @@ import { useLogStream } from '../hooks/useTraining';
 import { useConfirmedStreamNews } from '../hooks/useStreamAnnouncement';
 import { LiveStatus } from './LiveStatus';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noticeKind } from '../utils/apiErrors';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
@@ -52,8 +52,8 @@ export function LiveTrainingView({ mode, config, onStop }) {
       // 501: the API cannot stop jobs, so the run goes on. The view stays open:
       // closing it would look like a stop.
       const refused = error.status === 501 ? `The run was not stopped. ${error.message}` : null;
-      setExportError(refused ?? `Stop failed: ${error.message}`);
-      notifyIfGone(refused ?? errorNotice('stopping training', error), { kind: 'error' });
+      setExportError(refused ?? errorNotice('stopping training', error, 'Stop failed'));
+      notifyIfGone(refused ?? errorNotice('stopping training', error), { kind: refused ? 'error' : noticeKind(error) });
     } finally {
       setStopping(false);
     }

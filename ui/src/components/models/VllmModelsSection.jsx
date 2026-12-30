@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useId } from 'react';
 import { getVllmLocalModels, activateVllmModel } from '../../utils/resourcesAPI';
+import { errorNotice, noAnswer, noticeKind } from '../../utils/apiErrors';
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
@@ -90,9 +91,12 @@ export function VllmModelsSection({ refreshKey, dl }) {
       setLoaded((l) => ({ ...l, [slot]: modelName }));
       await loadVllm(true);
     } catch (e) {
-      const message = `${modelName} → ${SLOT_LABELS[slot] || slot}: ${e.message}`;
-      setLoadError(message);
-      notifyIfGone(`Load failed: ${message}`, { kind: 'error' });
+      const target = `${modelName} → ${SLOT_LABELS[slot] || slot}`;
+      // No answer: it may be loading; the slots read below say.
+      const said = errorNotice(`loading ${target}`, e, `Load failed: ${target}`);
+      setLoadError(said);
+      notifyIfGone(said, { kind: noticeKind(e) });
+      if (noAnswer(e)) await loadVllm(true);
     } finally {
       setActivating(null);
       setLoadingModel(null);
@@ -132,7 +136,7 @@ export function VllmModelsSection({ refreshKey, dl }) {
 
       {/* In /data/models/vllm: downloaded or registered */}
       <div className="vllm-subsection-label">Ready for vLLM</div>
-      {loadError && <div className="error-message" role="alert">Load failed: {loadError}</div>}
+      {loadError && <div className="error-message" role="alert">{loadError}</div>}
       {/* Load only repoints the slot link, which vLLM reads when it starts. */}
       <LiveStatus className="local-note">
         {loadedSlots.length > 0 && (

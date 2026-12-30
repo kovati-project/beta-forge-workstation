@@ -19,15 +19,18 @@ export async function fetchWithProgress(url, init, onProgress) {
   if (!res.headers?.get('content-type')?.startsWith('text/event-stream')) return res;
 
   let result = null;
+  // The request got through; its answer did not: it may have been done
+  // (`unanswered`, apiErrors.js noAnswer).
+  const lost = (cause) => Object.assign(new Error(CONNECTION_LOST, { cause }), { unanswered: true });
   try {
     await readSSE(res, (line, event) => {
       if (event === 'result') result = JSON.parse(line);
       else onProgress(line);
     });
   } catch (error) {
-    if (!result) throw new Error(CONNECTION_LOST, { cause: error });
+    if (!result) throw lost(error);
   }
-  if (!result) throw new Error(CONNECTION_LOST);
+  if (!result) throw lost();
   return new Response(JSON.stringify(result.body ?? { detail: result.detail }), {
     status: result.status,
     headers: { 'Content-Type': 'application/json' },

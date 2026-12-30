@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
-import { apiError, busyText } from '../utils/apiErrors';
+import { apiError, asSentence, busyText, errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import { ProfileCard } from './ProfileCard';
 import { LoadoutEditor } from './LoadoutEditor';
 import { Btn } from './Btn';
@@ -48,7 +48,7 @@ function LoadFailed({ reason, onRetry, onFocusLeaves }) {
   };
   return (
     <div className="profile-grid-error" ref={box}>
-      <div className="error-message">⚠ Failed to load loadouts: {reason}.</div>
+      <div className="error-message">⚠ Failed to load loadouts: {asSentence(reason)}</div>
       <div className="profile-grid-error-retry">
         <span>This is tried again automatically {every(LOADOUTS_POLL_MS)}.</span>
         <RefreshButton retry what="loadouts" refreshing={retrying} onClick={retry} />
@@ -101,7 +101,9 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
         await deleteLoadout(profile.name);
         await onChanged?.(); // busy until the card is gone: a second DELETE would be a 404
       } catch (e) {
-        notify(`Could not delete: ${e.message}`, { kind: 'error' });
+        notify(errorNotice(`deleting loadout "${profile.name}"`, e, 'Could not delete'), { kind: noticeKind(e) });
+        // No answer: it may be gone. The list says.
+        if (noAnswer(e)) await onChanged?.();
       }
     });
   };
@@ -153,10 +155,15 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
         const error = await apiError(response, `HTTP ${response.status}`);
         const busy = busyText(error);
         if (busy) notify(busy, { kind: 'warning' });
-        else notify(`Failed to activate loadout: ${error.message}`, { kind: 'error' });
+        // a gateway's 502/504 is no answer either
+        else {
+          notify(errorNotice(`activating loadout "${profileName}"`, error, 'Failed to activate loadout'),
+            { kind: noticeKind(error) });
+        }
       }
     } catch (e) {
-      notify(`Error activating loadout: ${e.message}`, { kind: 'error' });
+      // No answer: the switch may have started; the /status poll shows it if so.
+      notify(errorNotice(`activating loadout "${profileName}"`, e, 'Error activating loadout'), { kind: noticeKind(e) });
     }
   };
 

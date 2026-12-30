@@ -13,7 +13,7 @@ import { useInFlight } from '../hooks/useInFlight';
 import { useApp } from '../context/useApp';
 import { copyText } from '../utils/clipboard';
 import { withService } from '../utils/serviceActions';
-import { busyText } from '../utils/apiErrors';
+import { busyText, errorNotice, noticeKind } from '../utils/apiErrors';
 import './MCPServersSection.css';
 
 // None of the four is published on the host (#138, #164): they are reachable by
@@ -162,7 +162,10 @@ export function MCPServersSection() {
         console.error('Toggle failed:', error);
         const busy = busyText(error, name);
         if (busy) notify(busy, { kind: 'warning' });
-        else notify(`Failed to ${start ? 'start' : 'stop'} ${name}: ${error.message}`, { kind: 'error' });
+        else {
+          notify(errorNotice(`${start ? 'starting' : 'stopping'} ${name}`, error, `Failed to ${start ? 'start' : 'stop'} ${name}`),
+            { kind: noticeKind(error) });
+        }
       } finally {
         await refresh();
         serviceActionEnded(name);

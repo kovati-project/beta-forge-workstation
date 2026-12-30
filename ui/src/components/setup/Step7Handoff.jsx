@@ -13,7 +13,7 @@ import { usePoll } from '../../hooks/usePoll';
 import { STATUS_POLL_MS, STATUS_POLL_SWITCHING_MS } from '../../hooks/useGpuStatus';
 import { setupAPI, clearWizardState } from '../../utils/setupAPI';
 import { withBase } from '../../utils/basePath';
-import { busyText, errorNotice } from '../../utils/apiErrors';
+import { busyText, errorNotice, noAnswer, noticeKind } from '../../utils/apiErrors';
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
 import { BusyButton } from '../BusyButton';
@@ -67,9 +67,11 @@ function LoadoutHandoff({ profile }) {
       await refresh();
     } catch (err) {
       const busy = busyText(err);
-      setStartError({ message: err.message, busy });
+      // No answer: the switch may have started; the status read below says so.
+      setStartError({ message: errorNotice(`starting ${profile}`, err, `Could not start ${profile}`), busy });
       notifyIfGone(busy ? `"${profile}" was not started. ${busy}` : errorNotice(`starting "${profile}"`, err),
-        { kind: busy ? 'warning' : 'error' });
+        { kind: busy ? 'warning' : noticeKind(err) });
+      if (noAnswer(err)) refresh();
       // Refused for something else that is running: read the status now, to say so.
       if (busy) refresh();
     } finally {
@@ -127,7 +129,7 @@ function LoadoutHandoff({ profile }) {
         <LiveStatus className="step-busy">{whyNot || (canStart ? startError?.busy : null)}</LiveStatus>
       </div>
       {startError && !startError.busy && (
-        <div className="step-error" role="alert">Could not start {profile}: {startError.message}</div>
+        <div className="step-error" role="alert">{startError.message}</div>
       )}
     </div>
   );

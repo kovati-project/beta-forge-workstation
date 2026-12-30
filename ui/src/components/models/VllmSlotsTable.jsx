@@ -4,7 +4,7 @@ import { LiveStatus } from '../LiveStatus';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useApp } from '../../context/useApp';
 import { withService } from '../../utils/serviceActions';
-import { apiError, asSentence, busyText } from '../../utils/apiErrors';
+import { apiError, asSentence, busyText, errorNotice, noAnswer } from '../../utils/apiErrors';
 import { SLOT_LABELS, SLOT_TO_SERVICE } from '../../utils/models';
 
 // /status env_write_pending as it is now; `lastPolled` when it cannot be read
@@ -84,7 +84,10 @@ export function VllmSlotsTable({ vllmData, onRestart }) {
           const why = e.action ? `${e.action} failed: ${e.message}` : e.message;
           // Not "has not been started": whoever holds the service may be starting it.
           const left = stopped ? ` This restart stopped ${svc} but did not start it.` : '';
-          fail(busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, Boolean(busy));
+          // No answer to the stop or the start: it may have been done.
+          const doing = stopped ? `starting ${svc} again after stopping it` : `stopping ${svc} to restart it`;
+          if (!busy && noAnswer(e)) fail(errorNotice(doing, e));
+          else fail(busy ? (left ? asSentence(busy) + left : busy) : `Restart of ${svc} failed: ${why}`, Boolean(busy));
         } finally {
           await refreshServices();
           serviceActionEnded(svc);

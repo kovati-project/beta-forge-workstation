@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
 import { keyAccess, keyNotShown, keyTakenAfterUnconfirmed, keyUnconfirmed } from '../utils/keyScopes';
 import { useDialogs } from './useDialogs';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noAnswer } from '../utils/apiErrors';
 
 // The generate form and revoke of Admin > API Keys. Called by AdminPanel, not by
 // the section: the new key, shown only once, stays when another tab is shown.
@@ -57,7 +57,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
       setNewKeyName('');
     } catch (err) {
       const taken = err.status === 409 && unsureNames.current.has(name);
-      if (err.unanswered || taken) {
+      if (noAnswer(err) || taken) {
         unsureNames.current.add(name);
         const said = (taken ? keyTakenAfterUnconfirmed : keyUnconfirmed)(name, err);
         failKeyForm(said, true);
@@ -86,7 +86,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
         setApiKeys(prev => prev.filter(k => k.name !== name));
       } catch (err) {
         const said = errorNotice(`revoking API key "${name}"`, err);
-        if (err.unanswered) {
+        if (noAnswer(err)) {
           notify(said, { kind: 'warning' }); // amber, here or on another page
           readKeysAgain();
         } else {

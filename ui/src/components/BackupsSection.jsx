@@ -13,6 +13,7 @@ import {
   FUTURE_NOTE,
 } from '../utils/backupStatus';
 import { settle, reasonOf } from '../utils/settle';
+import { errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import { useBackupRun } from '../hooks/useBackupRun';
 import { useDialogs } from '../hooks/useDialogs';
 import { useInFlight } from '../hooks/useInFlight';
@@ -160,8 +161,11 @@ export function BackupsSection({ isAppliance }) {
         setError(null);
         await reload();
       } catch (err) {
-        setError(`Failed to delete backup: ${err.message}`);
-        notifyIfGone(`Failed to delete the backup from ${backup.date || backup.id}: ${err.message}`, { kind: 'error' });
+        const from = `the backup from ${backup.date || backup.id}`;
+        setError(errorNotice(`deleting ${from}`, err, 'Failed to delete backup'));
+        notifyIfGone(errorNotice(`deleting ${from}`, err, `Failed to delete ${from}`), { kind: noticeKind(err) });
+        // No answer: it may be gone. The list says.
+        if (noAnswer(err)) await reload();
       }
     });
   };

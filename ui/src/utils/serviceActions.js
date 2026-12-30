@@ -54,7 +54,10 @@ async function withIdleTimeout(fn, onLine) {
     });
   } catch (error) {
     if (!abort.signal.aborted) throw error;
-    throw new Error(NO_ANSWER, { cause: error });
+    // as in utils/saveLimit.js: it may have been done (apiErrors.js noAnswer)
+    const unknown = new Error(NO_ANSWER, { cause: error });
+    unknown.unanswered = true;
+    throw unknown;
   } finally {
     clearTimeout(timer);
   }

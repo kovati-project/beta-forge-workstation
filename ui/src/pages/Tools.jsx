@@ -5,7 +5,7 @@ import { ServiceGroup } from '../components/ServiceGroup';
 import { ServicesNotice } from '../components/ServicesNotice';
 import { LiveStatus } from '../components/LiveStatus';
 import { displayGroups } from '../utils/serviceRegistry';
-import { apiError, busyText, isBusyRefusal } from '../utils/apiErrors';
+import { apiError, busyText, errorNotice, isBusyRefusal, noticeKind } from '../utils/apiErrors';
 import { TOOLS_RESTART, runPageAction, withService } from '../utils/serviceActions';
 import { operationsAPI } from '../utils/operationsAPI';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
@@ -40,8 +40,9 @@ export function Tools() {
       tone = 'warn';
       text = busyText(failure, name);
     } else {
+      // no answer: it may have been restarted (the list read below says how it is)
       tone = 'fail';
-      text = `Error restarting ${name}: ${failure.message}`;
+      text = errorNotice(`restarting ${name}`, failure);
     }
     // A failure the user's click delivered is an alert (as useDeliveredFailure
     // decides it); one that finished while the page was not shown is page content.
@@ -83,10 +84,11 @@ export function Tools() {
         setError(null);
       } catch (err) {
         const busy = busyText(err, serviceName);
-        const text = busy || `Error ${shouldStart ? 'starting' : 'stopping'} ${serviceName}: ${err.message}`;
+        // No answer: it may have been done; the list read below shows its state.
+        const text = busy || errorNotice(`${shouldStart ? 'starting' : 'stopping'} ${serviceName}`, err);
         setError({ text, busy: Boolean(busy) });
         // A start or stop can take minutes: say it after a page change too.
-        notifyIfGone(text, { kind: busy ? 'warning' : 'error' });
+        notifyIfGone(text, { kind: busy ? 'warning' : noticeKind(err) });
       } finally {
         // Back to what the server says: fetch the list, then drop the pending
         // status (either way, so a failed action is never stuck on "starting").

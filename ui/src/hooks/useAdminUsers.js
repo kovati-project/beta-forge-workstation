@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { adminAPI } from '../utils/adminAPI';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import { useDialogs } from './useDialogs';
 
 const EMPTY_USER = { username: '', email: '', password: '', groups: [] };
@@ -101,8 +101,12 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       if (createForm.isCurrent(form)) closeCreateUser();
       else notify(`User ${username} was created.`);
     } catch (err) {
-      if (createForm.isCurrent(form)) setUserFormError(err.message);
-      else notify(`Could not create user ${username}: ${err.message}`, { kind: 'error' });
+      // No answer: the user may exist; the list read again says.
+      const unknown = noAnswer(err);
+      const said = errorNotice(`creating user ${username}`, err, `Could not create user ${username}`);
+      if (createForm.isCurrent(form)) setUserFormError(unknown ? said : err.message);
+      else notify(said, { kind: noticeKind(err) });
+      if (unknown) await reloadAndTell();
     } finally {
       sentForms.current.delete(form);
       setCreatingForm(cur => (cur === form ? null : cur));
@@ -157,12 +161,12 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
       unsureFields.current.set(pk, Object.keys(payload));
       // Not known whether it was saved: an amber notice, which stays when the
       // reload below cannot read the users and takes the form away.
-      if (err.unanswered) notify(errorNotice(`saving user ${username}`, err), { kind: 'warning' });
+      if (noAnswer(err)) notify(errorNotice(`saving user ${username}`, err), { kind: 'warning' });
       else if (editForm.isCurrent(form)) setEditError(err.message);
       else notify(`Could not save user ${username}: ${err.message}`, { kind: 'error' });
       // Part of it was, or may have been, stored: read the users back, or the form
       // opened again shows the old values and its next save would undo it.
-      if (err.partlySaved || err.unanswered) await reloadAndTell();
+      if (err.partlySaved || noAnswer(err)) await reloadAndTell();
     } finally {
       savingUsers.current.delete(pk);
       setSavingForm(cur => (cur === form ? null : cur));
@@ -182,7 +186,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         setUsers(prev => prev.filter(u => (u.pk || u.id) !== userId));
       } catch (err) {
         const said = errorNotice(`deleting user ${username}`, err);
-        if (err.unanswered) {
+        if (noAnswer(err)) {
           notify(said, { kind: 'warning' });
           await reloadAndTell();
         } else {
@@ -208,7 +212,7 @@ export function useAdminUsers({ users, setUsers, deleting, setError, reloadAndTe
         await reloadAndTell();
       } catch (err) {
         const said = errorNotice(`${doing} ${user.username}`, err);
-        if (err.unanswered) {
+        if (noAnswer(err)) {
           notify(said, { kind: 'warning' });
           await reloadAndTell();
         } else {

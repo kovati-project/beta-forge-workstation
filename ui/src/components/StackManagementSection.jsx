@@ -11,7 +11,7 @@ import { useImageUpdate } from '../hooks/useImageUpdate';
 import { useLiveRegionReady } from '../hooks/useLiveRegionReady';
 import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
-import { busyText, isBusyRefusal, namingService } from '../utils/apiErrors';
+import { busyText, errorNotice, isBusyRefusal, namingService, noAnswer } from '../utils/apiErrors';
 import { ManualUpdates } from './ManualUpdates';
 import './StackManagementSection.css';
 import './StackedAlerts.css';
@@ -104,10 +104,12 @@ export function StackManagementSection({ isAppliance }) {
       text = busyText(failure, name);
     } else {
       tone = 'error';
-      text = `Rollback failed: ${namingService(name, failure.message)}`;
+      text = noAnswer(failure) ? errorNotice(`rolling back ${name}`, failure)
+        : `Rollback failed: ${namingService(name, failure.message)}`;
     }
     setRollbackResults((prev) => [...prev, { id, tone, text: text + lateNote(outcome, late) }]);
-    if (!failure) await reloadAndTell();
+    // With no answer it may have been rolled back: the images read again say.
+    if (!failure || noAnswer(failure)) await reloadAndTell();
   });
   const rollingBack = (serviceName) => isPageActionRunning(rollbacks, 'rollback', serviceName);
 
