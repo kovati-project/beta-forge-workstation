@@ -10,13 +10,16 @@ Usage: python3 scripts/tests/test_ingest_documents.py      (exit 0 = all passed)
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import types
 import unicodedata
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +36,10 @@ class Store:
 
     def __init__(self):
         self.data = {}
+        self.missing = set()  # collections that were never created
+
+    def collection_exists(self, name):
+        return name not in self.missing
 
     def upsert(self, collection_name, points):
         coll = self.data.setdefault(collection_name, {})
@@ -40,11 +47,11 @@ class Store:
             coll[p.id] = p
 
     def delete(self, collection_name, points_selector):
-        source, index = points_selector.filter.must
+        [source] = points_selector.filter.must
+        keep = {i for c in points_selector.filter.must_not or [] for i in c.has_id}
         coll = self.data.get(collection_name, {})
         for pid, p in list(coll.items()):
-            if (p.payload[source.key] == source.match.value
-                    and p.payload[index.key] >= index.range.gte):
+            if p.payload[source.key] == source.match.value and pid not in keep:
                 del coll[pid]
 
     def count(self, collection):
@@ -102,10 +109,10 @@ def load(store):
     requests = types.ModuleType("requests")
     requests.get, requests.post = fake_get, fake_post
     client = types.ModuleType("qdrant_client")
-    client.QdrantClient = lambda url: store
+    client.QdrantClient = lambda url, timeout: store
     models = types.ModuleType("qdrant_client.models")
-    for name in ("FieldCondition", "Filter", "FilterSelector", "MatchValue",
-                 "PointStruct", "Range"):
+    for name in ("FieldCondition", "Filter", "FilterSelector", "HasIdCondition",
+                 "MatchValue", "PointStruct"):
         setattr(models, name, type(name, (Obj,), {}))
     with mock.patch.dict(sys.modules, {"requests": requests, "qdrant_client": client,
                                        "qdrant_client.models": models}):
@@ -120,6 +127,10 @@ def pypdf_stub(*pages):
     module.PdfReader = lambda path: Obj(
         pages=[Obj(extract_text=lambda text=text: text) for text in pages])
     return module
+
+
+class Hung(BaseException):
+    pass
 
 
 class IngestTest(unittest.TestCase):
@@ -530,6 +541,684 @@ class IngestTest(unittest.TestCase):
     def test_error_body_of_older_vllm(self):
         _, out = self.run_refused(refusal(400, {"object": "error", "message": "too long"}))
         self.assertIn("HTTP 400: too long\n", out)
+
+    # One bad file or name
+
+    def texts(self, collection="documents"):
+        return sorted(p.payload["text"] for p in self.store.data.get(collection, {}).values())
+
+    def write_bytes(self, name, data):
+        path = self.dir / name
+        path.write_bytes(data)
+        return str(path)
+
+    def no_hang(self, seconds=20):
+        """Fail, instead of waiting for ever, if a read blocks."""
+        def stop(*_):
+            raise Hung("the run hung")  # not an Exception: the script must not catch it
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, stop))
+        self.addCleanup(signal.setitimer, signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, seconds, 1)  # again, if it blocks again
+
+    def test_unexpected_error_fails_that_file_only_and_names_it(self):
+        real = self.ingest.chunk_text
+
+        def chunk(text):
+            if text == "big":
+                raise MemoryError
+            return real(text)
+
+        bad, good = self.write("a.md", "big"), self.write("b.md", "fine")
+        with mock.patch.object(self.ingest, "chunk_text", chunk):
+            rc, out = self.run_main(bad, good)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR {bad}: MemoryError", out)
+        self.assertEqual(self.texts(), ["fine"])
+
+    def test_answer_without_a_vector_fails_the_file_not_the_run(self):
+        for vector in (None, [], "text"):
+            answers = [response({"data": [{"embedding": vector}]}), fake_post("", None, 0)]
+            with mock.patch.object(self.ingest.requests, "post", mock.Mock(side_effect=answers)):
+                rc, out = self.run_main(self.write("a.md", "one"), self.write("b.md", "two"))
+            self.assertEqual(rc, 1, out)
+            self.assertIn("holds no embedding", out)
+            self.assertIn("b.md: 1 chunks", out)
+
+    def test_invalid_unicode_in_pdf_text_is_replaced_not_fatal(self):
+        path = self.write("a.pdf", "%PDF-1.7")
+        pages = pypdf_stub("lone \ud800 half, pair \ud83d\ude00")
+        with mock.patch.dict(sys.modules, {"pypdf": pages}):
+            rc, out = self.run_main(path, self.write("b.md", "other"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts(), ["lone \ufffd half, pair \U0001f600", "other"])
+        self.assertIn(f"NOTE {path}", out)
+
+    def test_name_that_is_not_utf8_fails_that_file_only(self):
+        (self.dir / "research").mkdir()
+        self.write(os.fsdecode(b"research/caf\xe9.md"), "one")
+        self.write("research/z.md", "two")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("caf\\udce9.md: the path is not valid UTF-8", out)
+        self.assertIn("1 file(s) or folder(s) not ingested", out)
+        self.assertEqual(self.texts("research"), ["two"])
+        out.encode()  # nothing in it that a terminal could not be sent
+
+    def test_names_cannot_change_the_output_but_stay_readable(self):
+        readable = "Gr\u00fc\u00dfe \U0001f468\u200d\U0001f469 10\u202fAM.md"
+        odd = "a\n  \u2713 odd name.md: 99 chunks\x1b[2J\u202e.md"
+        rc, out = self.run_main(self.write(readable, "one"), self.write(odd, "two"),
+                                str(self.dir / "gone\r.md"))
+        self.assertIn(f"\u2713 {readable}: 1 chunks\n", out)
+        self.assertIn("a\\n  \u2713 odd name.md: 99 chunks\\x1b[2J\\u202e.md: 1 chunks\n", out)
+        self.assertIn("gone\\r.md", out)
+        self.assertFalse(set("\x1b\r\u202e") & set(out), repr(out))
+        self.assertNotIn("\n  \u2713 odd name", out)
+
+    def test_output_in_an_encoding_without_the_name(self):
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="ascii")
+        path = self.write("\u00fc.md", "one")
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
+            self.ingest.main([path])
+        out.flush()
+        self.assertEqual(done.exception.code, 0)
+        self.assertIn(b"\\xfc.md: 1 chunks", raw.getvalue())
+
+    def test_point_ids_of_ordinary_paths_are_unchanged(self):
+        names = ["a.md", "Gr\u00fc\u00dfe \u00e9 \U0001f600.md"]
+        self.run_main(*[self.write(name, "one") for name in names])
+        self.assertEqual(
+            sorted(self.store.data["documents"]),
+            sorted(str(uuid.uuid5(uuid.NAMESPACE_URL, f"{(self.dir / name).resolve()}#0"))
+                   for name in names))
+
+    # What a directory run reads
+
+    def folder_with_outside(self):
+        (self.dir / "research" / "sub").mkdir(parents=True)
+        (self.dir / "outside").mkdir()
+        self.write("outside/other.md", "elsewhere")
+        self.write("research/sub/real.md", "real")
+        return self.dir / "research"
+
+    def test_links_out_of_the_folder_are_not_read(self):
+        research = self.folder_with_outside()
+        (research / "file.md").symlink_to(self.dir / "outside" / "other.md")
+        (research / "relative.md").symlink_to("../outside/other.md")
+        (research / "device.md").symlink_to(os.devnull)
+        (research / "within.md").symlink_to("sub/real.md")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(self.texts("research")), {"real"})
+        for name in ("file.md", "relative.md", "device.md"):
+            self.assertIn(f"SKIP link that leads outside the folder: {research / name}\n", out)
+
+    def test_linked_subfolders_are_named_and_not_followed(self):
+        research = self.folder_with_outside()
+        (research / "away").symlink_to(self.dir / "outside")
+        (research / "again").symlink_to("sub")
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts("research"), ["real"])
+        for name in ("away", "again"):
+            self.assertIn(f"SKIP linked folder, not followed: {research / name}\n", out)
+
+    def test_the_given_folder_may_be_a_link(self):
+        self.folder_with_outside()
+        (self.dir / "link").symlink_to("research")
+        rc, out = self.run_directories("link")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts("link"), ["real"])
+        self.assertNotIn("SKIP", out)
+
+    def test_pipes_are_skipped_without_waiting(self):
+        research = self.folder_with_outside()
+        os.mkfifo(research / "pipe.md")
+        (research / "to-pipe.md").symlink_to("pipe.md")
+        os.mkfifo(research / "pipe.bin")  # not an extension that is read: not mentioned
+        self.no_hang()
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts("research"), ["real"])
+        for name in ("pipe.md", "to-pipe.md"):
+            self.assertIn(f"SKIP not a regular file (pipe, socket or device): {research / name}\n",
+                          out)
+        self.assertNotIn("pipe.bin", out)
+
+    def test_named_pipe_is_refused_without_waiting(self):
+        os.mkfifo(self.dir / "pipe.md")
+        self.no_hang()
+        rc, out = self.run_main(str(self.dir / "pipe.md"))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pipe.md: not a regular file", out)
+
+    def test_named_link_may_lead_anywhere(self):
+        self.folder_with_outside()
+        (self.dir / "research" / "link.md").symlink_to(self.dir / "outside" / "other.md")
+        rc, out = self.run_main(str(self.dir / "research" / "link.md"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts(), ["elsewhere"])
+
+    def test_file_changed_after_it_was_checked(self):
+        research = self.folder_with_outside()
+        entry = research / "x.md"
+        check = self.ingest.skip_reason
+        for change, message in (
+            (lambda: os.mkfifo(entry), "x.md: not a regular file"),
+            (lambda: entry.symlink_to(self.dir / "outside" / "other.md"), "x.md: leads outside"),
+        ):
+            self.write("research/x.md", "was text")
+
+            def swap(filepath, root, change=change):
+                why = check(filepath, root)
+                if filepath == entry:
+                    entry.unlink()
+                    change()
+                return why
+
+            self.no_hang()
+            with mock.patch.object(self.ingest, "skip_reason", swap):
+                rc, out = self.run_directories("research")
+            self.assertEqual(rc, 1, out)
+            self.assertIn(message, out)
+            self.assertEqual(self.texts("research"), ["real"])
+            entry.unlink()
+
+    # Text decoding
+
+    def test_utf8_bom_and_utf16_with_bom_are_read(self):
+        text = "Gr\u00fc\u00dfe \U0001f600"
+        for name, data in (("a.md", b"\xef\xbb\xbf" + text.encode()),
+                           ("b.txt", b"\xff\xfe" + text.encode("utf-16-le")),
+                           ("c.py", b"\xfe\xff" + text.encode("utf-16-be")),
+                           ("d.html", text.encode("utf-16"))):
+            self.assertEqual(self.ingest.read_text(Path(self.write_bytes(name, data))), text, name)
+
+    def test_text_that_cannot_be_decoded_keeps_the_earlier_chunks(self):
+        russian = "\u041f\u0440\u0438\u0432\u0435\u0442, 7."
+        docx = b"PK\x03\x04\x14\x00\x06\x00word/document.xml" + bytes(range(256))
+        png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+        for name, data, message in (
+            ("ru.txt", russian.encode("cp1251"), "not UTF-8 text (byte 0); convert it"),
+            ("de.md", "M\u00fcller".encode("latin-1"), "e.g. with iconv"),
+            ("one-bad-byte.py", b"# fine\n# \xff\nx = 1\n", "not UTF-8 text (byte 9)"),
+            ("wide.txt", "text".encode("utf-16-le"), "binary file, or UTF-16 without"),
+            ("cut.txt", b"\xff\xfea", "not utf-16 text"),
+            ("utf32.txt", b"\xff\xfe\x00\x00t\x00\x00\x00", "binary file"),  # a UTF-16 BOM too
+            ("zeros.txt", bytes(3000), "binary file"),
+            ("report.docx", docx, "binary file"),
+            ("image.png", png, "binary file"),
+            ("photo.jpg", b"\xff\xd8\xff\xe0 no NUL here", "not UTF-8 text"),
+        ):
+            path = self.write(name, "earlier")
+            self.run_main(path, "--collection", name)
+            self.write_bytes(name, data)
+            rc, out = self.run_main(path, "--collection", name)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"ERROR {path}: ", out)
+            self.assertIn(message, out, name)
+            self.assertEqual(self.texts(name), ["earlier"], out)
+
+    def test_html_is_read_in_the_charset_it_declares(self):
+        russian = "\u041f\u0440\u0438\u0432\u0435\u0442"
+        for name, head, charset in (
+            ("a.html", '<meta charset="windows-1251">', "cp1251"),
+            ("b.htm", "<META HTTP-EQUIV=Content-Type CONTENT='text/html; charset=koi8-r'>", "koi8-r"),
+            ("c.xhtml", '<?xml version="1.0" encoding="iso-8859-5"?>', "iso-8859-5"),
+            ("d.html", '<!-- <meta charset="koi8-r"> --><meta charset=cp1251 />', "cp1251"),
+            ("e.html", '<meta charset="iso-2022-jp">', "iso-2022-jp"),  # all ASCII bytes
+        ):
+            word = "\u65e5\u672c" if charset == "iso-2022-jp" else russian
+            data = f"{head}<p>{word}</p>".encode(charset)
+            self.assertEqual(self.ingest.read_text(Path(self.write_bytes(name, data))).split(),
+                             [word], name)
+
+    def test_html_saved_as_utf8_with_an_older_label(self):
+        for label in ("iso-8859-1", "us-ascii", "utf-16", "utf8mb4"):
+            data = f'<meta charset="{label}"><p>M\u00fcller</p>'.encode()
+            text = self.ingest.read_text(Path(self.write_bytes("a.html", data)))
+            self.assertEqual(text.split(), ["M\u00fcller"], label)
+
+    def test_html_charset_that_cannot_be_used_is_refused(self):
+        for label, message in (("klingon", "unknown charset klingon"),
+                               ("rot13", "unknown charset rot13"),
+                               ("punycode", "unknown charset punycode")):
+            path = self.write_bytes("a.html", f'<meta charset="{label}">\u00e9'.encode("latin-1"))
+            rc, out = self.run_main(path)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(message, out)
+        self.assertEqual(self.store.count("documents"), 0)
+
+    def test_named_file_that_starts_as_a_pdf_is_read_as_one(self):
+        for name in ("notes.txt", "report", "page.html"):
+            with mock.patch.dict(sys.modules, {"pypdf": pypdf_stub("from the pdf")}):
+                path = self.write_bytes(name, b"%PDF-1.7\n\x00\xe2\xe3")
+                self.assertEqual(self.ingest.read_text(Path(path)), "from the pdf", name)
+
+    # Storing
+
+    def chunked(self, name, chunks, tag):
+        """A file of this many chunks, every word of it marked with tag."""
+        return self.write(name, " ".join(f"{tag}{i}" for i in range(448 * (chunks - 1) + 1)))
+
+    def versions(self):
+        """{chunk number: which version its text is from}."""
+        return {p.payload["chunk_index"]: p.payload["text"][:3] for p in self.points()}
+
+    def server(self, fails=lambda n: None):
+        """Stand in for the embedding server; fails(n): the error status of request n."""
+        sent = []
+
+        def post(url, json, timeout):
+            sent.append(json["input"][0])
+            status = fails(len(sent))
+            return vllm_error(status, "no") if status else fake_post(url, json, timeout)
+
+        patch = mock.patch.object(self.ingest.requests, "post", post)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sent
+
+    def one_point_batches(self):
+        patch = mock.patch.object(self.ingest, "BATCH_BYTES", 1)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_large_file_is_written_in_batches_below_qdrants_limit(self):
+        sizes, embedded, seen = [], [], []
+        real = self.store.upsert
+
+        def upsert(collection_name, points):
+            size = len(json.dumps([{"id": p.id, "vector": p.vector, "payload": p.payload}
+                                   for p in points]))
+            if size > 32 * 1024 * 1024:  # Qdrant's request limit
+                raise RuntimeError("JSON payload is larger than allowed")
+            sizes.append(size)
+            seen.append(len(embedded))
+            real(collection_name, points)
+
+        def post(url, json, timeout):
+            embedded.append(1)
+            return response({"data": [{"embedding": [-0.012345678901234567] * 768}]})
+
+        path = self.chunked("a.md", 2000, "new")
+        with mock.patch.object(self.store, "upsert", upsert), \
+                mock.patch.object(self.ingest.requests, "post", post):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.store.count("documents"), 2000)
+        self.assertGreater(len(sizes), 1)
+        self.assertLess(max(sizes), 9 * 1024 * 1024)
+        self.assertLess(seen[0], 2000)  # written before the rest was embedded
+
+    def test_chunk_that_fails_does_not_keep_the_old_text(self):
+        self.one_point_batches()
+        path = self.chunked("a.md", 4, "old")
+        other = self.write("b.md", "other")
+        self.run_main(path, other)
+        self.chunked("a.md", 3, "new")
+        for failing in (1, 2, 3):  # first, middle and last chunk
+            self.server(lambda n, failing=failing: 500 if n == failing else None)
+            rc, out = self.run_main(path)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("only 2 of 3 chunks embedded; run again", out)
+            want = {i: "new" for i in range(3) if i != failing - 1}
+            got = self.versions_of("a.md")
+            self.assertEqual(got, want, out)
+            self.assertEqual(self.versions_of("b.md"), {0: "oth"})
+
+    def versions_of(self, name):
+        return {p.payload["chunk_index"]: p.payload["text"][:3] for p in self.points()
+                if p.payload["filename"] == name}
+
+    def test_file_of_which_nothing_can_be_embedded_keeps_its_old_version(self):
+        path = self.chunked("a.md", 3, "old")
+        self.run_main(path)
+        self.chunked("a.md", 2, "new")
+        for status in (500, 400):
+            self.server(lambda n, status=status: status)
+            rc, out = self.run_main(path)
+            self.assertEqual(rc, 1, out)
+            self.assertIn("any earlier version of it was left as it was", out)
+            self.assertEqual(self.versions(), {0: "old", 1: "old", 2: "old"})
+
+    def test_failed_first_write_keeps_the_old_version(self):
+        path = self.chunked("a.md", 3, "old")
+        self.run_main(path)
+        self.chunked("a.md", 2, "new")
+        with mock.patch.object(self.store, "upsert", side_effect=RuntimeError("disk full")):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR writing {path} to Qdrant: disk full", out)
+        self.assertEqual(self.versions(), {0: "old", 1: "old", 2: "old"})
+
+    def test_run_cut_off_between_requests_is_put_right_by_the_next(self):
+        self.one_point_batches()
+        real = self.store.upsert
+
+        def cut_at_write(number):
+            """A store whose write of this number never arrives."""
+            writes = []
+
+            def upsert(collection_name, points):
+                writes.append(1)
+                if len(writes) == number:
+                    raise KeyboardInterrupt
+                real(collection_name, points)
+
+            return mock.patch.object(self.store, "upsert", upsert)
+
+        for cut, patch in (
+            ("before the delete",
+             mock.patch.object(self.store, "delete", side_effect=KeyboardInterrupt)),
+            ("at the second write", cut_at_write(2)),
+            ("at the third write", cut_at_write(3)),
+        ):
+            path = self.chunked("a.md", 5, "old")
+            self.run_main(path)
+            self.chunked("a.md", 3, "new")
+            with patch, self.assertRaises(KeyboardInterrupt):
+                self.run_main(path)
+            left = self.versions()
+            if cut != "before the delete":  # from the second write on, nothing old is left
+                self.assertEqual(set(left.values()), {"new"}, left)
+            rc, out = self.run_main(path)
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(self.versions(), {0: "new", 1: "new", 2: "new"}, cut)
+
+    def test_failed_later_write_says_how_far_it_got(self):
+        self.one_point_batches()
+        path = self.chunked("a.md", 3, "old")
+        self.run_main(path)
+        self.chunked("a.md", 3, "new")
+        real = self.store.upsert
+        answers = [real, mock.Mock(side_effect=RuntimeError("gone"))]
+        with mock.patch.object(self.store, "upsert", lambda **kw: answers.pop(0)(**kw)):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("gone (1 chunks of the new version are stored; run again)", out)
+        self.assertEqual(self.versions(), {0: "new"})
+
+    def test_failed_removal_of_the_old_version_says_so(self):
+        path = self.write("a.md", "one")
+        with mock.patch.object(self.store, "delete", side_effect=RuntimeError("gone")):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR writing {path} to Qdrant: gone "
+                      "(new chunks are stored, old ones may be left; run again)", out)
+
+    def test_server_down_stops_the_run_and_loses_nothing(self):
+        paths = [self.chunked(f"{n}.md", 3, "old") for n in "abcd"]
+        self.run_main(*paths)
+        for n in "abcd":
+            self.chunked(f"{n}.md", 3, "new")
+        sent = self.server(lambda n: 503)
+        rc, out = self.run_main(*paths)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(sent), 6)  # and the test text
+        self.assertIn(f"stopped: 5 embeddings in a row failed, the last in {paths[1]} "
+                      "(its earlier version, if any, was left as it was), and so did a short "
+                      "test.", out)
+        self.assertNotIn("Total:", out)
+        self.assertEqual(self.store.count("documents"), 12)
+        self.assertEqual({p.payload["text"][:3] for p in self.points()}, {"old"})
+
+    def test_server_down_stops_a_directory_run_too(self):
+        for name in ("research", "code"):
+            (self.dir / name).mkdir()
+            for i in range(4):
+                self.write(f"{name}/{i}.md", "one")
+        sent = self.server(lambda n: 500)
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(len(sent), 6)  # and the test text
+        self.assertIn("stopped: 5 embeddings", out)
+        self.assertNotIn("Summary", out)
+
+    def test_answers_that_are_not_an_outage_do_not_stop_the_run(self):
+        path = self.chunked("a.md", 14, "new")
+        for fails in (
+            lambda n: 500 if n == 1 else None,  # a single one
+            lambda n: None if n % 5 == 0 else 500,  # four in a row, again and again
+            lambda n: 400,  # refusals of the text
+            lambda n: 413,
+            lambda n: 400 if n % 4 == 0 else 500,  # an answer about a text: the server is up
+        ):
+            sent = self.server(fails)
+            rc, out = self.run_main(path)
+            self.assertEqual(len(sent), 14, out)
+            self.assertNotIn("stopped:", out)
+
+    def test_server_lost_before_the_first_write_keeps_the_old_version(self):
+        path = self.chunked("a.md", 9, "old")
+        self.run_main(path)
+        self.chunked("a.md", 9, "new")
+        self.server(lambda n: 500 if n > 3 else None)
+        rc, out = self.run_main(path)
+        self.assertIn("stopped:", out)
+        self.assertEqual(set(self.versions().values()), {"old"})
+
+    def test_server_lost_after_a_write_leaves_no_old_text(self):
+        path = self.chunked("a.md", 12, "old")
+        self.run_main(path)
+        self.chunked("a.md", 12, "new")
+        three = len(json.dumps([[0.0] * 768, {"text": " ".join(["new000"] * 512)}])) * 2
+        self.server(lambda n: 500 if n > 5 else None)  # two writes and one chunk waiting
+        with mock.patch.object(self.ingest, "BATCH_BYTES", three):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("(5 chunks of its new version are stored, the earlier one is removed)", out)
+        self.assertEqual(self.versions(), dict.fromkeys(range(5), "new"))
+
+    def test_one_client_per_run_with_time_for_writes(self):
+        made = []
+
+        def client(url, timeout):
+            made.append(timeout)
+            return self.store
+
+        with mock.patch.object(self.ingest, "QdrantClient", client):
+            self.run_main(self.write("a.md", "one"), self.write("b.md", "two"))
+        self.assertEqual(made, [60])
+
+    def test_write_that_timed_out_may_have_been_stored(self):
+        class ReadTimeout(Exception):
+            pass
+
+        error = RuntimeError("timed out")
+        error.source = ReadTimeout()  # qdrant-client's ResponseHandlingException
+        path = self.write("a.md", "one")
+        for call in ("upsert", "delete"):
+            with mock.patch.object(self.store, call, side_effect=error):
+                rc, out = self.run_main(path)
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"writing {path} to Qdrant: no answer within 60 s, so it is not "
+                          "known whether it was stored; run again", out)
+
+    def test_write_error_of_an_emptied_file_names_it(self):
+        path = self.write("a.md", "")
+        with mock.patch.object(self.store, "delete", side_effect=RuntimeError("boom")):
+            rc, out = self.run_main(path)
+        self.assertIn(f"ERROR writing {path} to Qdrant: boom", out)
+
+    def test_missing_collection_is_found_before_any_work(self):
+        self.store.missing.add("nope")
+        sent = self.server()
+        rc, out = self.run_main(self.write("a.md", "one"), self.write("b.md", "two"),
+                                "--collection", "nope")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.count("no collection 'nope'"), 1, out)
+        self.assertIn("setup-qdrant.py", out)
+        self.assertEqual(sent, [])
+
+    def test_missing_collection_fails_its_directory_only(self):
+        self.store.missing.add("research")
+        for name in ("research", "code"):
+            (self.dir / name).mkdir()
+            self.write(f"{name}/a.md", name)
+        sent = self.server()
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no collection 'research'", out)
+        self.assertEqual(sent, ["code"])
+
+    def server_failing_on(self, word):
+        """A server that answers 500 to texts with this word and embeds all others."""
+        sent = []
+
+        def post(url, json, timeout):
+            sent.append(json["input"][0])
+            return vllm_error(500, "no") if word in sent[-1] else fake_post(url, json, timeout)
+
+        patch = mock.patch.object(self.ingest.requests, "post", post)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return sent
+
+    def test_file_the_server_cannot_embed_does_not_hold_up_the_others(self):
+        for name in ("research", "code"):
+            (self.dir / name).mkdir()
+        self.write("research/a.md", "bad " * 3000)  # 7 chunks
+        self.write("research/b.md", "fine")
+        self.write("code/c.md", "fine too")
+        self.server_failing_on("bad")
+        rc, out = self.run_directories("research", "code")
+        self.assertEqual(rc, 1, out)
+        self.assertNotIn("stopped:", out)
+        self.assertIn("a.md: only 0 of 7 chunks embedded; run again", out)
+        self.assertEqual(self.texts("research"), ["fine"])
+        self.assertEqual(self.texts("code"), ["fine too"])
+
+    def test_rest_of_a_file_is_embedded_when_the_test_text_works(self):
+        path = self.chunked("a.md", 8, "new")
+        sent = self.server(lambda n: 500 if n <= 5 else None)
+        rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("only 3 of 8 chunks embedded", out)
+        self.assertEqual(sorted(self.versions()), [5, 6, 7])
+        self.assertEqual(len(sent), 9)  # one request per chunk and the test text
+        self.assertEqual(sent[5], self.ingest.PROBE_TEXT)
+
+    def test_small_files_the_server_cannot_embed_do_not_stop_the_run(self):
+        paths = [self.write(f"{i}.md", "bad") for i in range(6)] + [self.write("z.md", "fine")]
+        sent = self.server_failing_on("bad")
+        rc, out = self.run_main(*paths)
+        self.assertEqual(rc, 1, out)
+        # One test text, after the fifth: the count starts again when it works.
+        self.assertEqual(len(sent), 8)
+        self.assertIn("6 of 7 file(s) not ingested", out)
+        self.assertEqual(self.texts(), ["fine"])
+
+    def test_failed_write_of_a_stopping_run_is_shown_and_does_not_keep_it_going(self):
+        path, later = self.chunked("a.md", 12, "new"), self.write("b.md", "later")
+        three = len(json.dumps([[0.0] * 768, {"text": " ".join(["new000"] * 512)}])) * 2
+        sent = self.server(lambda n: 500 if n > 5 else None)
+        real = self.store.upsert
+        answers = [real, real, mock.Mock(side_effect=RuntimeError("gone"))]
+        with mock.patch.object(self.ingest, "BATCH_BYTES", three), \
+                mock.patch.object(self.store, "upsert", lambda **kw: answers.pop(0)(**kw)):
+            rc, out = self.run_main(path, later)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR writing {path} to Qdrant: gone (4 chunks of the new version", out)
+        self.assertIn("stopped: 5 embeddings in a row failed", out)
+        self.assertIn("4 chunks of its new version are stored", out)
+        self.assertNotIn("later", sent)
+
+    # A Qdrant that does not answer
+
+    def timeout(self):
+        class ReadTimeout(Exception):
+            pass
+
+        error = RuntimeError("timed out")
+        error.source = ReadTimeout()
+        return error
+
+    def run_writes(self, call, outcomes, text="one"):
+        """A run on one file per outcome (None: the request goes through)."""
+        paths = [self.write(f"{i}.md", text) for i in range(len(outcomes))]
+        real, left = getattr(self.store, call), list(outcomes)
+        made = []
+
+        def request(**kw):
+            made.append(1)
+            error = left.pop(0)
+            if error:
+                raise error
+            return real(**kw)
+
+        with mock.patch.object(self.store, call, request):
+            rc, out = self.run_main(*paths)
+        return rc, out, len(made)
+
+    def test_qdrant_timeouts_in_a_row_stop_the_run(self):
+        for call, text in (("upsert", "one"), ("delete", "one"), ("delete", "")):
+            rc, out, made = self.run_writes(call, [self.timeout()] * 5, text)
+            self.assertEqual((rc, made), (1, 3), out)
+            self.assertIn("stopped: Qdrant did not answer in time 3 times in a row.", out)
+            self.assertEqual(out.count("ERROR writing "), 3, out)
+            self.assertNotIn("Total:", out)
+
+    def test_other_qdrant_errors_do_not_stop_the_run(self):
+        slow, refused = self.timeout(), RuntimeError("Unexpected Response: 400 (Bad Request)")
+        for outcomes in ([refused] * 5,
+                         [slow, slow, None, slow, slow],
+                         [slow, slow, refused, slow, slow]):
+            for call, text in (("upsert", "one"), ("delete", "")):
+                rc, out, made = self.run_writes(call, outcomes, text)
+                self.assertEqual(made, 5, out)
+                self.assertNotIn("stopped:", out)
+
+    def test_timed_out_collection_checks_count_too(self):
+        names = ("research", "code", "security", "documents")
+        for name in names:
+            (self.dir / name).mkdir()
+        check = mock.Mock(side_effect=self.timeout())
+        with mock.patch.object(self.store, "collection_exists", check):
+            rc, out = self.run_directories(*names)
+        self.assertEqual((rc, check.call_count), (1, 3), out)
+        self.assertIn("stopped: Qdrant did not answer in time", out)
+
+    # HTML labels
+
+    def labelled(self, label, data):
+        return Path(self.write_bytes("a.html", f'<meta charset="{label}"><p>'.encode() + data))
+
+    def test_html_labelled_latin1_or_ascii_is_read_as_windows_1252(self):
+        text = "\u201cGr\u00fc\u00dfe\u201d \u20ac5"
+        for label in ("iso-8859-1", "ISO_8859-1", "iso88591", "latin-1", "latin1", "l1", "cp819",
+                      "us-ascii", "ascii", "x-cp1252", "windows-1252"):
+            path = self.labelled(label, text.encode("cp1252"))
+            self.assertEqual(self.ingest.read_text(path).split(), text.split(), label)
+
+    def test_html_byte_that_windows_1252_does_not_define_is_refused(self):
+        for label in ("iso-8859-1", "us-ascii"):
+            with self.assertRaisesRegex(self.ingest.IngestError, r"not windows-1252 text \(byte"):
+                self.ingest.read_text(self.labelled(label, b"\xfc \x81"))
+
+    def test_utf8_page_labelled_latin1_is_read_as_utf8(self):
+        text = "\u0101 \u010d"  # their UTF-8 holds bytes that windows-1252 does not define
+        path = self.labelled("iso-8859-1", text.encode())
+        self.assertEqual(self.ingest.read_text(path).split(), text.split())
+
+    def test_ascii_html_with_a_label_that_cannot_be_used_is_read(self):
+        for label in ("klingon", "rot13", "base64", "punycode", "undefined", "utf8mb4"):
+            path = self.labelled(label, b"plain")
+            self.assertEqual(self.ingest.read_text(path).split(), ["plain"], label)
+
+    def test_summary_counts_what_was_skipped(self):
+        research = self.folder_with_outside()
+        rc, out = self.run_directories("research")
+        self.assertNotIn("Skipped without reading", out)
+        (research / "file.md").symlink_to(self.dir / "outside" / "other.md")
+        (research / "away").symlink_to(self.dir / "outside")
+        os.mkfifo(research / "pipe.md")
+        self.no_hang()
+        rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Skipped without reading: 3 (", out)
 
 
 if __name__ == "__main__":
