@@ -25,7 +25,7 @@ from fastapi.responses import StreamingResponse
 
 from . import db_gate
 from . import errors
-from .envfile import EnvPendingError
+from .envfile import EnvPendingError, EnvUncheckedError, EnvUnreadableError
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,8 @@ def _outcome(task: "asyncio.Task") -> Dict:
             return {"status": 200, "body": task.result()}
         except EnvPendingError as e:
             raise errors.env_write_pending(e)
+        except (EnvUnreadableError, EnvUncheckedError) as e:    # fixed texts, as errors.install
+            raise errors.unavailable(str(e))
     except HTTPException as e:
         return {"status": e.status_code, "detail": errors.normalize_detail(e.detail, e.status_code)}
     except Exception:

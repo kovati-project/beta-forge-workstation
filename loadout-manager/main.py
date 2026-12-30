@@ -54,6 +54,7 @@ from api import schedule_missed
 from api import profiles_file
 from api import runtime
 from api import restart_busy
+from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
 from api.activity import log_event
 
@@ -1791,6 +1792,7 @@ async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
         raise HTTPException(404, "No such pending action; it expired, was already "
                                  "used or was dismissed. Ask the assistant again.")
     try:
+        secrets_api.refuse_if_env_unreadable()      # as POST /activate and /stop: nothing claimed
         catalog = _loadout_catalog()
         refusal = assistant_api.switch_refusal(
             assistant_api.resolve_self(assistant_api.load_config(), catalog), catalog)
@@ -1810,6 +1812,9 @@ async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
     except HTTPException as e:
         if e.status_code in (409, 503):      # refused before anything ran: retryable
             assistant_api.restore_proposal(prop)
+        raise
+    except (EnvPendingError, EnvUncheckedError):     # refusals too (api/errors.py)
+        assistant_api.restore_proposal(prop)
         raise
 
 
@@ -2299,7 +2304,11 @@ async def _run_due_entry(entry: Dict) -> None:
     if state["switching"] or state["rotating"] or _maintenance:
         _skip_busy_entry(entry)
         return
-    reason = validate_activation(profile, profiles, telemetry)
+    try:
+        secrets_api.refuse_if_env_unreadable()      # else do_switch fails stack by stack
+        reason = validate_activation(profile, profiles, telemetry)
+    except HTTPException as e:
+        reason = e.detail["message"]
     if reason:
         logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
         _record_not_started(entry, f"refused: {reason}")
