@@ -13,7 +13,7 @@ re-initialise NVML on each call. These helpers keep the last result:
   on every call until it has been quiet for RACY_SECONDS (the "racy git"
   rule), so a stale value can never stick.
 
-* TTLCache: a value that is recomputed at most every `ttl` seconds.
+* LastValue: the last result of a slow probe (NVML, api/gpu.py).
 
 Both are thread-safe; callers get the cached object itself and must copy it
 if they mutate it.
@@ -78,30 +78,22 @@ class FileCache:
             self._key, self._value = None, None
 
 
-class TTLCache:
-    """``get(loader)`` returns ``loader()``, recomputed at most every
-    ``ttl()`` seconds. Concurrent callers on an expired entry wait for one
-    refresh instead of each running the loader. ``ttl`` is a callable so
-    tests (and settings) can change it at run time; 0 disables the cache."""
+class LastValue:
+    """The last value that was put in, for a probe whose result is reused for a
+    while. Nothing waits here: whoever finds it too old runs the probe itself."""
 
-    def __init__(self, ttl: Callable[[], float]) -> None:
-        self._ttl = ttl
+    def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._at: Optional[float] = None
         self._value: Any = None
 
-    def get(self, loader: Callable[[], Any]) -> Any:
-        ttl = self._ttl()
-        if ttl <= 0:
-            return loader()
+    def put(self, value: Any) -> None:
         with self._lock:
-            now = time.monotonic()
-            if self._at is not None and now - self._at < ttl:
-                return self._value
-            value = loader()
-            self._at, self._value = time.monotonic(), value
-            return value
+            self._value = value
+
+    def last(self) -> Any:
+        """The value, or None when there is none."""
+        with self._lock:
+            return self._value
 
     def clear(self) -> None:
-        with self._lock:
-            self._at, self._value = None, None
+        self.put(None)

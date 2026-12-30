@@ -899,6 +899,8 @@ LAUNCHES = {
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
+    ("api/nvml_thread.py", "_add", "thread.start"):
+        (1, "a thread in this process that reads the GPUs"),
     ("api/hostpath.py", "mounted_source", "subprocess.run"): (1, "docker inspect: reads"),
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
     ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),

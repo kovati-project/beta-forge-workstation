@@ -10,7 +10,7 @@ Nothing has to be listed here. Covered are, in ``main``, ``config`` and ``api*``
 
 * every module-level dict, list, set and deque (contents and binding);
 * every name a module rebinds with a ``global`` statement;
-* every ``FileCache`` / ``TTLCache``, which is cleared.
+* every ``FileCache`` / ``LastValue``, which is cleared.
 
 Not covered: attributes of other objects (a lock left held, a thread left
 running) and names a *test* rebinds by plain assignment; use monkeypatch.
@@ -61,11 +61,11 @@ class Snapshot:
     """The app's module state at the time of construction."""
 
     def __init__(self):
-        from api.filecache import FileCache, TTLCache
+        from api.filecache import FileCache, LastValue
 
         self.bindings = []      # (module, name, object it was bound to)
         self.containers = {}    # id -> (container, copy of its contents)
-        self.caches = {}        # id -> FileCache / TTLCache
+        self.caches = {}        # id -> FileCache / LastValue
         for modname, module in list(sys.modules.items()):
             if not (modname in ("main", "config", "api") or modname.startswith("api.")):
                 continue
@@ -75,7 +75,7 @@ class Snapshot:
                     continue
                 if isinstance(value, CONTAINERS):
                     self.containers.setdefault(id(value), (value, _copy(value)))
-                elif isinstance(value, (FileCache, TTLCache)):
+                elif isinstance(value, (FileCache, LastValue)):
                     self.caches[id(value)] = value
                 elif name not in rebound:
                     continue

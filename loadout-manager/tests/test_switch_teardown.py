@@ -359,10 +359,9 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
     """Every NVML read a request or the switch makes happens in a worker thread:
     the activation gate, the post-teardown VRAM check, /status and /health."""
     from api import gpu as gpu_api
-    real = lm.main.read_gpu_telemetry
     reads = []
 
-    def spy():
+    def spy(real=lm.main.read_gpu_telemetry):
         try:
             asyncio.get_running_loop()
             reads.append("loop")
@@ -372,7 +371,8 @@ def test_nvml_reads_do_not_run_on_the_event_loop(lm, monkeypatch):
 
     monkeypatch.setattr(lm.main, "read_gpu_telemetry", spy)
     # /status and /health read through api/gpu.py's cached_gpu_telemetry (#274).
-    monkeypatch.setattr(gpu_api, "read_gpu_telemetry", spy)
+    cached = gpu_api.cached_gpu_telemetry
+    monkeypatch.setattr(lm.main, "cached_gpu_telemetry", lambda *a: spy(lambda: cached(*a)))
     lm.make_active("inference-pair-b")
     assert lm.activate("training-unsloth").status_code == 200   # gate + post-teardown check
     assert lm.client.get("/status").status_code == 200

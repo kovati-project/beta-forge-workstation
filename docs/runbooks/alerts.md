@@ -151,6 +151,12 @@ trainer): read its `docker logs`, re-activate the loadout. 79 (fallen off the bu
 [GPUECCDoublebitError](#gpueccdoublebiterror) and [GPURowRemapFailure](#gpurowremapfailure).
 Look the code up in NVIDIA's XID catalog.
 
+If the dashboard's GPU cards say "the NVIDIA driver does not answer", a call to the
+driver hangs. `nvidia-smi` on the host then usually hangs as well (stop it with
+Ctrl-C), and `dmesg` tells why. The dashboard recovers by itself once the driver
+answers; if it does not, reboot the host. Until then a loadout that needs GPUs
+cannot be activated.
+
 **Escalate:** XID 79, 48, 64, 95, or any XID that repeats after a reboot.
 
 ## GPUECCDoublebitError
