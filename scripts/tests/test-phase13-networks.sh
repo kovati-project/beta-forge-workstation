@@ -120,7 +120,7 @@ case "$1 ${2:-}" in
         [[ " $STUB_NETS " == *" $name "* || " ${STUB_CUSTOM:-}" == *" $name:"* ]] || exit 1
         if [[ " $STUB_INTERNAL " == *" $name "* ]]; then echo true; else echo false; fi ;;
     "ps "*) [[ "$*" == *-a* ]] || printf '%s\n' authentik authentik-worker authentik-postgres authentik-redis caddy ;;
-    "inspect "*) [[ "$*" != *'if .State.Health}}'* ]] || echo "running healthy" ;;
+    "inspect "*) [[ "$*" != *'{{.State.Status}} {{if .State.Health}}'* ]] || echo "running healthy" ;;
 esac
 exit 0
 STUBEOF

@@ -77,7 +77,7 @@ case "$1" in
   inspect)
     # only the state is answered; no labels, so remove_orphan finds nothing
     n=${!#}
-    [[ "$*" != *'if .State.Health}}'* ]] || { echo "running healthy"; exit 0; }
+    [[ "$*" != *'{{.State.Status}} {{if .State.Health}}'* ]] || { echo "running healthy"; exit 0; }
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" $n "* ]] || exit 1
     [[ "$*" == *State.Restarting* ]] || { echo true; exit 0; }
     looks=$(grep -c "^docker inspect .*State.Restarting.* $n\$" "$LOG")
