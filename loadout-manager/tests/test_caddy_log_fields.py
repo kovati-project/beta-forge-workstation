@@ -64,7 +64,7 @@ QUERIES = [
     "/grafana/d/x?orgId=1&token={}&from=now-1h", "/grafana/x?a=1;token={}", "/grafana/x?token={}&token={}",
     "/grafana/x?token={}#frag",
     # an app's address without the slash: the redirect repeats the query in Location
-    "/grafana?token={}",
+    "/grafana?token={}", "/webui?token={}",
     # a `;` inside a value is part of it: the whole value goes
     "/grafana/x?token={};{}", "/grafana/x?%74oken={};{}", "/grafana/x?next=%2F{};{}",
     # nested addresses: a literal colon, a relative one, a user name and password

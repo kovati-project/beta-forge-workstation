@@ -1,7 +1,7 @@
 """
 What the Caddy front door does before any app is involved, against a REAL Caddy
 (tests/caddy_harness.py, stand-in upstreams): the redirect from an app's address without
-the slash keeps the query and stays on this host, and every listener offers HTTP/1.1 (and
+the slash keeps the query and cannot be led to another host by it, and every listener offers HTTP/1.1 (and
 HTTP/2 over TLS) but not HTTP/3, which compose does not publish
 (docs/runbooks/caddy-subpaths.md). Skipped without a caddy binary (CADDY_BIN, or `caddy`
 on PATH); the HTTPS tests also need a `curl` that speaks HTTP/2.
@@ -22,21 +22,28 @@ needs_caddy = pytest.mark.skipif(caddy_binary() is None, reason="no caddy binary
 TEXT = CADDYFILE.read_text(encoding="utf-8")
 # apps served under a path of ai.local
 PREFIXES = ["/grafana", "/n8n", "/jupyter", "/loadout", "/label-studio", "/prometheus", "/minio", "/v1"]
+# apps that moved to their own hostname
+MOVED = ["/webui", "/dify", "/openhands", "/langfuse"]
+# path -> (status, where its redirect goes, before the query)
+REDIRECTS = {**{p: (301, f"{p}/") for p in PREFIXES},
+             **{p: (302, f"https://{p[1:]}.ai.local/") for p in MOVED}}
 HTTPS_NAMES = sorted({a.strip() for s in re.findall(WholeFile.SITE, TEXT, re.M)
                       if s not in (":80", "http://:2021", "https://") for a in s.split(",")})
 
 
 def test_every_bare_prefix_redirect_is_tested():
     assert sorted(re.findall(r"^\tredir (/[\w-]+) \1/\S* permanent$", TEXT, re.M)) == sorted(PREFIXES)
+    assert sorted(re.findall(r"^\tredir (/[\w-]+) https://\S+$", TEXT, re.M)) == sorted(MOVED)
 
 
-# ── the redirect from /app to /app/ ─────────────────────────────────────────
+# ── the redirect from /app to /app/, or to the app's hostname ───────────────
 
 # (query as sent, query of the redirect)
 QUERIES = [(q, q) for q in (
     "?a=1", "?orgId=1&from=now-1h", "?a=1&a=2&b=%20x+y;c", "??a",
     # nothing in a query can change where the redirect goes
     "?next=//elsewhere.example/&u=https://elsewhere.example/", "?\\\\elsewhere.example",
+    "?@elsewhere.example/", "?.elsewhere.example", "?:443@elsewhere.example",
     "?x=%2F%2Felsewhere.example&y=%0d%0aLocation:%20https://elsewhere.example",
     # sent back as it came: Caddy's own placeholders in it are not filled in
     "?x={env.HOME}&y={http.request.host}&z={?query}",
@@ -53,23 +60,29 @@ def site():
 
 
 @needs_caddy
-@pytest.mark.parametrize("prefix", PREFIXES)
+@pytest.mark.parametrize("prefix", REDIRECTS)
 @pytest.mark.parametrize("sent,kept", QUERIES)
-def test_the_redirect_to_the_slash_form_keeps_the_query(site, prefix, sent, kept):
+def test_the_redirect_keeps_the_query_and_its_target(site, prefix, sent, kept):
+    expected, target = REDIRECTS[prefix]
     status, _, headers = site.request("ai.local", prefix + sent)
-    assert (status, headers.get_all("Location")) == (301, [f"{prefix}/{kept}"])
+    assert (status, headers.get_all("Location")) == (expected, [target + kept])
+
+
+# `{}` is the app's name, `{upper}` the same in capitals, `{escaped}` with its first letter escaped
+SPELLINGS = ["//{}", "///{}", "/{upper}", "/{escaped}", "/x/../{}", "/./{}", "//elsewhere.example/{}",
+             "/\\elsewhere.example/../{}", "http://elsewhere.example/{}"]
 
 
 @needs_caddy
-@pytest.mark.parametrize("path", [
-    "//grafana", "///grafana", "/GRAFANA", "/%67rafana", "/x/../grafana", "/./grafana",
-    "//elsewhere.example/grafana", "/\\elsewhere.example/../grafana", "http://elsewhere.example/grafana",
-])
+@pytest.mark.parametrize("prefix", ["/grafana", *MOVED])
+@pytest.mark.parametrize("spelling", SPELLINGS)
 @pytest.mark.parametrize("method", ["GET", "POST"])
-def test_no_spelling_of_the_path_redirects_to_another_host(site, path, method):
+def test_no_spelling_of_the_path_redirects_somewhere_else(site, prefix, spelling, method):
+    name = prefix[1:]
+    path = spelling.format(name, upper=name.upper(), escaped=f"%{ord(name[0]):02x}{name[1:]}")
     status, _, headers = site.request("ai.local", path + "?x=1", method=method)
     location = headers.get("Location")
-    assert location in (None, "/grafana/?x=1"), (status, location)
+    assert location in (None, REDIRECTS[prefix][1] + "?x=1"), (status, location)
 
 
 # ── HTTP versions ───────────────────────────────────────────────────────────

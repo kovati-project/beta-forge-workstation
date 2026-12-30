@@ -270,7 +270,7 @@ ai.local, localhost {
 
 	# ────── Open WebUI (Inference Frontend) -> webui.ai.local ───────
 	# Moved to its own hostname below. Old /webui links keep working.
-	redir /webui https://webui.ai.local/
+	redir /webui https://webui.ai.local/{?query}
 	handle_path /webui/* {
 		redir https://webui.ai.local{uri}
 	}
@@ -364,20 +364,20 @@ ai.local, localhost {
 
 	# ────── OpenHands (Autonomous Agent) -> openhands.ai.local ─────
 	# Moved to its own hostname below. Old /openhands links keep working.
-	redir /openhands https://openhands.ai.local/
+	redir /openhands https://openhands.ai.local/{?query}
 	handle_path /openhands/* {
 		redir https://openhands.ai.local{uri}
 	}
 
 	# ────── Langfuse (LLM Observability) -> langfuse.ai.local ──────
 	# Moved to its own hostname below. Old /langfuse links keep working.
-	redir /langfuse https://langfuse.ai.local/
+	redir /langfuse https://langfuse.ai.local/{?query}
 	handle_path /langfuse/* {
 		redir https://langfuse.ai.local{uri}
 	}
 
 	# ────── Dify (No-Code AI Application) -> dify.ai.local ─────────
-	redir /dify https://dify.ai.local/
+	redir /dify https://dify.ai.local/{?query}
 	handle_path /dify/* {
 		redir https://dify.ai.local{uri}
 	}

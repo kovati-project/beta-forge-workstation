@@ -34,7 +34,9 @@ checked (see "How it was verified").
 
 Also fixed for every `/x/*` route: a bare `/x` now redirects to `/x/` (permanent).
 `/webui/...`, `/dify/...`, `/openhands/...` and `/langfuse/...` redirect to the new
-hostnames, keeping the rest of the path, so old bookmarks keep working. `https://ai.local/` goes to `https://webui.ai.local/`.
+hostnames, keeping the rest of the path, so old bookmarks keep working; so do the bare
+`/webui`, `/dify`, `/openhands` and `/langfuse`. All of these keep the query. `https://ai.local/`
+goes to `https://webui.ai.local/`.
 
 WebSockets: removed every `header_up -Upgrade`. It stripped the handshake header for
 loadout, n8n, Jupyter and Dify; `reverse_proxy` upgrades connections by itself.

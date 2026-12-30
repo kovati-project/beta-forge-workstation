@@ -71,7 +71,7 @@ def test_bare_prefix_redirects_to_the_slash_form(prefix):
 
 @pytest.mark.parametrize("prefix,target", SUBDOMAIN_REDIRECTS.items())
 def test_apps_with_their_own_hostname_keep_old_links_working(prefix, target):
-    assert re.search(rf"^\tredir {prefix} {re.escape(target)}/$", CADDYFILE, re.M), prefix
+    assert re.search(rf"^\tredir {prefix} {re.escape(target)}/\{{\?query\}}$", CADDYFILE, re.M), prefix
     assert re.search(rf"^\thandle_path {prefix}/\* \{{\n\t\tredir {re.escape(target)}\{{uri\}}\n", CADDYFILE, re.M)
     assert f"\thandle {prefix}/*" not in CADDYFILE, "a proxied path route would shadow the redirect"
 
