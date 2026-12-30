@@ -16,7 +16,7 @@ from overseer.runner import (MAX_OPENHANDS_ERRORS, MODEL_KEY, RESUME, START_KEY,
 from overseer.store import Store
 from overseer.supervisor import ModelRefused
 
-from conftest import decision, ev, make_config, run_task, state
+from conftest import FakeSupervisor, decision, ev, make_config, run_task, state
 from test_keeps_going import (LOCAL, READS, WRITES, Disk, actions, after, finish, restart, until,
                               watch_creates)
 from test_review_wait import UNREACHABLE, Model, paused, spin, stop
@@ -628,3 +628,221 @@ def setup_refused(harness):
         return ov, oh, model
 
     return build
+
+
+# ── a conversation that is not running takes no message ──────────────────────
+
+def closes_on_stop(oh, status="STOPPED", code=500):
+    """As OpenHands 0.59: a stopped conversation is reported so and takes no message.
+    Returns the messages that were turned down."""
+    send, conversation, refused = oh.send_message, oh.conversation, []
+
+    async def closed_send(cid, text):
+        if cid in oh.stopped:
+            refused.append((cid, text))
+            raise status_error(code)
+        await send(cid, text)
+
+    async def closed_conversation(cid):
+        if cid in oh.stopped:
+            return None if status is None else {"conversation_id": cid, "status": status}
+        return await conversation(cid)
+
+    oh.send_message, oh.conversation = closed_send, closed_conversation
+    return refused
+
+
+def hang_after_stop(oh) -> asyncio.Event:
+    """The next stop takes effect and its answer never comes."""
+    real, reached = oh.stop, asyncio.Event()
+
+    async def hanging(cid):
+        oh.stop = real
+        await real(cid)
+        reached.set()
+        await asyncio.Event().wait()
+
+    oh.stop = hanging
+    return reached
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["steer", "continue"])  # the agent is idle: both send it a message
+@pytest.mark.parametrize("first", ["done", "escalate"])
+async def test_a_restart_during_a_stop_still_reaches_the_end(harness, first, then):
+    ov, oh, _, _ = harness([decision(first, "Fix it.")],
+                           scripts=[[WORK, ASK], [[state(1, "running")], [], FINISH]])
+    refused = closes_on_stop(oh)
+    reached = hang_after_stop(oh)
+    tid = ov.submit(TASK)
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    again = restart(ov, oh)
+    again.supervisor = model = FakeSupervisor([decision(then, TEXT), decision(first, "Fix it.")]
+                                              + [decision("done")] * 3)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert t["status"] == "done" and t["delivery"] is None and t["steers"] == 0
+    assert len(refused) == 1 and oh.messages == [] and actions(again, tid).count("end") == 1
+    [dropped] = [d for d in again.store.decisions(tid) if d["action"] == "discarded"]
+    assert "the conversation is STOPPED" in dropped["reason"]
+    assert len(oh.created) == (2 if first == "escalate" else 1)  # never beside a live one
+    assert oh.stopped[0] == "c1" and len(model.reviews) == (3 if first == "escalate" else 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, code", [("STOPPED", 500), ("ARCHIVED", 500), ("ERROR", 500),
+                                          ("STOPPED", 404), (None, 404)])
+async def test_messages_to_a_closed_conversation_do_not_go_on_for_ever(harness, status, code):
+    ov, oh, sup, _ = harness([decision("steer", TEXT)] * 20, scripts=[[WORK, ASK]])
+    refused = closes_on_stop(oh, status, code)
+    after(oh, "events_since", lambda: oh.stopped.append("c1"), nth=2)  # closed from elsewhere
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == "failed" and "takes no message" in t["outcome"] and t["steers"] == 0
+    assert len(refused) == MAX_OPENHANDS_ERRORS == len(sup.reviews)  # each sent once
+    assert actions(ov, tid).count("end") == 1 and "retry" not in actions(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_kept_message_for_a_conversation_closed_meanwhile_is_dropped(harness):
+    ov, oh, _, _ = harness([decision("steer", TEXT)], scripts=[[WORK, ASK]])
+    refused = closes_on_stop(oh)
+    reached = cut_off_send(oh, taken=False)
+    tid = ov.submit(TASK)
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    oh.stopped.append("c1")  # OpenHands was restarted too
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert t["status"] == "done" and t["delivery"] is None and t["steers"] == 0
+    assert len(refused) == 1 and oh.messages == []
+    assert actions(again, tid) == ["steer", "retry", "apply_failed", "discarded", "done", "end"]
+
+
+@pytest.mark.asyncio
+async def test_a_message_taken_just_before_the_conversation_closed_is_counted(harness):
+    ov, oh, _, _ = harness([decision("steer", TEXT), decision("done")], scripts=[[WORK, ASK]])
+    closes_on_stop(oh)
+
+    def close():
+        oh.stopped.append("c1")
+
+    send = oh.send_message
+
+    async def taken_then_closed(cid, text):
+        await send(cid, text)
+        close()
+        raise status_error(500)
+
+    oh.send_message = taken_then_closed
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == "done" and t["steers"] == 1 and oh.messages == [("c1", TEXT)]
+    assert "delivered" in actions(ov, tid) and "discarded" not in actions(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_status_that_cannot_be_read_leaves_the_message_to_be_tried_again(harness):
+    ov, oh, sup, _ = harness([decision("steer", TEXT)], scripts=[[WORK, ASK]])
+    tried = sends_fail(oh, status_error(500))
+
+    async def unreadable(cid):
+        raise status_error(500)
+
+    after(oh, "events_since", lambda: setattr(oh, "conversation", unreadable))
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert t["status"] == "failed" and len(tried) == MAX_OPENHANDS_ERRORS and len(sup.reviews) == 1
+
+
+# ── the end is one write ─────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_kill_while_the_end_is_written_leaves_one_end(harness):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+    update, end, failed = ov.store.update, ov.store.end, []
+
+    def no_status(tid, **fields):
+        if fields.get("status") == "done":
+            failed.append(tid)
+            raise sqlite3.OperationalError("database or disk is full")
+        update(tid, **fields)
+
+    def no_end(*a, **kw):
+        failed.append(a)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    ov.store.update, ov.store.end = no_status, no_end
+    tid = ov.submit(TASK)
+    await until(lambda: failed and ov.db_waiting)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    ov.store.update, ov.store.end = update, end
+    assert "end" not in actions(ov, tid) and ov.store.task(tid)["status"] == "running"
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert t["status"] == "done" and actions(again, tid).count("end") == 1
+
+
+def test_the_end_record_and_the_status_are_written_together():
+    store = Store(":memory:")
+    tid = store.create_task(TASK, None, None)
+    with pytest.raises(ValueError):  # the second of the two fails
+        store.end(tid, "c1", "supervisor", "done", "ok", nonsense=1)
+    assert store.decisions(tid) == [] and store.task(tid)["status"] == "queued"
+    store.end(tid, "c1", "supervisor", "done", "ok", report="r")
+    t = store.task(tid)
+    assert (t["status"], t["outcome"], t["report"]) == ("done", "ok", "r")
+    assert [(d["action"], d["reason"]) for d in store.decisions(tid)] == [("end", "done: ok")]
+
+
+@pytest.mark.asyncio
+async def test_no_end_as_done_stands_beside_a_failed_task(harness):
+    ov, oh, _, _ = harness([decision("done")], scripts=[[WORK, FINISH]])
+
+    async def unstorable(cid, path):  # a lone surrogate, which JSON allows and SQLite does not
+        return {"original": "", "modified": "x\udcff"}
+
+    oh.git_diff = unstorable
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    ends = [d["reason"] for d in ov.store.decisions(tid) if d["action"] == "end"]
+    assert t["status"] == "failed" and len(ends) == 1 and ends[0].startswith("failed: ")
+
+
+async def shut_down_while_watching(harness):
+    ov, oh, sup, _ = harness([], scripts=[[WORK]])
+    tid = ov.submit(TASK)
+    await until(lambda: ov.runs[tid].phase == "watching")
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    return ov, oh, tid
+
+
+@pytest.mark.asyncio
+async def test_an_end_that_an_older_version_left_without_a_status_is_completed(harness):
+    ov, oh, tid = await shut_down_while_watching(harness)
+    ov.store.add_decision(tid, "c1", "supervisor", "end", reason="done: tests pass: all of them")
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert (t["status"], t["outcome"]) == ("done", "tests pass: all of them")
+    assert actions(again, tid) == ["end"] and not again.supervisor.reviews and oh.messages == []
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_was_reviewed_past_is_not_sent(harness):
+    ov, oh, _, _ = harness([decision("steer", TEXT)], scripts=[[WORK, ASK]])
+    reached = cut_off_send(oh, taken=False)
+    tid = ov.submit(TASK)
+    await asyncio.wait_for(reached.wait(), timeout=5)
+    await asyncio.wait_for(ov.shutdown(), timeout=5)
+    # An older version, which does not know the column, reviews on and leaves it.
+    ov.store.update(tid, last_event_id=ov.store.task(tid)["delivery"]["after"] + 1)
+    again = restart(ov, oh)
+    await again.resume()
+    [t] = await finish(again, tid)
+    assert t["status"] == "done" and t["delivery"] is None and t["steers"] == 0 and oh.messages == []
+    assert actions(again, tid) == ["steer", "discarded", "done", "end"]
+    assert "reviewed past it" in again.store.decisions(tid)[1]["reason"]

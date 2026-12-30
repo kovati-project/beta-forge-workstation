@@ -344,6 +344,18 @@ This is about a `steer`, a nudge, the message that ends a pause, and an escalati
   secret in it and the rest matches, it is taken as arrived and not sent. A run that ends
   before the overseer has looked records that the message is `not known to have been
   carried out`.
+- **A conversation that is not running** takes no message. After a send that OpenHands
+  answered with an error, the overseer reads the conversation's status: if it is `STOPPED`,
+  `ARCHIVED` or `ERROR` (or gone), the message is not sent again but dropped (`discarded`),
+  and the run is reviewed again. `done` and an escalation need no running conversation, so
+  the task can still finish. The fifth failed send in a row fails the task. The overseer
+  does not start a stopped conversation again. If the status cannot be read, the message is
+  tried again as above.
+- **A restart of the overseer while a conversation is being stopped** (a `done`, a `stop` or
+  an escalation under way) can leave the task `running` with its conversation stopped. The
+  decision is not carried on: the task is reviewed again, as above. A `stop` or decision of
+  your own that the restart cut off is forgotten, so give it again (`stop <id>`). The `end`
+  record and the task's final status are written together.
 
 ## Bedrock mode
 

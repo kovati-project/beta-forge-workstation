@@ -44,6 +44,7 @@ PAUSE_CONFIRM_SECONDS = 180
 RESUME = "The review is done. Go on with your task."
 NOT_PAUSED = "the agent did not pause, and it cannot be reviewed"
 START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
+CLOSED = ("STOPPED", "ARCHIVED", "ERROR")  # conversation statuses: no agent runs, no message is taken
 # OpenHands errors (timeouts, restarts, 5xx) while watching: back off, and fail
 # the task only after this many polls in a row have failed.
 MAX_OPENHANDS_ERRORS = 5
@@ -147,7 +148,8 @@ class Delivery:
     after: int = -1           # the last event there was before the first try
     text: str | None = None   # the message; None: an escalation
     steer: bool = False       # the message counts as a correction
-    resend: bool = True       # False: only looked for; whoever decided was told it failed
+    resend: bool = True       # False: only looked for, then dropped
+    why: str = ""             # why it is dropped then
     stopped: bool = False     # an escalation that has stopped the old conversation
     tries: int = 0            # that failed
     out: bool = False         # the message is known to be in the conversation
@@ -713,7 +715,16 @@ class TaskRun:
                 # still starting when it died. _create_once stops it.
                 queued = t["status"] == "queued"
                 self.started = self._started(t)
+                ends = [d["reason"] for d in await self.ov.db(self.store.decisions, self.tid)
+                        if d["action"] == "end"]
+                if ends:
+                    await self._finish_end(ends[-1])
+                    return
                 self._load(t)
+                if self.delivery and self.delivery.after < t["last_event_id"]:
+                    # An older version, which does not know the record, has reviewed on since.
+                    self.undelivered = 0
+                    await self._give_up("discarded", "the run was reviewed past it since")
                 waited = queued and await self._await_model(t)
                 if queued and (waited or not t["started"]):  # queue time doesn't count against limits
                     def begin():
@@ -745,6 +756,15 @@ class TaskRun:
             finally:
                 if self.review:  # a shutdown: close the connection
                     self.review.call.cancel()
+
+    async def _finish_end(self, recorded: str) -> None:
+        """The `end` is on record and the status is not: an older version wrote them apart
+        and was killed in between. The task is over, as recorded."""
+        status, _, outcome = recorded.partition(": ")
+        await self.ov.db(self.store.update, self.tid, status=status, outcome=outcome,
+                         delivery=None, paused_since=None)
+        self.ended = True
+        self.due_event.set()
 
     def _load(self, t: dict) -> None:
         self.unreviewed_since = t["unreviewed_since"]
@@ -1001,8 +1021,8 @@ class TaskRun:
                               paused_total=self.paused_total + self.ov.clock() - self.paused_since)
             elif dv and dv.released:
                 fields.update(paused_since=None, paused_total=self.paused_total)
-            await db(self.store.add_decision, self.tid, recorded, source, "end", reason=f"{status}: {reason}")
-            await db(self.store.update, self.tid, status=status, outcome=reason, report=report, **fields)
+            # One write: a kill cannot leave the record without the status.
+            await db(self.store.end, self.tid, recorded, source, status, reason, report=report, **fields)
         except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
             raise
         except sqlite3.DatabaseError as e:  # a damaged file: waiting does not help
@@ -1257,6 +1277,27 @@ class TaskRun:
         # Counted apart from oh_errors, which the polls in between reset.
         self.undelivered += 1
         dv, refused, last = self.delivery, is_refusal(e), self.undelivered >= MAX_OPENHANDS_ERRORS
+        backoff = min(self.cfg.poll_seconds * 2 ** self.undelivered, OPENHANDS_BACKOFF_MAX)
+        # A conversation that is not running takes no message, however often it is sent
+        # (OpenHands 0.59 answers 500, `no_conversation`): a restart while it was being
+        # stopped leaves such a one. Only an answer can say so, so only then is it asked.
+        status = None
+        if dv and dv.text is not None and isinstance(e, httpx.HTTPStatusError):
+            with suppress(httpx.HTTPError):  # not to be read: tried again, as any failure is
+                status = await self._status(dv.cid)
+        if status in CLOSED:
+            if dv.source == "operator":
+                self.undelivered = 0
+            elif last:  # reviews that only ever send it messages do not go on for ever
+                raise RuntimeError(f"the conversation is {status} and takes no message: {cause(e)}") from e
+            # Not sent again. The next poll looks whether it arrived all the same, drops
+            # it if not, and the run is reviewed again: `done` and an escalation need no
+            # running conversation.
+            self.retry_after = self.ov.clock() + backoff
+            dv.resend, dv.tries, dv.why = False, self.undelivered, f"the conversation is {status}"
+            await self._save(dv)
+            log.warning("task %s: the conversation is %s and takes no message", self.tid, status)
+            return False
         if dv and dv.source == "operator":  # of before a restart: theirs to decide again
             if refused or last:
                 await self._give_up("undeliverable", f"given up: {cause(e)[:500]}")
@@ -1266,8 +1307,7 @@ class TaskRun:
             return await self._refused(dv, e)
         if last:
             raise RuntimeError(cause(e)) from e
-        self.retry_after = self.ov.clock() + min(self.cfg.poll_seconds * 2 ** self.undelivered,
-                                                 OPENHANDS_BACKOFF_MAX)
+        self.retry_after = self.ov.clock() + backoff
         if dv is None:
             raise e
         dv.tries = self.undelivered
@@ -1329,8 +1369,7 @@ class TaskRun:
             self.undelivered, self.retry_after = 0, 0.0
             await self._applied(dv, d, reviewed_state, dv.steer, False, now, waited)
         elif not dv.resend:
-            self.delivery = None
-            await self.ov.db(self.store.update, self.tid, delivery=None)
+            await self._give_up("discarded", dv.why or "it failed and is not sent again")
 
     async def _retry(self, now: float) -> bool:
         """Carry out the kept decision again. True when the run has ended."""
@@ -1464,14 +1503,9 @@ class TaskRun:
 
     async def _hold(self, cid: str, now: float) -> bool:
         """A poll of a paused task. Returns True when the run has ended."""
-        try:
-            status = (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (404, 410):
-                raise
-            status = "STOPPED"
+        status = await self._status(cid)
         # Not while a decision is being carried out again: an escalation stops it itself.
-        if status in ("STOPPED", "ARCHIVED", "ERROR") and not self.undelivered:
+        if status in CLOSED and not self.undelivered:
             return await self._end_paused("OpenHands closed the conversation while the task was paused")
         if self.sig.agent_state not in IDLE_STATES:
             if self.pause_asked is None:  # woken again, or found working after a restart
@@ -1491,6 +1525,15 @@ class TaskRun:
                              reason="no review was possible; the agent waits for one")
             self.pause_recorded = True
         return False
+
+    async def _status(self, cid: str) -> str:
+        """The conversation's status; one that OpenHands does not have is STOPPED."""
+        try:
+            return (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 410):
+                raise
+            return "STOPPED"
 
     async def _end_paused(self, reason: str) -> bool:
         await self._end("stopped", reason, "limit", stop_conversation=True)

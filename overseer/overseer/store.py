@@ -102,6 +102,17 @@ class Store:
         return tid
 
     def update(self, tid: str, **fields) -> None:
+        with self._lock, self._db:
+            self._update(tid, fields)
+
+    def end(self, tid: str, conversation: str | None, source: str, status: str, reason: str, **fields) -> None:
+        """The `end` record and the task's final state, in one transaction: a kill or a
+        failed write leaves both or neither."""
+        with self._lock, self._db:
+            self._add_decision(tid, conversation, source, "end", reason=f"{status}: {reason}")
+            self._update(tid, {"status": status, "outcome": reason, **fields})
+
+    def _update(self, tid: str, fields: dict) -> None:
         bad = set(fields) - TASK_FIELDS
         if bad:
             raise ValueError(f"unknown task fields: {bad}")
@@ -110,9 +121,8 @@ class Store:
         if fields.get("delivery") is not None:
             fields["delivery"] = json.dumps(fields["delivery"])
         cols = ", ".join(f"{k} = ?" for k in fields)
-        with self._lock, self._db:
-            self._db.execute(f"UPDATE tasks SET {cols}, updated = ? WHERE id = ?",
-                             (*fields.values(), time.time(), tid))
+        self._db.execute(f"UPDATE tasks SET {cols}, updated = ? WHERE id = ?",
+                         (*fields.values(), time.time(), tid))
 
     def task(self, tid: str) -> dict | None:
         with self._lock:
@@ -143,11 +153,16 @@ class Store:
                      reason: str = "", message: str = "", notes: str = "",
                      risk_flags: list[str] | None = None, usage: dict | None = None) -> None:
         with self._lock, self._db:
-            self._db.execute(
-                "INSERT INTO decisions (task_id, ts, conversation, source, action, reason, message, "
-                "notes, risk_flags, usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (tid, time.time(), conversation, source, action, reason, message, notes,
-                 json.dumps(risk_flags or []), json.dumps(usage) if usage else None))
+            self._add_decision(tid, conversation, source, action, reason, message, notes, risk_flags, usage)
+
+    def _add_decision(self, tid: str, conversation: str | None, source: str, action: str,
+                      reason: str = "", message: str = "", notes: str = "",
+                      risk_flags: list[str] | None = None, usage: dict | None = None) -> None:
+        self._db.execute(
+            "INSERT INTO decisions (task_id, ts, conversation, source, action, reason, message, "
+            "notes, risk_flags, usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (tid, time.time(), conversation, source, action, reason, message, notes,
+             json.dumps(risk_flags or []), json.dumps(usage) if usage else None))
 
     def decisions(self, tid: str) -> list[dict]:
         with self._lock:

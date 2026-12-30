@@ -5,6 +5,8 @@
   review is no longer bought up to five times: the decision is kept and tried again with a
   backoff. A refusal such as a 400 is not tried again, and if the agent cannot go on
   without the message, the task ends at once with that reason.
+- OpenHands overseer: a kill while a task was ending no longer leaves a second `end`
+  record; the record and the final status are written together.
 - OpenHands overseer: a kill just after a conversation started no longer leaves it unknown.
   With a damaged database, a conversation that could not be stopped and the local model
   settings are still tried again.
