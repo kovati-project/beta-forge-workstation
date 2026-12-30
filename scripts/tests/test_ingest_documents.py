@@ -1443,8 +1443,9 @@ class IngestTest(unittest.TestCase):
         self.assertIn("Nothing was ingested.", out)
 
     CHILD = """
-import sys, time
+import signal, sys, time
 from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)  # also when the parent ignores it
 sys.path.insert(0, sys.argv[1])
 import test_ingest_documents as t
 ingest = t.load(t.Store())
@@ -1467,6 +1468,7 @@ ingest.main(sys.argv[3:])
                  first, slow],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
             self.addCleanup(proc.kill)
+            self.addCleanup(proc.stdout.close)
             lines = queue.Queue()
 
             def read(proc=proc, lines=lines):
@@ -1494,6 +1496,106 @@ ingest.main(sys.argv[3:])
             self.assertIn(f"While ingesting {slow}", out)
             self.assertIn("Before that: 1 file(s) ingested (1 chunks)", out)
             self.assertNotIn("Traceback", out)
+
+
+    def test_second_ctrl_c_does_not_cut_the_summary_short(self):
+        real = self.ingest.stopped_summary
+
+        def summary(run, why):
+            signal.raise_signal(signal.SIGINT)
+            real(run, why)
+
+        with mock.patch.object(self.ingest.requests, "get", side_effect=KeyboardInterrupt), \
+                mock.patch.object(self.ingest, "stopped_summary", summary):
+            rc, out = self.run_main(self.write("a.md", "first"))
+        self.assertEqual(rc, 130, out)
+        self.assertIn("Nothing was ingested.", out)
+
+    # The reader of the output goes away
+
+    CHILD_GONE = """
+import signal, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # as a shell may leave it
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+store = t.Store()
+ingest = t.load(store)
+marks = Path(sys.argv[2])
+def post(url, json, timeout):
+    text = json["input"][0]
+    if text in ("file 0", "slow"):
+        (marks / text).touch()
+        if text == "slow":
+            time.sleep(60)
+        deadline = time.monotonic() + 30
+        while not (marks / "gone").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+    return t.fake_post(url, json, timeout)
+ingest.requests.post = post
+try:
+    ingest.main(sys.argv[3:])
+finally:
+    (marks / "stored").write_text(str(store.count("documents")))
+"""
+
+    def run_reader_gone(self, files, stderr, signal_at=None):
+        """Run the script in a child whose stdout reader reads one line and goes away;
+        signal_at: (signal, the text whose embedding it is sent at)."""
+        marks = Path(tempfile.mkdtemp(dir=self.dir))
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD_GONE, str(SCRIPT.parent / "tests"), str(marks),
+             *files],
+            stdout=subprocess.PIPE, stderr=stderr, text=True, env=env)
+        self.addCleanup(proc.kill)
+        if proc.stderr:
+            self.addCleanup(proc.stderr.close)
+        first = proc.stdout.readline()  # like | head -1
+        proc.stdout.close()
+        if signal_at:
+            sig, text = signal_at
+            if text != "file 0":  # the child waits there until the reader is gone
+                (marks / "gone").touch()
+            deadline = time.monotonic() + 30
+            while not (marks / text).exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            proc.send_signal(sig)
+        (marks / "gone").touch()
+        rc = proc.wait(timeout=60)
+        err = proc.stderr.read() if proc.stderr else ""
+        stored = marks / "stored"
+        return rc, first, err, int(stored.read_text()) if stored.exists() else None
+
+    def small_files(self, count):
+        return [self.write(f"f{i}.md", f"file {i}") for i in range(count)]
+
+    def test_run_goes_on_when_the_reader_of_its_output_goes_away(self):
+        files = self.small_files(30)
+        for stderr in (subprocess.PIPE, subprocess.STDOUT):  # stderr open; closed too
+            rc, first, err, stored = self.run_reader_gone(files, stderr)
+            self.assertEqual(first, "=== Document Ingestion to Qdrant ===\n")
+            self.assertEqual((rc, stored), (0, 30), err)
+            self.assertNotIn("Traceback", err)
+            if stderr == subprocess.PIPE:  # what stdout could not take
+                self.assertIn("Total: 30 chunks ingested into 'documents'", err)
+
+    def test_run_goes_on_after_sighup(self):
+        files = self.small_files(30)
+        rc, first, err, stored = self.run_reader_gone(
+            files, subprocess.PIPE, (signal.SIGHUP, "file 0"))
+        self.assertEqual((rc, stored), (0, 30), err)
+        self.assertNotIn("Traceback", err)
+
+    def test_ctrl_c_after_the_reader_went_away_still_sums_up(self):
+        files = self.small_files(5) + [self.write("slow.md", "slow")]
+        rc, first, err, stored = self.run_reader_gone(
+            files, subprocess.PIPE, (signal.SIGINT, "slow"))
+        self.assertEqual((rc, stored), (130, 5), err)
+        self.assertIn("=== Stopped by Ctrl-C ===", err)
+        self.assertIn("Before that: 5 file(s) ingested (5 chunks)", err)
+        self.assertNotIn("Traceback", err)
 
 
 if __name__ == "__main__":

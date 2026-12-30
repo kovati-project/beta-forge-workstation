@@ -117,7 +117,9 @@ The script exits 1 if a file or folder could not be ingested (it goes on with th
 
 Each file has limits: at most 100 MB (`--max-file-mb`), a PDF at most 2000 pages (`--max-pages`), and at most 5000 chunks (`--max-chunks`, about 2.3 million words). A file over a limit gets a `SKIP` line that names the limit, is not embedded and keeps its earlier version; in a directory run it does not change the exit status, and the summary counts it. To ingest it, raise the limit or give 0 for none, for example `ingest-documents.py --max-chunks 20000`. The pip line above includes `cryptography`, which pypdf needs for PDFs encrypted with AES, also those that open without a password.
 
-The output comes line by line, also through `ssh` as above, so you can follow the run. Ctrl-C (or SIGTERM) stops it with a short summary: the files done, the file it was on, which may be incomplete until you run again, and exit 130 (143 for SIGTERM). Running the same command again finishes the work.
+The output comes line by line, also through `ssh` as above, so you can follow the run. If the connection drops or the reader of the output goes away (`| head`), the run goes on to the end without output. To be able to stop it with Ctrl-C, run the ingest command above as `ssh -t ...` instead of `ssh ...`: without `-t`, Ctrl-C ends only the local `ssh`, and the script on the host goes on.
+
+Ctrl-C (or SIGTERM on the host) stops it with a short summary: the files done, the file it was on, which may be incomplete until you run again, and exit 130 (143 for SIGTERM). Running the same command again finishes the work.
 
 To ingest single files, into the `documents` collection unless `--collection` says otherwise:
 ```bash

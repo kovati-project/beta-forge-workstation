@@ -28,8 +28,10 @@ A file larger than --max-file-mb, a PDF of more than --max-pages pages, or a tex
 of more than --max-chunks chunks is passed over with a SKIP line and keeps its
 earlier version (0 turns a limit off). The text is chunked as it is embedded, so
 memory stays a few times the file's size.
-Output is written line by line, also into a pipe or through ssh. Ctrl-C or
-SIGTERM stops the run with a short summary of what was done.
+Output is written line by line, also into a pipe or through ssh. If its reader goes
+away (| head, a closed connection), it goes to stderr or is dropped, and the run
+goes on; so it does after SIGHUP. Ctrl-C or SIGTERM stops the run with a short
+summary of what was done.
 
 Exit: 0 ok, 1 a service, package or collection is missing, a file was not ingested,
       the run was stopped, or none of the directories exists, 2 usage,
@@ -667,7 +669,7 @@ def try_file(run: Run, filepath: Path, collection: str,
     run.current = None
     if count is None:
         run.failed += 1
-    else:
+    elif count:
         run.done += 1
         run.chunks += count
     return count
@@ -841,21 +843,70 @@ def stopped_summary(run: Optional[Run], why: str):
           f"{run.failed} failed, {run.skipped + run.over_limit} skipped.")
     print("Files not reached yet were not touched. Run the same command again to finish.")
 
+class Output:
+    """stdout that a reader who went away (`| head`, a closed ssh connection, a `| tee`
+    stopped by Ctrl-C) cannot stop: the lines then go to stderr, and once that fails
+    too, nowhere. The files are ingested all the same."""
+
+    def __init__(self, stream, fallback):
+        self.stream = stream
+        self.streams = [stream, fallback]
+
+    def write(self, text: str) -> int:
+        while self.streams:
+            try:
+                return self.streams[0].write(text)  # a line is flushed as it ends
+            except (OSError, ValueError):
+                self.drop()
+        return len(text)
+
+    def flush(self):
+        while self.streams:
+            try:
+                return self.streams[0].flush()
+            except (OSError, ValueError):
+                self.drop()
+
+    def drop(self):
+        """Give up the first stream. Its descriptor is pointed at the null device, so
+        that what is left in its buffer, now or at exit, can be written without error."""
+        stream = self.streams.pop(0)
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(null, stream.fileno())
+            os.close(null)
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):  # encoding and the like
+        return getattr(self.stream, name)
+
+def set_signal(name: str, handler):
+    """signal.signal for a signal this system may lack; returns the old handler or None."""
+    sig = getattr(signal, name, None)
+    try:
+        return None if sig is None else (sig, signal.signal(sig, handler))
+    except ValueError:  # not the main thread
+        return None
+
 def main(argv=None):
     """Main entry point."""
     args = parse_args(argv)
+    stdout = sys.stdout
     # What the output's encoding cannot hold is written as an escape, not raised. Line
     # by line, so that a pipe or ssh shows progress, and a stop loses nothing printed.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace", line_buffering=True)
+    if hasattr(stdout, "reconfigure"):
+        stdout.reconfigure(errors="backslashreplace", line_buffering=True)
+        sys.stdout = Output(stdout, sys.stderr)
 
     def terminate(signum, frame):
         raise Stopped
 
-    try:
-        old_term = signal.signal(signal.SIGTERM, terminate)
-    except ValueError:  # not the main thread
-        old_term = None
+    old = [set_signal("SIGTERM", terminate),
+           # A closed pipe is an error of a write (Output), not the end of the run; nor
+           # is the end of the terminal session (ssh -t) that the run was started from.
+           set_signal("SIGPIPE", signal.SIG_IGN),
+           set_signal("SIGHUP", signal.SIG_IGN)]
     runs: List[Run] = []  # the run, once the services have answered
     try:
         ingest(args, runs)
@@ -870,8 +921,9 @@ def main(argv=None):
             signal.signal(signal.SIGINT, old_int)
         sys.exit(status)
     finally:
-        if old_term is not None:
-            signal.signal(signal.SIGTERM, old_term)
+        for sig, handler in filter(None, old):
+            signal.signal(sig, handler)
+        sys.stdout = stdout
 
 def ingest(args, runs: List[Run]):
     """Check the services and ingest; exits with the status."""
