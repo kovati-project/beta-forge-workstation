@@ -8,7 +8,8 @@ mcp-proxy 0.14.0 has no server-side auth option. It builds one Starlette app in
 runs mcp-proxy's own main(). It also releases each answer on /mcp once it has
 been handed on, see released_answers(). Command line and behaviour are otherwise
 identical. Pinned to mcp-proxy==0.14.0 in the Dockerfile; tests/test_auth_proxy.py
-fails if an upgrade stops applying either of the two.
+fails if an upgrade stops applying one of these. A cancelled call can no longer stop
+the connection to the server, see answers_after_a_cancel().
 """
 
 import contextlib
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import anyio  # noqa: E402
 import mcp_proxy.mcp_server as proxy_server  # noqa: E402
+from mcp.client.session import ClientSession  # noqa: E402
 from mcp.server.streamable_http import StreamableHTTPServerTransport  # noqa: E402
 from mcp.shared.message import SessionMessage  # noqa: E402
 from mcp.types import JSONRPCMessage, JSONRPCNotification, JSONRPCResponse  # noqa: E402
@@ -72,6 +74,23 @@ def released_answers(connect):
 
 
 StreamableHTTPServerTransport.connect = released_answers(StreamableHTTPServerTransport.connect)
+
+
+def answers_after_a_cancel(handle_response):
+    """ClientSession._handle_response(), for an answer whose call is cancelled as it arrives.
+
+    All clients share one ClientSession to the server. Handing on an answer that nobody
+    waits for any more raises one of these errors, which the session takes for the end of
+    the connection: it stopped reading, and every later call failed.
+    """
+    async def handled(session, message):
+        with contextlib.suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):
+            await handle_response(session, message)
+
+    return handled
+
+
+ClientSession._handle_response = answers_after_a_cancel(ClientSession._handle_response)
 
 if __name__ == "__main__":
     sys.exit(main())
