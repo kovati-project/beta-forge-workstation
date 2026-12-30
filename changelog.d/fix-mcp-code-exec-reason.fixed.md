@@ -1,7 +1,8 @@
 - mcp-code-exec: a run ended by a limit says which one. The result has
   `stopped_by` ("time", "cpu", "memory" or "file_size") and `reason`, a sentence
-  that says so. Before, a run stopped by the CPU or the memory limit only had
-  `exit_code: -9`. An exit code the snippet chose is never put down to a limit.
+  that says so, and `cpu_seconds` is the CPU time the run used. Before, a run
+  stopped by the CPU or the memory limit only had `exit_code: -9`. An exit code
+  the snippet chose is never put down to a limit.
 - mcp-code-exec: a call whose client has gone (it cancelled the call, or its
   connection closed) no longer keeps its place in the queue: a waiting run is
   dropped, and a running one is stopped and cleaned up at once. Before, every

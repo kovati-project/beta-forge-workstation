@@ -376,6 +376,8 @@ class Launcher:
             "stopped_by": stopped_by,
             "reason": reason,
         }
+        if report.get("cpu_seconds") is not None:
+            result["cpu_seconds"] = report["cpu_seconds"]
         if waited >= 1:
             result["queued_seconds"] = round(waited, 1)
         return result
@@ -394,9 +396,10 @@ limits: the time limit, the same amount of CPU time, {MEMORY_LIMIT_MIB} MiB of m
 process, files up to {FILE_SIZE_LIMIT_MIB} MiB, and {MAX_OUTPUT} bytes of stdout and of stderr
 (the rest is left out and truncated is true). When a limit ends the run,
 stopped_by names it ("time", "cpu", "memory" or "file_size") and reason says so
-in words; reason can also explain an exit by signal. Runs are queued one at a
-time; a call that waited for others has queued_seconds. Print what you want
-to see; the value of the last expression is not returned.
+in words; reason can also explain an exit by signal. cpu_seconds is the CPU
+time the run used. Runs are queued one at a time; a call that waited for
+others has queued_seconds. Print what you want to see; the value of the last
+expression is not returned.
 
 Args:
     code: Python source to execute (at most 64 KiB).

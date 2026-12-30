@@ -348,6 +348,7 @@ def test_the_result_names_the_limit_the_launcher_reported(launcher, report, stop
     assert result["exit_code"] == report["status"] and result["timed_out"] is False
     assert result["stopped_by"] == stopped_by
     assert (result["reason"] is None) == (report["status"] >= 0)
+    assert result.get("cpu_seconds") == report.get("cpu_seconds")
 
 
 def test_the_limits_named_in_messages_are_the_ones_sandbox_py_sets():
