@@ -70,9 +70,14 @@ loadout_expects() {
 
 # loadout_check_vllm_health <service>: one `check` of the caller, passed only while the
 # service's container runs and is healthy (the vllm-* services all have a compose
-# healthcheck). Needs lib/wait-helpers.sh.
+# healthcheck). Needs lib/wait-helpers.sh. With DOCKER_ANSWERS=0 (the validators set
+# it, lib/validate-docker.sh) the state is not known, which is no "missing".
 loadout_check_vllm_health() {
     local state
+    if [[ "${DOCKER_ANSWERS:-1}" == 0 ]]; then
+        check "$1 container healthy: not checked, cannot query docker" false
+        return
+    fi
     if container_running "$1"; then
         state=$(wait_for_healthy 0 "$1") || true    # 0: one look, no waiting
     elif container_exists "$1"; then

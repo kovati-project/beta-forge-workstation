@@ -18,6 +18,11 @@ Environment:
   PHASE10_TIMEOUT      seconds to wait for cAdvisor (default 120)
   PHASE10_SCRAPE_WAIT  seconds to wait before a second look at a model that is
                        healthy but still down (default: the scrape interval)
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -29,6 +34,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_H
 source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
 # shellcheck source=lib/loadout-state.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
 # set -u takes a word in an arithmetic context for a variable name and ends the script
 # ([0-9] would match more than ASCII digits in some locales)
@@ -63,6 +69,8 @@ check_warn() {
 # ========== AUTOMATED CHECKS ==========
 echo "Automated checks:"
 echo ""
+
+docker_ask || check_fail "$DOCKER_WHY"
 
 # 1. Prometheus responding
 if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
@@ -115,15 +123,18 @@ else
     check_warn "cAdvisor not responding on :8989 after ${MONITORING_TIMEOUT}s (check: docker logs cadvisor)"
 fi
 
-# 8. Docker compose file valid
-if docker compose -f docker/compose.monitoring.yml config > /dev/null 2>&1; then
+# 8. Docker compose file valid, 9. all services defined in it
+if (( ! COMPOSE_ANSWERS )); then
+    check_fail "docker/compose.monitoring.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.monitoring.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.monitoring.yml is valid"
 else
     check_fail "docker/compose.monitoring.yml syntax error"
 fi
 
-# 9. All services defined in compose
-for service in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
+COMPOSE_SERVICES=(prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor)
+(( COMPOSE_ANSWERS )) || COMPOSE_SERVICES=()
+for service in ${COMPOSE_SERVICES[@]+"${COMPOSE_SERVICES[@]}"}; do
     # not `| grep -q`: under pipefail that fails when grep stops reading early
     if output_has "^$service\$" docker compose -f docker/compose.monitoring.yml config --services 2>/dev/null; then
         check_pass "Service defined: $service"
@@ -143,10 +154,16 @@ done
 
 # 11. Prometheus config and alert rules valid: promtool of the running container,
 # which mounts configs/prometheus (as update.sh)
-if ! container_running prometheus; then
+PROMTOOL_RC=0
+if (( ! DOCKER_ANSWERS )); then
+    check_fail "Prometheus configuration not checked: cannot query docker"
+elif ! container_running prometheus; then
     check_warn "Prometheus configuration not checked: the prometheus container is not running"
-elif PROMTOOL_OUT=$(docker exec prometheus promtool check config /etc/prometheus/prometheus.yml 2>&1); then
+elif PROMTOOL_OUT=$(docker_within 2 docker exec prometheus promtool check config /etc/prometheus/prometheus.yml 2>&1) \
+        || { PROMTOOL_RC=$?; false; }; then
     check_pass "Prometheus configuration valid (promtool check)"
+elif (( PROMTOOL_RC == 124 )); then
+    check_fail "Prometheus configuration not checked: docker exec gave no answer in $(( DOCKER_LIMIT * 2 )) s (check: docker logs --tail 50 prometheus)"
 else
     check_fail "Prometheus configuration check failed (if the container keeps restarting, see: docker logs prometheus):"
     sed 's/^/    /' <<< "$PROMTOOL_OUT"

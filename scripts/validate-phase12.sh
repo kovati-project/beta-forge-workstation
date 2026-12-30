@@ -23,6 +23,11 @@ the model). After a transcription that did not answer, no other is sent.
 
 Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
 check failed, 2 a bad argument.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -32,6 +37,7 @@ no_args "$@"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, loadout_read_scope
 # shellcheck source=lib/env-file.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 
 # A folder of its own: a fixed name in /tmp may be another user's file, which can't be
 # written, and the test would then blame Piper.
@@ -104,12 +110,12 @@ transcribe() {
 echo "Automated checks:"
 echo ""
 
+docker_ask || check_fail "$DOCKER_WHY"
+
 # 1. Whisper container running. It is a loadout member (#250), so the active loadout
 # says whether it should be; when that is not known, one that runs is checked.
 LOADOUT_RC=0
 loadout_read_scope || LOADOUT_RC=$?
-DOCKER_ANSWERS=1
-docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
 CHECK_WHISPER=0                               # send it requests
 WHISPER_SKIPPED="Whisper is not running"      # else why not
 if (( LOADOUT_RC == 2 )); then
@@ -118,7 +124,7 @@ if (( LOADOUT_RC == 2 )); then
 elif (( LOADOUT_RC == 0 )) && ! loadout_expects whisper; then
     check_warn "Whisper not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
     WHISPER_SKIPPED="Whisper is not part of the active loadout"
-elif container_running whisper; then
+elif (( DOCKER_ANSWERS )) && container_running whisper; then
     check_pass "Whisper container running"
     CHECK_WHISPER=1
 elif (( LOADOUT_RC == 1 && DOCKER_ANSWERS )); then
@@ -137,7 +143,9 @@ fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
 for c in piper piper-openai; do
-    if container_running "$c"; then
+    if (( ! DOCKER_ANSWERS )); then
+        check_fail "$c container not checked: cannot query docker"
+    elif container_running "$c"; then
         check_pass "$c container running"
     else
         check_fail "$c container not running"
@@ -168,7 +176,9 @@ else
 fi
 
 # 5. Docker compose file valid
-if docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
+if (( ! COMPOSE_ANSWERS )); then
+    check_fail "docker/compose.voice.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.voice.yml is valid"
 else
     check_fail "docker/compose.voice.yml syntax error"

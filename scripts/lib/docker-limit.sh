@@ -2,7 +2,8 @@
 # Shared helper: a time limit on every docker call, so that a Docker that hangs ends a
 # check instead of holding it (and the timer behind it) for ever. Sourcing this wraps
 # `docker`, also for the calls made by other libs. healthcheck.sh, predeploy-check.sh,
-# reset-secrets.sh and setup-minio-buckets.sh.
+# reset-secrets.sh and setup-minio-buckets.sh; validate-phase*.sh through
+# lib/validate-docker.sh.
 #
 # A call that gets no answer in time ends the whole script with exit 1, so that no later
 # call waits again: from a $(...) or a <(...) too, hence the signal and the mark below.
@@ -47,6 +48,8 @@ docker() {
     # over the limit, so a small step back of the clock would hide the hang.
     docker_now "${EPOCHREALTIME:-}"
     if (( (rc == 124 || rc == 137) && DOCKER_NOW - started >= DOCKER_LIMIT * 1000000 - 500000 )); then
+        # A caller that handles it itself (docker_within, lib/validate-docker.sh).
+        if [[ -n "${DOCKER_SOFT:-}" ]]; then DOCKER_SILENT=$DOCKER_LIMIT; return 124; fi
         [[ -z "$DOCKER_MARK" ]] || echo gone >&"$DOCKER_MARK"
         docker_gave_up "$1" >&"$DOCKER_OUT"
         kill -s USR1 $$      # the script itself, from a subshell too

@@ -14,6 +14,11 @@ Exit status: the number of failed checks.
 Environment (each read from docker/.env when unset):
   DISABLED_SERVICES  label-studio in it: skipped while it has no container running
   JUPYTER_TOKEN      empty or "changeme": JupyterLab is not expected to run
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -24,6 +29,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_runnin
 source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable
 source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-gpu.sh"        # jupyter_gpu0_free
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
@@ -48,6 +54,8 @@ warn() {
 echo "=== Phase 07 Validation ==="
 echo ""
 
+docker_ask || check "$DOCKER_WHY" false
+
 # Directories
 check "Dataset directories exist" "[[ -d /data/datasets/images && -d /data/datasets/text ]]"
 check "Checkpoint directories exist" "[[ -d /data/checkpoints/kohya && -d /data/checkpoints/axolotl ]]"
@@ -57,11 +65,11 @@ check "Notebooks directory exists" "[[ -d /data/notebooks ]]"
 echo ""
 # Opted out and not there: nothing to check (as healthcheck.sh).
 LABEL_STUDIO_SKIP=0
-if service_disabled label-studio && ! container_running label-studio; then
+if service_disabled label-studio && ! container_running label-studio 2>/dev/null; then
     LABEL_STUDIO_SKIP=1
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
-    check "Label Studio container running" "container_running label-studio"
+    docker_check "Label Studio container running" "container_running label-studio"
     check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
 fi
 # Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
@@ -70,18 +78,18 @@ if ! jupyter_token_usable; then
     # it may be restarting by design, which `docker ps` still lists
     curl -sf --max-time 5 -o /dev/null http://localhost:8888/jupyter/login 2>/dev/null \
         || JUPYTER_SKIP="JUPYTER_TOKEN is empty or 'changeme' in docker/.env, so it refuses to start"
-elif ! container_running jupyterlab && ! jupyter_gpu0_free; then
+elif (( DOCKER_ANSWERS )) && ! container_running jupyterlab && ! jupyter_gpu0_free; then
     JUPYTER_SKIP="not running, $JUPYTER_GPU0_REASON"
 fi
 if [[ -n "$JUPYTER_SKIP" ]]; then
     echo "-  JupyterLab not checked: $JUPYTER_SKIP"
 else
-    check "JupyterLab container running" "container_running jupyterlab"
+    docker_check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
     check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
-    if (( FAIL > JUPYTER_FAIL_BEFORE )) && container_running jupyterlab; then
+    if (( FAIL > JUPYTER_FAIL_BEFORE && DOCKER_ANSWERS )) && container_running jupyterlab; then
         jupyter_code=$(curl -s --max-time 5 -o /dev/null -w '%{http_code}' http://localhost:8888/jupyter/login 2>/dev/null) || true
         if [[ "$jupyter_code" == 404 ]]; then
             echo "   JupyterLab answers 404 at /jupyter/login: its container was created before the"
@@ -94,10 +102,10 @@ fi
 
 # Compose validation
 echo ""
-check "compose.training.yml is valid" "docker compose -f docker/compose.training.yml config > /dev/null"
-check "Kohya service defined" "output_has 'kohya' docker compose -f docker/compose.training.yml config"
-check "Axolotl service defined" "output_has 'axolotl' docker compose -f docker/compose.training.yml config"
-(( LABEL_STUDIO_SKIP )) || check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
+compose_check "compose.training.yml is valid" "docker compose -f docker/compose.training.yml config > /dev/null"
+compose_check "Kohya service defined" "output_has 'kohya' docker compose -f docker/compose.training.yml config"
+compose_check "Axolotl service defined" "output_has 'axolotl' docker compose -f docker/compose.training.yml config"
+(( LABEL_STUDIO_SKIP )) || docker_check "Label Studio volume mounted" "output_has 'label-studio-data' docker inspect label-studio"
 
 # Configs
 echo ""
