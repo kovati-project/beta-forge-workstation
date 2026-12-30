@@ -124,11 +124,11 @@ export function HelpExpose() {
             </li>
             <li className="help-step">
               <span className="help-step-number">3</span>
-              <div className="help-step-body">The key appears in the keys list with its scope, creation date and last-used timestamp. <strong>Revoke</strong> deletes it after you confirm.</div>
+              <div className="help-step-body">The key appears in the keys list with its scope, creation date and last-used timestamp. <strong>Revoke</strong> deletes it after you confirm. To replace a key, create the new one and move what uses it over first, then revoke the old one.</div>
             </li>
           </ol>
           <div className="help-warn" style={{marginTop: 8}}>
-            <strong>Important:</strong> If you lose a key, you must revoke it and generate a new one. There is no way to retrieve the full key value after the initial reveal.
+            <strong>Important:</strong> If you lose a key, generate a new one, then revoke the lost one. There is no way to retrieve the full key value after the initial reveal. While API enforcement is on, the last admin key can be revoked only by an admin signed in through <span className="help-code">https://ai.local/loadout/</span>.
           </div>
         </div>
       </Panel>

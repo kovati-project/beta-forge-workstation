@@ -126,7 +126,7 @@ OPEN_READ_PATHS = {
     "/api/metrics/gpu", "/api/metrics/system", "/api/metrics/containers",
     "/api/services", "/api/activity", "/api/training/status",
 }
-# POST that guards itself (loopback + no keys yet): api/keys.py bootstrap_api_key.
+# POST that guards itself (loopback + no admin key): api/keys.py bootstrap_api_key.
 BOOTSTRAP_PATH = "/api/keys/bootstrap"
 
 # The built React app. main.py sets this when static/index.html exists. A GET is

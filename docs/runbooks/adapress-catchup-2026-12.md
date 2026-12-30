@@ -1018,8 +1018,10 @@ check first. Full notes: [security-api-access.md](../security-api-access.md).
 docker exec loadout-manager curl -sX POST 'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'; echo
 ```
 
-The key is shown **once**; store it in your password manager. A `409` means a key
-already exists: use it, or create another on the API Keys page. Then:
+The key is shown **once**; store it in your password manager. A `409` means an
+admin key already exists (use it, or create another on the API Keys page), that
+the name `admin` is taken, or that the key file cannot be read; the message says
+which. Then:
 
 ```bash
 read -rsp 'API key: ' K; echo
