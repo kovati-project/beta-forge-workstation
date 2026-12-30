@@ -685,7 +685,7 @@ rm -f "$REPO/docker/.env"
 
 run STUB_METRICS="$DUAL" STUB_RUNNING="$DUAL_UP" PATH="$NOJQ"
 check "no jq: cannot be checked"               says "✗ kovati-chat completion through the stable address ($CODER) not checked: jq is not installed"
-check "  said once, not for each server"       crosses 1
+check "  said once, not for each server, and at the start" crosses 2
 
 echo "validate-phase11.sh: the vllm-4gpu loadout through the stable address"
 run STUB_METRICS="$DEFAULT"

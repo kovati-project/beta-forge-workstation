@@ -10,7 +10,7 @@ usage() {
 Usage: bash scripts/validate-phase09.sh [-h|--help]
 
 Checks Phase 09: MinIO, Qdrant, PostgreSQL, Langfuse, the compose file and the
-directories. Changes nothing. Run it from the repository root.
+directories. Changes nothing.
 Langfuse has to have a running container that is not unhealthy and answer on
 :3002. One that is still starting, or is unhealthy while its page already
 answers, is waited for; the check fails if that does not change in time.
@@ -26,19 +26,24 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # shellcheck source=lib/wait-helpers.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"        # wait_seconds, wait_for_url
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"        # wait_seconds, wait_for_url
 # shellcheck source=lib/loadout-state.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"       # container_running
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"       # container_running
 # shellcheck source=lib/optional-services.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+# The compose and config files below are the repo's, wherever this is run from.
+repo_cd "$REPO_ROOT"
 LANGFUSE_WAIT=$(wait_seconds "${PHASE09_TIMEOUT:-120}" 120 PHASE09_TIMEOUT)   # as deploy-phase09.sh
 
 echo "=== Phase 09 Validation ==="
@@ -136,23 +141,31 @@ echo "Automated checks:"
 echo ""
 
 docker_ask || check_fail "$DOCKER_WHY"
+compose_ask || check_fail "$COMPOSE_WHY"
+need_tools curl || check_fail "$TOOLS_WHY"
 
 # 1. MinIO API responding
-if curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
+if lacks_tool "MinIO API on :9000" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9000/minio/health/live > /dev/null 2>&1; then
     check_pass "MinIO API responding on :9000"
 else
     check_fail "MinIO API not responding on :9000"
 fi
 
 # 2. MinIO console responding
-if curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
+if lacks_tool "MinIO Console on :9001" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
     check_pass "MinIO Console responding on :9001"
 else
     check_warn "MinIO Console not responding (takes time to initialize)"
 fi
 
 # 3. Qdrant REST API responding
-if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
+if lacks_tool "Qdrant REST API on :6333" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     check_pass "Qdrant REST API responding on :6333"
 else
     QDRANT_SAW=$(what_answered http://localhost:6333/collections)
@@ -168,7 +181,9 @@ else
 fi
 
 # 4. Qdrant health check
-if curl -sf --max-time 10 http://localhost:6333/healthz > /dev/null 2>&1; then
+if lacks_tool "Qdrant health (:6333/healthz)" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:6333/healthz > /dev/null 2>&1; then
     check_pass "Qdrant health check passing"
 else
     check_fail "Qdrant health check failing (:6333/healthz)"
@@ -197,7 +212,7 @@ if service_disabled langfuse && ! container_running langfuse 2> /dev/null; then
     echo "-  Langfuse is in DISABLED_SERVICES; not checked"
 else
     FAILED_BEFORE=$FAILED
-    check_langfuse
+    lacks_tool "Langfuse" curl || check_langfuse
     if service_disabled langfuse && (( FAILED > FAILED_BEFORE )); then
         echo "  It is in DISABLED_SERVICES but its container runs; after \"docker stop langfuse\" it is not checked"
     fi

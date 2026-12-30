@@ -24,6 +24,8 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -59,12 +61,13 @@ echo "=== Phase 05 Validation ==="
 echo ""
 
 docker_ask || check "$DOCKER_WHY" false
+need_tools curl || check "$TOOLS_WHY" false
 
 # Services
 docker_check "Open WebUI container running"  "container_running open-webui"
-check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
+http_check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
 docker_check "SearXNG container running"     "container_running searxng"
-check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
+http_check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
 
 # Backends reachable from Open WebUI's perspective
 echo ""
@@ -79,12 +82,12 @@ else
     (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
     if wanted vllm-4gpu; then
         VLLM4=1
-        check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+        http_check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
     else
         warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     if wanted vllm-embed; then
-        check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+        http_check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
     else
         warn "SKIP vllm-embed check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
@@ -95,9 +98,9 @@ fi
 COMFYUI=0
 (( ! DOCKER_ANSWERS )) || { container_running comfyui && COMFYUI=1; }
 if (( COMFYUI )); then
-    check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
 elif (( ! DOCKER_ANSWERS && LOADOUT_RC == 0 )) && loadout_expects comfyui; then
-    check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
 elif (( ! DOCKER_ANSWERS )); then
     warn "SKIP ComfyUI checks: cannot query docker"
 elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then

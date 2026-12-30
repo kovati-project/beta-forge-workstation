@@ -220,6 +220,23 @@ sync_roles STUB_MKTEMP_FAIL=1
 check "backup file fails: exit 1, unchanged"  '[ "$rc" = 1 ] && [ "$(altered)" = 0 ]'
 check "backup file fails: says so"            'said "nothing changed in postgres"'
 
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
+{
+echo "-- a password that is not there cannot be tested"
+roles ok ok ok ok
+sed -i '/^LANGFUSE_DB_PASSWORD=/d' "$R/docker/.env"
+run predeploy-check.sh
+check "no LANGFUSE key: predeploy fails, not tested" '[ "$rc" = 1 ] && said "NOT-CHECKED +postgres/langfuse: LANGFUSE_DB_PASSWORD is not set"'
+
+echo "-- a database that is stopped or not there"
+roles ok ok ok stale
+run predeploy-check.sh STUB_RUNNING=postgres
+check "dify-db absent: predeploy skips, exit 0"  '[ "$rc" = 0 ] && said "skipped +dify-db/dify .*absent"'
+run predeploy-check.sh STUB_RUNNING=postgres STUB_STOPPED=dify-db
+check "dify-db stopped: predeploy skips, exit 0" '[ "$rc" = 0 ] && said "skipped +dify-db/dify .*stopped"'
+}
+
 echo "-- failures"
 roles stale stale ok ok
 rm "$DB/postgres/n8n"
@@ -229,12 +246,17 @@ roles stale stale ok ok
 sync_roles STUB_ALTER_FAIL=langfuse
 check "ALTER fails: exit 1, next still set"   '[ "$rc" = 1 ] && said "ALTER ROLE langfuse failed" && [ "$(role postgres/n8n)" = $N8 ]'
 check "ALTER fails: psql output dropped"      'no_secrets'
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
 for login in noauth down; do
     roles stale ok ok ok
     sync_roles STUB_LOGIN=$login
     check "login $login: exit 1, unchanged"   '[ "$rc" = 1 ] && [ "$(altered)" = 0 ] && said "not tested" && no_secrets'
     run predeploy-check.sh STUB_LOGIN=$login
-    check "login $login: predeploy unknown"   '[ "$rc" = 0 ] && said "unknown +postgres/langfuse"'
+    check "login $login: predeploy fails, not tested" '[ "$rc" = 1 ] && said "NOT-CHECKED +postgres/langfuse: not tested" && said "not tested is no pass" && no_secrets'
+    check "login $login: predeploy, unused role stays unknown" 'said "unknown +postgres/n8n: not tested.*no service uses it"'
+    run predeploy-check.sh STUB_LOGIN=$login DISABLED_SERVICES=langfuse,dify-api
+    check "login $login: predeploy, roles of opted-out services pass" '[ "$rc" = 0 ] && ! said NOT-CHECKED && said "unknown +postgres/langfuse.*no service uses it"'
     run healthcheck.sh STUB_LOGIN=$login
     check "login $login: healthcheck warns"   'said "⚠.*DB role langfuse.*not tested" && ! said "✗.*DB role"'
 done
