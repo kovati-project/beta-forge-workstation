@@ -499,8 +499,6 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     history cannot be written, so that Alertmanager sends the notification again."""
     if payload.version != "4":
         logger.warning("Alertmanager webhook payload version %s (expected 4)", payload.version)
-    _load()
-    late = bool(payload.alerts) and all(_late_firing(a) for a in payload.alerts)
     try:
         recorded = record_webhook(payload)
         failure = None
@@ -514,6 +512,9 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     # full disk is when an alert matters), and then not again for the retry.
     # Not when every alert in it is a late firing (_late_firing): its resolve
     # has been passed on already, and "FIRING" after it would say it fired again.
+    # Asked after recording, which leaves such a record resolved and turns any
+    # other firing one to "firing" (and reads the file no second time).
+    late = bool(payload.alerts) and all(_late_firing(a) for a in payload.alerts)
     if not late:
         _notify_once(payload, saved=failure is None)
     if failure is not None:
