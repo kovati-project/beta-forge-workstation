@@ -1,12 +1,15 @@
 """LLM trace and observability API endpoints."""
 
+import asyncio
+import json
 import logging
 import os
 import re
 from datetime import date
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 
 try:
     from config import LANGFUSE_URL
@@ -17,6 +20,7 @@ from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
 from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
+from .json_depth import MAX_DEPTH, TOO_DEEP, too_deep
 from .log_limit import warn_env_unreadable
 
 logger = logging.getLogger(__name__)
@@ -92,13 +96,70 @@ def _langfuse_auth():
     return None
 
 
+# A field of a trace nested more than MAX_DEPTH levels deep is replaced by this
+# text: whatever was logged, FastAPI cannot write it into the answer (a 500 for
+# the whole page from about 100 levels on), and nobody reads it on the page.
+DEEP_FIELD = f"(not shown: {TOO_DEEP})"
+
+# Arrays and objects that open deeper than this in Langfuse's answer are cut out
+# before it is parsed, when it is too deep for the parser itself. Deeper than
+# any field that is kept: the answer, its data, a trace and MAX_DEPTH + 1 more.
+_PARSE_DEPTH = MAX_DEPTH + 8
+
+# A JSON string (with its escapes) or a bracket: the brackets in strings are text.
+_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
+
+
+def _cut_deep(text: str, depth: int) -> str:
+    """`text`, JSON, with each array or object that opens more than `depth`
+    levels deep replaced by null. Does not recurse."""
+    pieces: List[str] = []
+    start, level = 0, 0
+    for token in _JSON_TOKEN.finditer(text):
+        char = token.group()[0]
+        at, after = token.span()
+        if char in "[{":
+            level += 1
+            if level == depth + 1:
+                pieces.append(text[start:at])
+        elif char in "]}":
+            if level == depth + 1:
+                pieces.append("null")
+                start = after
+            level -= 1
+    pieces.append(text[start:])
+    return "".join(pieces)
+
+
+def _parse(resp: httpx.Response) -> Any:
+    """Langfuse's answer, parsed; None when it is not JSON. One trace nested
+    too deeply for the parser is cut, not the end of all of them."""
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+    except RecursionError:
+        pass
+    try:
+        return json.loads(_cut_deep(resp.text, _PARSE_DEPTH))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _shown(trace: Dict) -> Dict:
+    """`trace` with each field nested too deeply replaced by DEEP_FIELD."""
+    deep = [key for key, value in trace.items() if too_deep(value)]
+    if not deep:
+        return trace
+    logger.warning("Langfuse trace %.80r: %d of its fields nested more than %d levels "
+                   "deep, not shown", trace.get("id"), len(deep), MAX_DEPTH)
+    return {**trace, **{key: DEEP_FIELD for key in deep}}
+
+
 def _read_page(resp: httpx.Response):
     """(traces, meta) of Langfuse's answer. 503 when it is not a page of traces:
     a start-up or proxy page, or JSON of another shape."""
-    try:
-        body = resp.json()
-    except (ValueError, RecursionError):
-        body = None
+    body = _parse(resp)
     traces = body.get("data") if isinstance(body, dict) else None
     if not isinstance(traces, list) or not all(isinstance(t, dict) for t in traces):
         # Not the body itself: traces hold prompts.
@@ -108,7 +169,7 @@ def _read_page(resp: httpx.Response):
             "check the langfuse container"
         )
     meta = body.get("meta")
-    return traces, meta if isinstance(meta, dict) else {}
+    return [_shown(t) for t in traces], meta if isinstance(meta, dict) else {}
 
 
 def _is_datetime(value: str) -> bool:
@@ -137,16 +198,19 @@ async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
 
 async def _scan(client: httpx.AsyncClient, params: Dict, auth,
                 matches: Callable[[Dict], bool], wanted: int,
-                first: int = 1) -> Tuple[List[Dict], bool, Dict]:
-    """(found, complete, meta): the matching traces of Langfuse's pages from page
-    `first` on, until there are `wanted` of them, Langfuse has no more, or
-    MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
-    `found` is every match from there. meta is that of the last page read."""
+                first: int = 1) -> Tuple[List[Dict], bool, Dict, int]:
+    """(found, complete, meta, read): the matching traces of Langfuse's pages
+    from page `first` on, until there are `wanted` of them, Langfuse has no more,
+    or MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
+    `found` is every match from there. meta is that of the last page read, and
+    read the number of traces read."""
     found: List[Dict] = []
     seen = set()
+    read = 0
     for number in range(first, first + MAX_SCAN_PAGES):
         traces, meta = await _get_page(
             client, {**params, "page": number, "limit": SCAN_PAGE_SIZE}, auth)
+        read += len(traces)
         for trace in traces:
             # A trace logged during the scan pushes older ones to the next page.
             key = trace.get("id")
@@ -159,14 +223,47 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
         pages = meta.get("totalPages")
         last = number >= pages if isinstance(pages, int) else len(traces) < SCAN_PAGE_SIZE
         if last or not traces:
-            return found, True, meta
+            return found, True, meta, read
         if len(found) >= wanted:
             break
-    return found, False, meta
+    return found, False, meta, read
+
+
+class _CallerLeft(Exception):
+    """The caller disconnected before the answer was ready."""
+
+
+async def _caller_gone(request: Request) -> None:
+    """Returns once the caller has disconnected (a GET has no body to read)."""
+    try:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+    except Exception as e:      # says nothing about the caller: never give up on it
+        logger.warning("traces: cannot watch for a disconnect: %s", type(e).__name__)
+        await asyncio.get_running_loop().create_future()
+
+
+async def _unless_gone(request: Request, work: Awaitable[Dict]) -> Dict:
+    """The result of `work`; _CallerLeft, with `work` cancelled (and the request
+    to Langfuse it was waiting for closed), once the caller has gone. A latency
+    filter can read 20 of Langfuse's pages, and a filter typed in the UI starts
+    a new search at each pause, cancelling the one before."""
+    answer = asyncio.ensure_future(work)
+    gone = asyncio.ensure_future(_caller_gone(request))
+    try:
+        await asyncio.wait((answer, gone), return_when=asyncio.FIRST_COMPLETED)
+        if not answer.done():
+            raise _CallerLeft()
+        return answer.result()
+    finally:
+        gone.cancel()
+        answer.cancel()     # if already done, this only keeps asyncio from logging it
+        await asyncio.wait((answer, gone))
 
 
 @router.get("/traces")
 async def get_traces(
+    request: Request,
     name: Optional[str] = Query(default=None, max_length=limits.MAX_SEARCH_TEXT,
                                 description="Only traces of exactly this name"),
     min_latency: Optional[float] = None,
@@ -195,7 +292,15 @@ async def get_traces(
     max_latency are applied here: Langfuse's pages are read until page `page`
     of the matches is full, at most MAX_SCAN_PAGES of them. total counts the
     matches; with total_is_lower_bound true the scan stopped early and there may
-    be more.
+    be more. searched_only_newest is the number of traces read when the scan
+    stopped at MAX_SCAN_PAGES before the page was full: the matches counted are
+    those among the newest that many, and older traces were not searched (null
+    otherwise).
+
+    The search stops when the caller disconnects.
+
+    A field of a trace nested more than MAX_DEPTH levels deep is replaced by
+    DEEP_FIELD; the other fields and traces are answered as they are.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
     keys, keys rejected, unreachable, or an answer that is not a list of
@@ -231,8 +336,9 @@ async def get_traces(
         return ((floor is None or _latency(trace) >= floor)
                 and (max_latency is None or _latency(trace) <= max_latency))
 
-    try:
+    async def answer() -> Dict:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            searched_only = None
             if floor is None and max_latency is None:
                 if limit <= SCAN_PAGE_SIZE:
                     traces, meta = await _get_page(
@@ -240,14 +346,17 @@ async def get_traces(
                 else:
                     # Start at the Langfuse page that holds this page's first trace.
                     before, skip = divmod((page - 1) * limit, SCAN_PAGE_SIZE)
-                    found, _, meta = await _scan(client, params, auth, matches,
-                                                 skip + limit, first=before + 1)
+                    found, _, meta, _ = await _scan(client, params, auth, matches,
+                                                    skip + limit, first=before + 1)
                     traces = found[skip:skip + limit]
                 total, lower_bound = meta.get("totalItems"), False
             else:
-                found, complete, _ = await _scan(client, params, auth, matches, page * limit)
-                traces = found[(page - 1) * limit:page * limit]
+                wanted = page * limit
+                found, complete, _, read = await _scan(client, params, auth, matches, wanted)
+                traces = found[(page - 1) * limit:wanted]
                 total, lower_bound = len(found), not complete
+                if not complete and len(found) < wanted:
+                    searched_only = read
 
             return {
                 "available": True,
@@ -255,11 +364,18 @@ async def get_traces(
                 "count": len(traces),
                 "total": total,
                 "total_is_lower_bound": lower_bound,
+                "searched_only_newest": searched_only,
                 "page": page,
                 "filters": {k: v for k, v in {"name": name, "min_latency": min_latency,
                             "max_latency": max_latency, "start_date": start_date,
                             "end_date": end_date}.items() if v is not None},
             }
+
+    try:
+        return await _unless_gone(request, answer())
+    except _CallerLeft:
+        logger.info("traces: the caller left, search stopped")
+        return Response(status_code=499)
     except HTTPException:
         raise
     except httpx.HTTPError as e:

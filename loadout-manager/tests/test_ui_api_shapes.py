@@ -93,7 +93,7 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     from api import metrics, models, setup, storage, switch_steps, traces
     from api.envfile import EnvPendingError, PendingCopy
 
-    state = SimpleNamespace(alertmanager=True, qdrant_info=True)
+    state = SimpleNamespace(alertmanager=True, qdrant_info=True, trace_pages=None)
 
     def backends(request):
         path = request.url.path
@@ -101,7 +101,10 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
             return (httpx.Response(200, json=[ALERTMANAGER_ALERT]) if state.alertmanager
                     else httpx.Response(500))
         if path == "/api/public/traces":
-            return httpx.Response(200, json={"data": [LANGFUSE_TRACE], "meta": {"totalItems": 1}})
+            meta = {"totalItems": 1}
+            if state.trace_pages:
+                meta["totalPages"] = state.trace_pages
+            return httpx.Response(200, json={"data": [LANGFUSE_TRACE], "meta": meta})
         if path == "/collections":
             return httpx.Response(200, json={"result": {"collections": [{"name": "docs"}]}})
         if path == "/collections/docs" and state.qdrant_info:
@@ -296,7 +299,14 @@ def storage_summary(w):
 
 
 def traces(w):
-    return [_ok(w.client.get("/api/traces", params={"name": "chat"}))]
+    from api import traces as api
+    named = _ok(w.client.get("/api/traces", params={"name": "chat"}))
+    with w.monkeypatch.context() as m:      # a latency search stopped by its bound
+        m.setattr(api, "MAX_SCAN_PAGES", 1)
+        m.setattr(w.state, "trace_pages", 2)
+        bounded = _ok(w.client.get("/api/traces", params={"min_latency": 1e9}))
+    assert bounded["searched_only_newest"] == 1
+    return [named, bounded]
 
 
 def keys(w):
