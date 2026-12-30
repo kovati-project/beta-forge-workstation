@@ -297,6 +297,18 @@ def auth_enforced() -> bool:
     return require_auth_enabled() or appliance_mode() or _unknown(SYSTEM_MODE_SETTING)
 
 
+def would_turn_sign_in_on(key: str, value: str) -> bool:
+    """Whether saving ``value`` for ``key`` in docker/.env starts enforcing
+    sign-in: it is off now, and the process environment does not override the
+    setting."""
+    if auth_enforced() or key in os.environ:
+        return False
+    value = value.strip().lower()
+    if key == REQUIRE_AUTH_SETTING:
+        return value in _TRUE
+    return key == SYSTEM_MODE_SETTING and value == "appliance"
+
+
 def settings_unavailable() -> bool:
     """Whether docker/.env cannot be read now and sign-in is, or may be, on."""
     env_file_settings()
@@ -640,6 +652,13 @@ def role_for(request: HTTPConnection, auth_method: str) -> str:
     if _from_trusted_proxy(request) and admin_group() in groups:
         return "admin"
     return "user"
+
+
+def signs_in_as_admin(request: HTTPConnection) -> bool:
+    """Whether Authentik says, through the trusted proxy, that this caller is an
+    admin, so that sign-in lets them in without an API key."""
+    user = request.headers.get(IDENTITY_HEADER, "").strip()
+    return bool(user) and role_for(request, "forward_auth") == "admin"
 
 
 def unauthorized() -> JSONResponse:

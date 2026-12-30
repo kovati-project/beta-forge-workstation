@@ -27,7 +27,8 @@ because the UI has nowhere to put a key. Flipping it needs one operator action
 with a known recovery path (below), not a side effect of a code deploy.
 
 Set it to `true` in `docker/.env` (or the Settings page) as soon as you have
-confirmed sign-in works through `https://ai.local/loadout/`.
+confirmed sign-in works through `https://ai.local/loadout/`. The Settings page
+refuses it while [no admin could get in](#turning-sign-in-on-from-the-settings-page).
 
 ### What enforcement protects (default-deny)
 
@@ -88,6 +89,9 @@ order of steps as below. Only `workstation` and `appliance` are accepted
 (`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
 hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
 the mode in effect as `system_mode`, which is what the UI switches on.
+In appliance mode Settings > Configuration shows an admin the mode, so that it
+can be set back there, and no other setting. Everyone else sees only that the
+configuration is managed by the administrator.
 
 ### Roles
 
@@ -291,6 +295,24 @@ Recommended order to turn enforcement on:
 
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
 `LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
+
+### Turning sign-in on from the Settings page
+
+`PATCH /api/config/<key>` (Settings > Configuration) answers 409, with nothing
+saved, to a change that turns sign-in on (`LOADOUT_REQUIRE_AUTH`, or
+`KOVATI_OS_MODE=appliance`) while no admin could get in afterwards. One of
+these is needed:
+
+* an admin API key in the key file: scope `admin`, or none. A read-only key
+  does not count, nor does `LOADOUT_API_KEY` unless it is such a key. Create one
+  on Expose > API Keys and keep it;
+* a request that comes through Authentik as a member of `LOADOUT_ADMIN_GROUP`,
+  that is, the change is made at `https://ai.local/loadout/` by an admin.
+
+While the key file cannot be read, only the second one works. A setting that the
+process environment overrides is saved without this check, as it has no effect.
+Editing `docker/.env` on the host is not checked either. The page asks for
+confirmation before it saves either change.
 
 Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
 `scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,

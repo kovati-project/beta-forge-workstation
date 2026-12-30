@@ -1,10 +1,11 @@
 """User-configurable settings API endpoints."""
 
+import contextlib
 import ipaddress
 import logging
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 try:
@@ -13,6 +14,7 @@ except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
 from . import access as api_access
+from . import keys as api_keys
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
 from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal,
@@ -134,9 +136,36 @@ def _validate_value(key: str, value: str) -> None:
         raise HTTPException(status_code=400, detail=f"{key} {problem}")
 
 
+def _lockout_refusal(has_admin_key: Optional[bool]) -> str:
+    why = ("the API key file cannot be read, so it is not known whether there is an admin "
+           "API key (see the loadout-manager log). Repair the file first"
+           if has_admin_key is None else
+           "there is no admin API key. Create one first (Expose > API Keys, scope Full "
+           "access) and keep it")
+    return (f"Turning sign-in on is refused while no one could get in as admin: {why}, or make "
+            "this change signed in through https://ai.local/loadout/ as a member of "
+            f"'{api_access.admin_group()}'.")
+
+
+@contextlib.contextmanager
+def _admin_can_get_in(key: str, value: str, request: Request) -> Iterator[None]:
+    """409, with nothing written, when saving ``value`` would turn sign-in on and
+    no admin could get in then. No key is revoked before the block ends."""
+    if not api_access.would_turn_sign_in_on(key, value) or api_access.signs_in_as_admin(request):
+        yield
+        return
+    with api_keys.admin_key_check() as has_admin_key:
+        if not has_admin_key:
+            raise HTTPException(status_code=409, detail=_lockout_refusal(has_admin_key))
+        yield
+
+
 @router.patch("/config/{key}")
-async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
+async def update_config(key: str, body: UpdateConfigRequest, request: Request) -> Dict:
     """Update a single user-configurable setting and apply it.
+
+    409 for a change that turns sign-in on (LOADOUT_REQUIRE_AUTH, or
+    KOVATI_OS_MODE=appliance) while no admin could get in afterwards.
 
     The value is written to docker/.env, then every affected service that is
     running is recreated and the outcome awaited. If a recreate fails, or a
@@ -170,7 +199,8 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     # runs; both are refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
-            _write_value(key, body.value)
+            with _admin_can_get_in(key, body.value, request):
+                _write_value(key, body.value)
         except EnvPendingError:
             raise
         except EnvFileError as e:          # names keys and lines only, never a value

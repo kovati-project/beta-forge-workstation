@@ -18,6 +18,7 @@ loopback (FR-02), so turning enforcement on never requires an existing
 credential.
 """
 
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -30,7 +31,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Dict, Optional, Tuple
+from typing import Dict, Iterator, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -79,6 +80,12 @@ def access_for_scope(scope: Optional[str]) -> str:
     if not scope:
         return ACCESS_ADMIN
     return ACCESS_FOR_SCOPE.get(scope, ACCESS_READ_ONLY)
+
+
+def holds_admin_key(store: Dict) -> bool:
+    """Whether ``store`` has a key that is accepted with admin access."""
+    return any(meta.get("hash") and access_for_scope(meta.get("scope")) == ACCESS_ADMIN
+               for meta in store.values())
 
 # The store is one JSON file that every operation reads, changes and replaces
 # whole. Without mutual exclusion two overlapping operations (a generate and a
@@ -210,9 +217,9 @@ def _warn_unreadable(error: _StoreUnreadable) -> None:
 
 
 def _load_keys() -> Optional[Dict]:
-    """For key_count: the keys that can be had from the file (the trouble is
-    logged), or None when it is there and none can. Not to be saved: it may not
-    be all of the file. The caller holds _STORE_LOCK."""
+    """For key_count and admin_key_check: the keys that can be had from the file
+    (the trouble is logged), or None when it is there and none can. Not to be
+    saved: it may not be all of the file. The caller holds _STORE_LOCK."""
     try:
         return _open_store()
     except _StoreUnreadable as e:
@@ -373,6 +380,18 @@ def key_count() -> Optional[int]:
     with _STORE_LOCK:       # reading can write: legacy entries are upgraded
         store = _load_keys()
     return None if store is None else len(store)
+
+
+@contextlib.contextmanager
+def admin_key_check() -> Iterator[Optional[bool]]:
+    """holds_admin_key of the key file, or None when no key can be had from it:
+    not known, so not to be taken for one.
+
+    No key is created or revoked until the block ends, for a step that depends
+    on the answer. The block must not await."""
+    with _STORE_LOCK:       # reading can write: legacy entries are upgraded
+        store = _load_keys()
+        yield None if store is None else holds_admin_key(store)
 
 
 @router.post("/keys/generate")
