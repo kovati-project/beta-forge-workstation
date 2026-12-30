@@ -83,7 +83,8 @@ anything is saved and for a new config that leaves the field out. See
 | `ACTIVITY_LOG_MAX_ENTRIES` | Events kept in the activity log | `500` | whole number, at least 10 |
 | `ACTIVITY_LOG_MAX_BYTES` | Size limit of the activity log file | `524288` | whole number, at least 4096 |
 | `ALERT_FIRING_STALE_HOURS` | While Alertmanager is unreachable, a firing alert not seen for this long is no longer listed | `8` | number from 0.001 to 1000000 |
-| `VOICE_MAX_UPLOAD_MB` | Largest audio upload for transcription, in MiB | `25` | number from 0.001 to 1000000 |
+| `LOADOUT_MAX_REQUEST_MB` | Size limit for requests to loadout-manager, in MiB; a larger one is refused with 413. Audio uploads have `VOICE_MAX_UPLOAD_MB` instead. Set it in `docker/.env` | `10` | number from 1 to 1024 |
+| `VOICE_MAX_UPLOAD_MB` | Largest audio upload for transcription, in MiB. Set it in `docker/.env` | `25` | number from 0.001 to 1000000 |
 | `PIPER_VOICE` | Voice used when a request names none. Set it in `docker/.env`: the compose files pass it to loadout-manager, Piper and Open WebUI | `en_US-lessac-high` | a Piper voice name |
 | `LLM_PROXY_PORT` | Port of the [stable LLM address](runbooks/stable-llm-endpoint.md). Caddy, n8n, Dify and OpenHands expect 8801 | `8801` | a port from 0 to 65535; `0` turns the listener off |
 | `LLM_PROXY_CONNECT_TIMEOUT` | Seconds it waits to connect to vLLM. Read on each request | `5` | number above 0 |
