@@ -838,7 +838,7 @@ kohya() { # kohya <address line> [without]
 }
 for head in 'kohya.ai.local, train.ai.local {' 'train.ai.local,kohya.ai.local {' \
     'kohya.ai.local { # training' 'kohya.ai.local {   ' \
-    'https://kohya.ai.local {' 'kohya.ai.local:443 {' 'HTTPS://Kohya.AI.local:443 {' \
+    'kohya.ai.local { # GPU training,' 'https://kohya.ai.local {' 'kohya.ai.local:443 {' 'HTTPS://Kohya.AI.local:443 {' \
     $'kohya.ai.local,\ntrain.ai.local {' $'train.ai.local, # training\n\n    kohya.ai.local {'; do
     kohya "$head" without
     check "'$head' is still that site"         says 'kohya.ai.local (0 of 1)'

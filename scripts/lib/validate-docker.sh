@@ -122,16 +122,17 @@ http_check() { tool_check "curl" "$@"; }
 
 # http_answer <url> [<regex>] [<seconds>]: 0 when <url> answers with a body that is not
 # empty and matches <regex>. Without one, a redirect counts too (a page that sends to its
-# sign-in). Else returns 1: ANSWER_WHY says what was wrong with an answer, never quoting
+# sign-in). Else returns 1: ANSWER_EMPTY is 1 for an empty body, ANSWER_WHY says what was wrong with an answer, never quoting
 # it, and stays empty when the request itself failed.
 http_answer() {
     local out code body
-    ANSWER_WHY=""
+    ANSWER_WHY="" ANSWER_EMPTY=0
     out=$(curl -sf --max-time "${3:-10}" --noproxy '*' -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
     code=${out##*$'\n'}
     body=${out%$'\n'*}
     [[ "$code" != 3?? || -n "${2:-}" ]] || return 0
     if [[ "$body" != *[![:space:]]* ]]; then
+        ANSWER_EMPTY=1
         ANSWER_WHY="$1 answers HTTP $code with an empty body"
     elif [[ -n "${2:-}" && ! "$body" =~ $2 ]]; then
         ANSWER_WHY="$1 answers HTTP $code, but not as this service does (is another program on that port?)"

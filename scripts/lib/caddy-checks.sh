@@ -56,8 +56,10 @@ site_lines() {
             if ($0 ~ /^[[:space:]]*(#.*)?$/) next
             sub(/^[[:space:]]+/, ""); $0 = list " " $0; list = ""
         }
-        site == "" && /^[^[:space:]#({}].*,[[:space:]]*(#.*)?$/ {
-            list = $0; sub(/[[:space:]]*(#.*)?$/, "", list); next
+        site == "" && /^[^[:space:]#({}]/ {
+            list = $0; sub(/[[:space:]]*(#.*)?$/, "", list)     # without its comment
+            if (list ~ /,$/) next
+            list = ""
         }
         /^[^[:space:]#({}].*[{][[:space:]]*(#.*)?$/ {
             site = $0; sub(/[[:space:]]*[{][[:space:]]*(#.*)?$/, "", site); n[site] = 0; next

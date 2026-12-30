@@ -182,7 +182,10 @@ case "$url" in
   *:6333/collections) echo '{"result":{"collections":[]},"status":"ok"}' ;;
   *:3002/api/public/health) echo '{"status":"OK","version":"2"}' ;;
   *:3001/api/health) printf '{\n  "database": "ok"\n}\n' ;;
-  *:9091/metrics|*:9100/metrics|*:9400/metrics) echo '# TYPE up gauge' ;;
+  *:9091/metrics|*:9100/metrics) echo '# TYPE up gauge' ;;
+  # STUB_DCGM_EMPTY=n: the exporter has nothing for its first n answers
+  *:9400/metrics)
+    (( $(grep -c ':9400/metrics' "$LOG") <= ${STUB_DCGM_EMPTY:-0} )) || echo '# TYPE up gauge' ;;
   *) echo '<html>page</html>' ;;
 esac
 [[ "$*" != *'-w \n%{http_code}'* ]] || printf '\n200'
@@ -764,6 +767,13 @@ check "a target not scraped yet: exits 0"                 rc_is 0
 targets
 run 10
 check "no targets at all: fails"                          says '✗ Prometheus has no active targets'
+healthy
+run 10 STUB_DCGM_EMPTY=3
+check "DCGM with no metrics yet: waited for"              says '✓ DCGM Exporter metrics on :9400'
+check "...and exits 0"                                    rc_is 0
+run 10 STUB_DCGM_EMPTY=1000
+check "DCGM that stays empty: fails"                      says '✗ http://localhost:9400/metrics answers HTTP 200 with an empty body'
+check "...after 60 s of looks, not the whole timeout"     test "$(grep -c ':9400/metrics' "$LOG")" -eq 13
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

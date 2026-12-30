@@ -15,7 +15,8 @@ Changes nothing.
 Exit status: 1 if a check failed.
 
 Environment:
-  PHASE10_TIMEOUT      seconds to wait for cAdvisor (default 120)
+  PHASE10_TIMEOUT      seconds to wait for cAdvisor (default 120), and for a DCGM
+                       exporter with no metrics yet (at most 60)
   PHASE10_SCRAPE_WAIT  seconds to wait before a second look at a model that is
                        healthy but still down (default: the scrape interval)
 
@@ -116,9 +117,21 @@ else
 fi
 
 # 5. DCGM exporter responding
+# The exporter answers with nothing until it has collected for the first time.
+dcgm_metrics() {
+    local waited=0 limit=$(( MONITORING_TIMEOUT < 60 ? MONITORING_TIMEOUT : 60 )) started
+    while :; do
+        started=$SECONDS
+        if http_answer http://localhost:9400/metrics '# TYPE [a-zA-Z_:]'; then return 0; fi
+        waited=$(( waited + SECONDS - started ))
+        (( ANSWER_EMPTY && waited < limit )) || return 1
+        sleep 5
+        waited=$(( waited + 5 ))
+    done
+}
 if lacks_tool "DCGM Exporter on :9400" curl; then
     :
-elif http_answer http://localhost:9400/metrics '# TYPE [a-zA-Z_:]'; then
+elif dcgm_metrics; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "${ANSWER_WHY:-DCGM Exporter not responding on :9400}"

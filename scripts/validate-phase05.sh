@@ -15,6 +15,8 @@ vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
 when the Loadout Manager does not say what should run. The loadout's other vllm-*
 services must have a healthy container. During a loadout switch the check fails:
 run it again.
+The test search of SearXNG needs internet access: a search for which the engines
+give nothing is a warning.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -57,18 +59,18 @@ warn() {
     WARN=$((WARN + 1))
 }
 
-# A search that finds something. SearXNG also answers 200 when none of the engines it
-# asks could be reached: it then lists them as unresponsive_engines.
+# 0 when a search finds something. SearXNG also answers 200 when the engines it asks
+# give nothing: it then lists them as unresponsive_engines, and that is 2.
 searxng_search() {
     local url='http://localhost:8080/search?q=test&format=json' body
     ANSWER_WHY=""
-    body=$(curl -sf --max-time 30 "$url") || return 1
+    body=$(curl -sf --max-time 30 --noproxy '*' "$url") || return 1
     if [[ ! "$body" =~ \"results\":[[:space:]]*\[ ]]; then
         ANSWER_WHY="$url does not answer with search results (an empty answer, or another program on :8080?)"
     elif [[ ! "$body" =~ \"results\":[[:space:]]*\[[[:space:]]*\] ]]; then
         return 0
     elif [[ "$body" =~ \"unresponsive_engines\":[[:space:]]*\[[[:space:]]*\[ ]]; then
-        ANSWER_WHY="SearXNG runs, but its search found nothing because search engines did not answer. It needs internet access (check the connection, and: docker logs searxng)"
+        return 2
     else
         ANSWER_WHY="SearXNG runs and reports no failing search engine, but its search found nothing (check the engines in configs/searxng/settings.yml)"
     fi
@@ -88,9 +90,14 @@ ANSWER_WHY=""
 http_check "Open WebUI HTTP responding"    "http_answer http://localhost:3000/ && http_answer http://localhost:3000/api/config '\"status\": ?true'"
 [[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
 docker_check "SearXNG container running"     "container_running searxng"
-ANSWER_WHY=""
-http_check "SearXNG API responding"        "searxng_search"
-[[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+ANSWER_WHY="" SEARCH_RC=0
+tool_missing curl || searxng_search || SEARCH_RC=$?
+if (( SEARCH_RC == 2 )); then
+    warn "SearXNG answers, but its test search found nothing: the search engines did not answer or refused (rate limit, CAPTCHA, no internet; see: docker logs searxng)"
+else
+    http_check "SearXNG API responding"    "(( SEARCH_RC == 0 ))"
+    [[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+fi
 
 # Backends reachable from Open WebUI's perspective
 echo ""

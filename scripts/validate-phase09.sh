@@ -111,11 +111,12 @@ check_langfuse() {
     case "$state" in
         "running healthy"|"running none")
             # the page, and the health route of docker/compose.storage.yml
-            if http_answer http://localhost:3002 \
-                    && http_answer http://localhost:3002/api/public/health '"status": ?"OK"'; then
-                check_pass "Langfuse responding on :3002"
-            else
+            if ! http_answer http://localhost:3002; then
                 check_fail "${ANSWER_WHY:-Langfuse not responding on :3002 ($(what_answered http://localhost:3002)$waited; check: docker logs langfuse)}"
+            elif ! http_answer http://localhost:3002/api/public/health '"status": ?"OK"'; then
+                check_fail "${ANSWER_WHY:-Langfuse: http://localhost:3002/api/public/health does not pass ($(what_answered http://localhost:3002/api/public/health); check: docker logs langfuse)}"
+            else
+                check_pass "Langfuse responding on :3002"
             fi ;;
         "running starting")
             check_fail "Langfuse is still starting after ${LANGFUSE_WAIT}s: wait a minute, then run this again (if it stays so: docker logs langfuse)" ;;

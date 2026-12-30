@@ -151,7 +151,7 @@ esac
 if [[ -z "$out" ]]; then body "$@"; elif [[ "$out" != /dev/null ]]; then body "$@" > "$out"; fi
 case "$fmt" in
     '') ;;
-    '\n'*) printf '\n200' ;;
+    '\n'*) printf '\n%s' "${STUB_CODE:-200}" ;;
     *) printf 200 ;;
 esac
 exit 0
@@ -383,13 +383,22 @@ check "a foreign page on :6333 is named as such" says 'http://localhost:6333/col
 
 echo "SearXNG's search finds nothing"
 run 05 STUB_ANSWER='{"query": "test", "results": [], "unresponsive_engines": [["bing", "timeout"]]}'
-check "engines silent: not passed" says '✗ SearXNG API responding'
-check "engines silent: the internet is named" says 'found nothing because search engines did not answer'
+check "engines silent: not passed" lacks '✓ SearXNG API responding'
+check "engines silent: a warning" says '? SearXNG answers, but its test search found nothing: the search engines did not answer or refused (rate limit, CAPTCHA, no internet'
+check "engines silent: ...and no failure" lacks '✗ SearXNG API responding'
 run 05 STUB_ANSWER='{"query": "test", "results": [], "unresponsive_engines": []}'
 check "no engine fails: not passed" says '✗ SearXNG API responding'
 check "no engine fails: the settings are named" says 'reports no failing search engine'
 run 05 STUB_ANSWER='{"query": "test", "results": [{"url": "x", "content": "[]"}], "unresponsive_engines": [["bing", "timeout"]]}'
 check "results, though one engine fails: passed" says '✓ SearXNG API responding'
+
+echo "redirects and blank answers"
+run 07 STUB_ANSWER= STUB_CODE=302
+check "a page that redirects is an answer" says '✓ Label Studio HTTP responding'
+run 06 STUB_ANSWER= STUB_CODE=302
+check "...an API that does is not" says '✗ API responding at :8800'
+run 07 STUB_ANSWER=$' \n\t \n'
+check "a body of blanks only is empty" says 'http://localhost:8081/ answers HTTP 200 with an empty body'
 
 # ── no compose plugin ─────────────────────────────────────────────────────────
 echo "docker compose does not answer"
