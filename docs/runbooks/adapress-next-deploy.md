@@ -436,6 +436,27 @@ docker compose -f docker/compose.auth.yml pull authentik authentik-worker
 bash scripts/predeploy-check.sh
 ```
 
+If `deploy-ui.sh` fails or is interrupted, run that line again until it prints `Deploy complete`
+before the Loadout Manager image is built; `--docker-only` would build from what is left.
+
+`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs from later `main` in three ways:
+
+- `unknown` in a database line means the password was not tested, and the exit code ignores it.
+  For `postgres/langfuse` or `dify-db/dify` that is a **STOP**: do what the line says (a database
+  that is starting: run the check again once it is up). Later `main` prints `NOT-CHECKED` for a
+  role that is used, and exits 1;
+- `unchanged` does not compare images: `up` also recreates a container whose image was rebuilt
+  or pulled anew. Later `main` prints these as `IMAGE`, expected here for what you just built;
+- a container made from another folder counts as `unchanged` although `up` from this checkout
+  may recreate it (later `main` says `RECREATE`). List those; nothing of this stack should show:
+
+  ```bash
+  docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}' | grep -vE ' (/home/kasemo/share/src/beta-workstation/docker)?$'
+  ```
+
+Those two commits also give Docker no time limit: if the check prints nothing for long, run
+`timeout 20 docker ps` in a second shell.
+
 **STOP** if a build or the pull fails. If it is the pull, look for an `AUTHENTIK_TAG` in
 `docker/.env`: the new name has no release after 2025.6, so a newer tag needs the old image name
 again (comment in `docker/compose.auth.yml`). The check exits 1 here, because it
@@ -451,7 +472,8 @@ them. Expect the other `RECREATE` lines to be:
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
 information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, `DOCKER TOO OLD` or `NOT-CHECKED`
-(a compose file does not render, or `docker ps` or Docker's version could not be read: the
+(a compose file does not render, a database password could not be tested (later `main`), or
+`docker ps` or Docker's version could not be read: the
 check prints the command that shows why, and the error of a compose file can quote secrets,
 so do not paste it). The expected exit 1 hides these, so look for
 the words. For `UNFINISHED WRITE`, follow
@@ -485,6 +507,10 @@ These warnings are expected:
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n, Langfuse and Grafana restart each
   time, and `piper-openai` and OpenHands if they run. That ends running OpenHands sessions.
+- **The UI or Loadout Manager rebuild failed:** the manager can be left stopped. Look with
+  `docker ps -a --filter name=loadout-manager`; the same `update.sh` line starts it again.
+  After a good run, open `https://ai.local/loadout/`: the API answers also without the page.
+- Run no other script from the checkout until this one ends: only `update.sh` takes a lock.
 - **No output for a long time:** builds and pulls can take minutes. `update.sh` has no time
   limit, so see from a second shell whether Docker still answers: `timeout 20 docker ps`.
 - **A database under "Manual update needed":** "it does not run the pulled image" only
@@ -592,7 +618,15 @@ new one into place and reloads Caddy. It also gives Authentik's empty media and 
 directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `install` or
 `mv` replaces it, and the running container would keep reading the old one.
 
+Do not press Ctrl-C: during Caddy's start the script carries on and ends `Setup Complete`. If
+you did, or it reports that Caddy failed, run it again. After a `cp:` error, free the space and
+run it again, and do not restart Caddy or the host until
+`cmp /data/caddy/Caddyfile configs/caddy/Caddyfile.security` prints nothing. A later run saves
+the cut file as the newest `.bak`: to go back, run
+`sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile`.
+
 ```bash
+df -h /data                                                      # a full disk cuts the Caddyfile short
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
 sudo bash scripts/deploy-phase13.sh
 docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
@@ -628,6 +662,7 @@ docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING \
   LLM_MAX_INPUT_TOKENS LLM_MAX_OUTPUT_TOKENS
 sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
 docker port openhands
+docker ps -a --filter name=openhands --format '{{.Names}} {{.Status}}'   # Up, not Restarting
 ```
 
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
@@ -849,7 +884,9 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
+Expect no failures and `exit=0` twice; `unknown` for `postgres/langfuse` or `dify-db/dify` is
+no pass (step 3). On a later `main`, an `IMAGE` line changes the exit code only for a vLLM
+container. The three PostgreSQL containers, `qdrant` and
 `qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`, apart
 from services step 4 listed as left stopped. The health check now also requires the MCP
 browser server, `mcp-relay`, `mcp-egress`, Alertmanager and the Authentik worker. The

@@ -82,6 +82,8 @@ case "$u" in
 esac
 EOF
 chmod +x "$TMP/bin/curl"
+# the containers run: the roles need a password, or they count as not tested
+printf 'LANGFUSE_DB_PASSWORD=fake-pw\nDIFY_DB_PASSWORD=fake-pw\n' >> "$TMP/repo/docker/.env"
 run
 check "owners: exit status unchanged"  '[ "$rc" = 0 ]'
 check "owners: unclaimed app is OPEN"  'grep -q "^  OPEN  *n8n: has no owner" <<<"$out"'
@@ -403,6 +405,62 @@ check "a later inspect hangs: one inspect, not one per check" '[ "$(grep -c "^in
 took psfail
 check "docker ps fails at once: the report goes on" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: cannot list containers" <<<"$out" && grep -q "^Owner accounts" <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
+
+# A container made from another folder, and one whose image differs. It was made
+# with hash made-hash; STUB_HERE is what the checkout's docker/ gives.
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+[ "\$1" != version ] || { echo 28.0.1; exit 0; }
+[ "\$1 \$2" != "image inspect" ] || { [ -n "\$STUB_REF_ID" ] || exit 1; echo "\$STUB_REF_ID"; exit 0; }
+[ "\$1 \$2 \$3" != "inspect --format {{.Image}}" ] || { echo sha256:run; exit 0; }
+for a; do last=\$a; case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
+case "\$*" in
+  *"config --services"*) case "\$file" in compose.training.yml) echo label-studio ;; compose.inference.yml) echo vllm-embed ;; esac ;;
+  *"config --format json"*) case "\$file" in
+      compose.training.yml) echo '{"name":"ai-training","services":{"label-studio":{"container_name":"label-studio","image":"studio:1"}}}' ;;
+      compose.inference.yml) echo '{"name":"ai-inference","services":{"vllm-embed":{"container_name":"vllm-embed","image":"vllm:1"}}}' ;;
+      *) echo '{}' ;;
+    esac ;;
+  *"--project-directory $TMP/repo/docker -f "*"config --hash"*) [ -n "\$STUB_HERE" ] || exit 1; echo "\$last \$STUB_HERE" ;;
+  *"config --hash"*) echo "\$last made-hash" ;;
+  "ps -a --format"*) echo "\$STUB_SVC|\$STUB_PROJECT|\$STUB_SVC|\$STUB_WD|made-hash|running" ;;
+esac
+exit 0
+STUB
+mkdir -p "$TMP/elsewhere"
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+# made SVC PROJECT [VAR=val...]: one run with --all; by default nothing differs
+made() {
+    local svc=$1 project=$2; shift 2
+    out="$(env -u LC_ALL -u DISABLED_SERVICES PATH="$TMP/bin" STUB_SVC="$svc" STUB_PROJECT="$project" \
+           STUB_WD="$TMP/repo/docker" STUB_HERE=made-hash STUB_REF_ID=sha256:run "$@" \
+           bash "$TMP/repo/scripts/predeploy-check.sh" --all 2>&1)"; rc=$?
+}
+row() { grep -qE "^$1 +$2 " <<<"$out"; }
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
+{
+made label-studio ai-training
+check "same folder, same image: unchanged"  '[ "$rc" = 0 ] && row unchanged label-studio && ! grep -qE "^(IMAGE|RECREATE) " <<<"$out"'
+made label-studio ai-training STUB_WD="$TMP/elsewhere" STUB_HERE=other-hash
+check "another folder, other hash here: RECREATE, says why" \
+    'row RECREATE label-studio && grep -qF "made from another folder ($TMP/elsewhere), would be recreated from $TMP/repo/docker" <<<"$out"'
+check "another folder: not called unchanged" '! row unchanged label-studio && [ "$rc" = 0 ]'
+made label-studio ai-training STUB_WD="$TMP/elsewhere"
+check "another folder, same hash here: unchanged" 'row unchanged label-studio && ! grep -q "another folder" <<<"$out"'
+made label-studio ai-training STUB_WD="$TMP/elsewhere" STUB_HERE=
+check "no hash from this checkout: NOT-CHECKED, exit 1" '[ "$rc" = 1 ] && row NOT-CHECKED label-studio'
+made vllm-embed ai-inference STUB_WD="$TMP/elsewhere" STUB_HERE=other-hash
+check "vLLM made from another folder: exit 1" '[ "$rc" = 1 ] && grep -qE "^RECREATE +vllm-embed .*another folder.*vLLM would restart" <<<"$out"'
+made label-studio ai-training STUB_REF_ID=sha256:new
+check "image differs: IMAGE, not unchanged" \
+    '[ "$rc" = 0 ] && row IMAGE label-studio && grep -qF "image differs: not the one studio:1 names on this host" <<<"$out" && ! row unchanged label-studio'
+made vllm-embed ai-inference STUB_REF_ID=sha256:new
+check "vLLM image differs: exit 1" '[ "$rc" = 1 ] && grep -qE "^IMAGE +vllm-embed .*image differs.*vLLM would restart" <<<"$out"'
+made vllm-embed ai-inference STUB_REF_ID=
+check "image not on this host: said, not claimed, exit 0" \
+    '[ "$rc" = 0 ] && grep -qE "^IMAGE +vllm-embed .*image not compared" <<<"$out" && ! grep -qE "image differs|would restart" <<<"$out"'
+}
 
 out="$(PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'
