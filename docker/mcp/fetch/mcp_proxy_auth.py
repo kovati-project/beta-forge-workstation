@@ -5,17 +5,23 @@ auth in front (#138, #164).
 mcp-proxy 0.14.0 has no server-side auth option. It builds one Starlette app in
 ``mcp_proxy.mcp_server.run_mcp_server``, so this swaps that module's
 ``Starlette`` for a subclass that puts BearerAuthMiddleware on the app, then
-runs mcp-proxy's own main(). Command line and behaviour are otherwise
-identical. Pinned to mcp-proxy==0.14.0 in the Dockerfile; the test in
+runs mcp-proxy's own main(). It also releases an answer once it has been handed
+on, see released_answers(). Command line and behaviour are otherwise identical. Pinned to mcp-proxy==0.14.0 in the Dockerfile; the test in
 tests/test_auth_proxy.py fails if an upgrade stops applying the middleware.
 """
 
+import contextlib
 import os
 import sys
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import anyio  # noqa: E402
 import mcp_proxy.mcp_server as proxy_server  # noqa: E402
+from mcp.server.streamable_http import StreamableHTTPServerTransport  # noqa: E402
+from mcp.shared.message import SessionMessage  # noqa: E402
+from mcp.types import JSONRPCMessage, JSONRPCNotification, JSONRPCResponse  # noqa: E402
 from mcp_proxy.__main__ import main  # noqa: E402
 
 from bearer_auth import BearerAuthMiddleware, legacy_token_from_env, token_from_env  # noqa: E402
@@ -33,6 +39,35 @@ class AuthenticatedStarlette(proxy_server.Starlette):
 
 
 proxy_server.Starlette = AuthenticatedStarlette
+
+
+def released_answers(connect):
+    """StreamableHTTPServerTransport.connect(), with a small message after each answer.
+
+    The loop that hands out the messages of a session keeps the last one until the next
+    arrives. This one takes its place. It answers a request that nobody made, so the SDK
+    drops it and no client ever sees it.
+    """
+    filler = SessionMessage(JSONRPCMessage(JSONRPCResponse(jsonrpc="2.0", id=str(uuid.uuid4()), result={})))
+
+    @contextlib.asynccontextmanager
+    async def connected(transport):
+        async with connect(transport) as (read_stream, write_stream):
+            send = write_stream.send
+
+            async def send_and_release(message):
+                await send(message)
+                if not isinstance(message.message.root, JSONRPCNotification):
+                    with contextlib.suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):
+                        await send(filler)
+
+            write_stream.send = send_and_release
+            yield read_stream, write_stream
+
+    return connected
+
+
+StreamableHTTPServerTransport.connect = released_answers(StreamableHTTPServerTransport.connect)
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -54,6 +54,7 @@ def _start(env_token, **extra):
 
 def _serve(**extra):
     proc, port = _start(TOKEN, **extra)
+    _serve.pid = proc.pid
     try:
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -133,6 +134,55 @@ def test_the_token_opens_a_working_mcp_session(proxy):
     assert "PATH" in names                      # the call worked
     assert "MCP_AUTH_TOKEN" not in names        # the wrapped server never sees the token
     assert "MCP_LEGACY_TOKEN" not in names
+
+
+class _Session:
+    """A session over plain HTTP that shows every answer as it is, and is never closed."""
+
+    def __init__(self, url):
+        self.url, self.id, self.count = url, None, 0
+        self.call("initialize", INIT["params"])
+        self.call("notifications/initialized", None)
+
+    def call(self, method, params, timeout=30):
+        self.count += 1
+        message = {"jsonrpc": "2.0", "method": method} | ({"id": self.count, "params": params} if params is not None else {})
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   "Authorization": "Bearer " + TOKEN} | ({"Mcp-Session-Id": self.id} if self.id else {})
+        with urllib.request.urlopen(urllib.request.Request(self.url, json.dumps(message).encode(), headers), timeout=timeout) as answer:
+            self.id = answer.headers.get("Mcp-Session-Id", self.id)
+            text = answer.read()
+        return json.loads(text) if text else None
+
+
+def _memory_mb(pid):
+    return int(Path(f"/proc/{pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1024 / 1024
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+def test_open_sessions_do_not_keep_their_last_answer(proxy):
+    def answer(session):
+        got = session.call("tools/call", {"name": "large", "arguments": {}})
+        assert got["id"] == session.count and len(got["result"]["content"][0]["text"]) == 3_000_000
+    sessions = [_Session(proxy + "/mcp") for _ in range(25)]
+    for session in sessions[:5]:
+        answer(session)
+    before = _memory_mb(_serve.pid)
+    for session in sessions[5:]:
+        answer(session)
+    assert _memory_mb(_serve.pid) - before < 30            # 20 answers of 3 MB, 60 MB at the least
+    answer(sessions[0])                                     # and all of them are still open
+
+
+def test_the_message_after_each_answer_never_reaches_a_client(proxy):
+    """Nor the stream a client keeps open for messages from the server."""
+    session = _Session(proxy + "/mcp")
+    headers = {"Accept": "text/event-stream", "Authorization": "Bearer " + TOKEN, "Mcp-Session-Id": session.id}
+    with urllib.request.urlopen(urllib.request.Request(proxy + "/mcp", headers=headers), timeout=2) as stream:
+        for _ in range(5):
+            assert session.call("tools/call", {"name": "env_names", "arguments": {}})["id"] == session.count
+        with pytest.raises(TimeoutError):
+            stream.read(1)
 
 
 def test_without_the_token_the_mcp_client_cannot_connect(proxy):
