@@ -33,6 +33,7 @@ import sys
 import tempfile
 import threading
 import time
+from functools import cached_property
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -163,7 +164,6 @@ class CaddySite:
         """hostnames: site-block headers to run, e.g. ["dify.ai.local"].
         upstreams: {"container-name": Upstream}; "authentik" is added automatically."""
         self.hostnames = hostnames
-        self._authentik = None
         self.upstreams = dict(upstreams)
         self._choose_ports()
         self.proc = None
@@ -171,16 +171,10 @@ class CaddySite:
         # made on entering, so an object that is never entered leaves nothing behind
         self.dir = Path(tempfile.gettempdir()) / f"caddy-harness-{secrets.token_hex(8)}"
 
-    @property
+    @cached_property
     def authentik(self):
-        """The Authentik stand-in, started when first asked for."""
-        if self._authentik is None:
-            self._authentik = Upstream("authentik", _authentik)
-        return self._authentik
-
-    @authentik.setter
-    def authentik(self, upstream):
-        self._authentik = upstream
+        """The Authentik stand-in, started when first asked for; a test may set its own."""
+        return Upstream("authentik", _authentik)
 
     def _choose_ports(self):
         self.port = free_port()
@@ -265,8 +259,8 @@ class CaddySite:
 
     def __exit__(self, *exc):
         self._stop_caddy()
-        if self._authentik is not None:
-            self._authentik.stop()
+        if "authentik" in vars(self):       # asking for it would start one
+            self.authentik.stop()
         _release(self._ports())
         shutil.rmtree(self.dir, ignore_errors=True)
 

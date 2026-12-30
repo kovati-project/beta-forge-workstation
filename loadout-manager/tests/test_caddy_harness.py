@@ -143,7 +143,7 @@ def test_a_caddy_that_does_not_come_up_leaves_nothing(app, tmp_path, monkeypatch
 
 def test_an_object_that_is_never_entered_leaves_nothing(app):
     caddy = CaddySite([HOST], {"langfuse": app})
-    assert not caddy.dir.exists() and caddy._authentik is None
+    assert not caddy.dir.exists() and "authentik" not in vars(caddy)
 
 
 def test_it_listens_on_loopback_only(app):
