@@ -1,0 +1,1 @@
+- The command for loading a database dump that `scripts/backup.sh` writes into `MANIFEST.txt` now stops when the database already has tables. Loading a dump over existing data doubled rows without an error. Runs made before this keep the old command.
