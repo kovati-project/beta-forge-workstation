@@ -725,8 +725,8 @@ loadout-manager looks at its container every 15 seconds and writes one line per 
 `loadout 'training-lora-text': axolotl finished after 3 h 12 min`, or `failed (exit
 code 1)`, `failed (out of memory)`, `was stopped` (Stop on Tools), `was stopped or
 killed (exit code 137)`, or that it has no container any more. "Out of memory" is the
-host's memory; a run that ran out of GPU memory shows as `failed (exit code 1)`, and
-its container log says why. This goes on after a restart of loadout-manager; a job
+host's memory; a run that ran out of GPU memory normally shows as `failed` with an
+exit code, and its container log says why. A failure is written at the second look. This goes on after a restart of loadout-manager; a job
 that ended meanwhile is reported then. `health` is then `{"state": "job_finished" |
 "job_stopped" | "job_failed", "services": ["axolotl"]}` until the next switch or Stop, and Tools shows
 the same reason on the service's card. The loadout stays active: press Stop, or

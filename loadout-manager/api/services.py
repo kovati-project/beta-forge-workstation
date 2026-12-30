@@ -596,7 +596,7 @@ def _job_end(name: str, container) -> Optional[str]:
         from . import job_watch
     except ImportError:
         import api.job_watch as job_watch
-    end = job_watch.how_it_ended(container)
+    end = job_watch.explain(name, container)
     return end[1] if end else None
 
 

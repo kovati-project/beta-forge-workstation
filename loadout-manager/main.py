@@ -1126,6 +1126,7 @@ async def do_switch(profile_name: str):
         switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         switch_outcome.stop_watch()     # its containers go down now
+        job_watch.taken_down()
         switch_recovery.begin(profile_name)
         marked = True
         failures = await switch_steps.stop_all_services()
@@ -1451,6 +1452,7 @@ async def do_stop() -> None:
     was_active = state["active_profile"]
     try:
         switch_outcome.stop_watch()
+        job_watch.taken_down()
         switch_recovery.begin(None)
         was_active = state["active_profile"]
         failures = await switch_steps.stop_all_services()

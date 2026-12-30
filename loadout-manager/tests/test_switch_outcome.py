@@ -234,11 +234,21 @@ async def test_how_a_job_ended_is_left_to_the_job_watch(watched, exit_code):
 @pytest.mark.anyio
 async def test_a_job_whose_container_is_gone_is_left_to_the_job_watch_too(watched, monkeypatch):
     from api import job_watch
-    monkeypatch.setitem(job_watch._last, "axolotl", ("c1", "then"))     # it has seen it
     await watched.switch("training-lora-text")
+    monkeypatch.setitem(job_watch._seen, "axolotl", job_watch._Seen(("c1", "then")))
     del watched.containers["axolotl"]
     await watched.look()
     assert watched.lines()[1:] == [] and not watched.watching()
+
+
+@pytest.mark.anyio
+async def test_a_job_that_never_had_a_container_is_reported_here(watched):
+    await watched.switch("training-lora-text")
+    del watched.containers["axolotl"]
+    await watched.look()
+    await watched.look(after=60)
+    assert watched.lines()[1:] == [
+        "loadout 'training-lora-text' started, but axolotl has no container"]
 
 
 @pytest.mark.anyio
