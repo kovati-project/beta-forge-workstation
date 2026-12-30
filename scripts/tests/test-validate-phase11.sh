@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Test harness for the vLLM checks of scripts/validate-phase11.sh: vllm-4gpu and
 # vllm-embed are checked when the active loadout has them, or when nothing says
-# what should run. The overseer checks: test-deploy-phase11-overseer.sh.
+# what should run; the completion request to vllm-4gpu, and what its answer counts
+# as. The overseer checks: test-deploy-phase11-overseer.sh.
 #
 # The script runs as a copy in a throwaway repo with /data/ rewritten to a
 # scratch directory, against stub `docker` and `curl` first on PATH. Nothing
@@ -49,6 +50,10 @@ touch "$REPO/configs/continue/config.yaml" "$REPO/configs/continue/config.json" 
 #   STUB_RUNNING    space-separated running container names
 #   STUB_CURL_DOWN  space-separated ports that refuse connections
 #   STUB_METRICS    loadout-manager's /metrics; unset: it answers 401
+#   STUB_CODER      the model :8002 lists (default qwen3.8-27b)
+#   STUB_FIM_BODY, STUB_FIM_CODE, STUB_FIM_RC
+#                   the answer to the completion: body, HTTP code, curl's exit status
+#   STUB_FIM_NUL    a NUL byte after that body
 BIN="$WORK/bin"
 LOG="$WORK/calls.log"
 export LOG
@@ -70,8 +75,16 @@ echo "curl $url" >> "$LOG"
 port=${url#http://localhost:}; port=${port%%/*}
 [[ " ${STUB_CURL_DOWN:-} " != *" $port "* ]] || exit 7
 case "$url" in
-  *:8002/v1/completions) echo '{"choices":[{"text":"return a + b"}]}' ;;
-  *:8002/v1/models) echo '{"data":[{"id":"qwen3.8-27b","max_model_len":1000}]}' ;;
+  *:8002/v1/completions)
+    code=${STUB_FIM_CODE:-200}
+    # as curl: -f drops an error answer (exit 22), -w adds the HTTP code
+    [[ " $* " != *" -sf "* ]] || (( code < 400 )) || exit 22
+    ok='{"choices":[{"text":"return a + b"}]}'
+    printf '%s' "${STUB_FIM_BODY-$ok}"
+    [[ -z "${STUB_FIM_NUL:-}" ]] || printf '\0'
+    [[ " $* " != *" -w "* ]] || printf '\n%s' "$code"
+    exit "${STUB_FIM_RC:-0}" ;;
+  *:8002/v1/models) echo "{\"data\":[{\"id\":\"${STUB_CODER:-qwen3.8-27b}\",\"max_model_len\":1000}]}" ;;
   *:8003/v1/models) echo '{"data":[{"id":"nomic-embed-text","max_model_len":2048}]}' ;;
   *:8800/metrics) [ -n "${STUB_METRICS:-}" ] || exit 22; echo "$STUB_METRICS" ;;
   *:3003) ;;
@@ -167,6 +180,75 @@ check "  exits 1"                              rc_is 1
 check "  :8002 is not asked"                   never_asked ":8002/"
 check "  nor :8003"                            never_asked ":8003/"
 check "  the other checks still run"           says "✓ OpenHands responding on :3003"
+
+echo "validate-phase11.sh: the completion request"
+FAILED_LINE="✗ vllm-4gpu fill-in-the-middle completion failed:"
+NOT_A_COMPLETION="$FAILED_LINE the answer is not a completion (no text in choices[0])"
+# fim_fails <case> <what it must say> [VAR=value ...]
+fim_fails() {
+    local desc=$1 want=$2
+    shift 2
+    run STUB_METRICS="$DEFAULT" "$@"
+    check "$desc: exits 1"                     rc_is 1
+    check "  says what came back"              says "$want"
+    check "  only that fails"                  crosses 1
+}
+fim_fails "HTTP 500" "$FAILED_LINE HTTP 500 (check: docker logs --tail 50 vllm-4gpu)" \
+    STUB_FIM_CODE=500 STUB_FIM_BODY='{"error":"cannot return a result"}'
+fim_fails "no answer" "$FAILED_LINE no answer within 60 s" \
+    STUB_FIM_RC=28 STUB_FIM_CODE=000 STUB_FIM_BODY=
+fim_fails "the connection is dropped" "(curl exit 52, HTTP 000)" \
+    STUB_FIM_RC=52 STUB_FIM_CODE=000 STUB_FIM_BODY=
+fim_fails "the answer breaks off" "(curl exit 18, HTTP 200)" \
+    STUB_FIM_RC=18 STUB_FIM_BODY='{"choices":[{"text":"return a'
+fim_fails "an empty answer" "$FAILED_LINE an empty answer (HTTP 200)" STUB_FIM_BODY=
+fim_fails "a web page with 'return' in it" "$NOT_A_COMPLETION" \
+    STUB_FIM_BODY='<html><body>return to the start page</body></html>'
+check "  the page is not printed"              lacks "<html>"
+fim_fails "JSON that is not a completion" "$NOT_A_COMPLETION" STUB_FIM_BODY='{"detail":"return"}'
+fim_fails "junk after a completion" "$NOT_A_COMPLETION" \
+    STUB_FIM_BODY='{"choices":[{"text":"return"}]} junk'
+fim_fails "a null text" "$NOT_A_COMPLETION" STUB_FIM_BODY='{"choices":[{"text":null}]}'
+fim_fails "no text at all" "$NOT_A_COMPLETION" STUB_FIM_BODY='{"choices":[{"finish_reason":"stop"}]}'
+fim_fails "no choice" "$NOT_A_COMPLETION" STUB_FIM_BODY='{"choices":[]}'
+
+# fim_warns <case> <body>: a completion, but not the expected one
+fim_warns() {
+    run STUB_METRICS="$DEFAULT" STUB_FIM_BODY="$2"
+    check "$1: exits 0"                        rc_is 0
+    check "  a warning that says so"           says '⊘ vllm-4gpu completes fill-in-the-middle requests, but without the expected "return"'
+    check "  not a failure"                    crosses 0
+    check "  nor a pass"                       lacks "✓ vllm-4gpu completes"
+}
+fim_warns "a completion without 'return'" '{"choices":[{"text":"    pass"}]}'
+fim_warns "an empty completion" '{"choices":[{"text":"","finish_reason":"stop"}]}'
+
+fim_fails "a NUL byte in the answer" "$NOT_A_COMPLETION" STUB_FIM_BODY=junk STUB_FIM_NUL=1
+check "  bash's warning is not printed"        lacks "null byte"
+fim_fails "a NUL byte in an answer that breaks off" "(curl exit 18, HTTP 200)" \
+    STUB_FIM_BODY=junk STUB_FIM_NUL=1 STUB_FIM_RC=18
+check "  bash's warning is not printed"        lacks "null byte"
+
+NOT_TRIED="-  vllm-4gpu completion not tried: qwen3.8-27b is not listed on :8002"
+run STUB_METRICS="$DEFAULT" STUB_CURL_DOWN=8002
+check ":8002 down: the completion is not tried" says "$NOT_TRIED"
+check "  :8002 is not asked for one"           never_asked ":8002/v1/completions"
+check "  one failure for the one fault"        crosses 1
+run STUB_METRICS="$DEFAULT" STUB_CODER=another-model STUB_FIM_CODE=404
+check "another model listed: not tried either" says "$NOT_TRIED"
+check "  :8002 is not asked for one"           never_asked ":8002/v1/completions"
+check "  one failure for the one fault"        crosses 1
+check "  exits 1"                              rc_is 1
+
+# A PATH with the stubs and the tools the script needs, but no jq.
+NOJQ="$WORK/nojq"
+mkdir -p "$NOJQ"
+for t in bash timeout dirname grep sed cat id awk tr; do ln -s "$(command -v "$t")" "$NOJQ/$t"; done
+cp "$BIN/docker" "$BIN/curl" "$NOJQ/"
+run STUB_METRICS="$DEFAULT" PATH="$NOJQ"
+check "no jq: the completion cannot be checked" says "✗ vllm-4gpu completion not checked: jq is not installed (sudo apt install jq)"
+check "  the answer is not blamed"             lacks "$FAILED_LINE"
+check "  exits 1"                              rc_is 1
 
 echo ""
 echo "$PASSES passed, $FAILS failed"
