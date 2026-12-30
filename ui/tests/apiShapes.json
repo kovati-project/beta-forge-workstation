@@ -222,6 +222,7 @@
    "*": "value"
   },
   "page": "value",
+  "searched_only_newest": "value",
   "total": "value",
   "total_is_lower_bound": "value",
   "traces": [

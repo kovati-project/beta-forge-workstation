@@ -8,6 +8,7 @@ loadout-manager reaches http://langfuse:3000 over the ai-workstation network
 """
 
 import base64
+import json
 from pathlib import Path
 
 import httpx
@@ -449,3 +450,125 @@ def test_the_latency_bounds_include_the_value_itself(api, lf):
     _pages(lf, [{"id": str(n), "latency": n} for n in (1, 2, 3)])
     body = api.client.get("/api/traces?min_latency=2&max_latency=2").json()
     assert [t["id"] for t in body["traces"]] == ["2"]
+
+
+# ── a scan that stopped at its bound says how far it searched (T1) ──────────
+
+@pytest.mark.parametrize("slow,total", [({3000}, 0), ({5, 1500, 2500}, 2)],
+                         ids=["no match", "a few matches"])
+def test_a_scan_stopped_by_its_bound_says_how_many_traces_it_searched(api, lf, slow, total):
+    lf.state["handler"] = _paged(_rows(5000, slow=slow))
+
+    body = _get(api, min_latency=5, limit=50)
+
+    assert body["total"] == total and body["count"] == total
+    assert body["total_is_lower_bound"] is True
+    searched = lf.traces.SCAN_PAGE_SIZE * lf.traces.MAX_SCAN_PAGES
+    assert body["searched_only_newest"] == searched
+
+
+@pytest.mark.parametrize("rows,params", [
+    (_rows(500, slow=set(range(500))), {"min_latency": 5}),    # stopped: page full
+    (_rows(250, slow={120}), {"min_latency": 5}),               # Langfuse had no more
+    (_rows(5000), {}),                                          # no latency filter
+], ids=["page full", "all searched", "no scan"])
+def test_a_scan_that_did_not_reach_its_bound_names_no_limit(api, lf, rows, params):
+    lf.state["handler"] = _paged(rows)
+
+    body = _get(api, limit=50, **params)
+
+    assert body["searched_only_newest"] is None
+
+
+# ── the search stops when the caller has gone (T2) ──────────────────────────
+
+def test_the_scan_stops_when_the_caller_disconnects(api, lf):
+    import asyncio
+
+    HANG = 30
+    asked = asyncio.Event()
+    disconnect = asyncio.Event()
+    cancelled = []
+
+    async def handler(request):       # lf's handler counts it in lf.seen
+        asked.set()
+        try:
+            await asyncio.sleep(0.2)            # a slow Langfuse
+        except asyncio.CancelledError:
+            cancelled.append(request.url.params["page"])
+            raise
+        page = int(request.url.params["page"])
+        rows = _rows(5000)[(page - 1) * 100:page * 100]
+        return httpx.Response(200, json={"data": rows, "meta": {"totalPages": 50}})
+
+    lf.state["handler"] = handler
+
+    query = b"min_latency=5"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/traces",
+             "raw_path": b"/api/traces", "query_string": query,
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async def run():
+        task = asyncio.ensure_future(api.client.app(scope, receive, send))
+        await asyncio.wait_for(asked.wait(), HANG)
+        disconnect.set()                        # the caller leaves during page 1
+        await asyncio.wait_for(task, HANG)
+
+    asyncio.run(run())
+
+    # Without the stop: all 20 pages, read one after the other.
+    assert len(lf.seen) == 1
+    assert cancelled == ["1"]                   # the read it was waiting for ends too
+
+
+# ── one trace nested too deeply does not take the others down (T5) ──────────
+
+def _nested(depth):
+    value = "deep"
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize("depth", [98, 1000, 100_000])
+def test_a_deeply_nested_field_is_replaced_and_the_other_traces_are_answered(api, lf, depth):
+    from api.json_depth import MAX_DEPTH
+    rows = [{"id": f"t{i}", "latency": 1.0, "input": f"question {i}"} for i in range(50)]
+    rows[9]["input"] = _nested(MAX_DEPTH)          # deep, but not too deep
+    rows[7].update(input="DEEP", output="answer 7")
+    # Written by hand: json.dumps of 100000 levels fails like the parse does.
+    text = json.dumps({"data": rows}).replace(
+        '"DEEP"', "[" * depth + '"deep"' + "]" * depth)
+    lf.state["handler"] = lambda request: httpx.Response(
+        200, content=text.encode(), headers={"content-type": "application/json"})
+
+    body = _get(api)
+
+    assert [t["id"] for t in body["traces"]] == [f"t{i}" for i in range(50)]
+    deep = body["traces"][7]
+    assert deep["input"] == lf.traces.DEEP_FIELD
+    assert "nested more than" in deep["input"]
+    assert deep["output"] == "answer 7"             # the rest of that trace stays
+    assert body["traces"][8]["input"] == "question 8"
+    assert body["traces"][9]["input"] == _nested(MAX_DEPTH)
+
+
+def test_brackets_in_strings_do_not_count_as_nesting():
+    from api import traces
+    text = json.dumps({"data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [[1]]}]})
+
+    assert json.loads(traces._cut_deep(text, 4)) == {
+        "data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [None]}]}

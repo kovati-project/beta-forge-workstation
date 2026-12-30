@@ -614,3 +614,75 @@ describe('pages of traces', () => {
     expect(container.querySelector('.trace-details')).toBeNull();
   });
 });
+
+// A latency filter is applied by the API to the newest traces only (2000):
+// searched_only_newest says how many it read when that ended the search.
+describe('a search of only the newest traces', () => {
+  const range = (container) => container.querySelector('.page-range').textContent;
+  const off = (container, name) => within(section(container)).getByRole('button', { name })
+    .getAttribute('aria-disabled') === 'true';
+  const bounded = (...traces) => () => ({
+    available: true, traces, count: traces.length, total: traces.length,
+    total_is_lower_bound: true, searched_only_newest: 2000, page: 1,
+  });
+
+  it('with no match says that only the newest were searched, not "No traces found"', async () => {
+    const { container } = await open(bounded());
+    expect(shown(container)).toContain('No match in the newest 2000 traces; older traces were not searched');
+    expect(shown(container)).not.toContain('No traces found');
+    expect(range(container)).toBe('Showing 0 traces · only the newest 2000 traces searched');
+    expect(off(container, 'Next')).toBe(true);
+  });
+
+  it('with a few matches counts them, not "10+", and says where it stopped', async () => {
+    const found = Array.from({ length: 10 }, (_, i) => trace(`m${i}`, { latency: 120 }));
+    const { container } = await open(bounded(...found));
+    expect(rows(container)).toHaveLength(10);
+    expect(range(container))
+      .toBe('Showing 1–10 of 10 · page 1 of 1 · only the newest 2000 traces searched');
+    expect(range(container)).not.toContain('+');
+    expect(off(container, 'Next')).toBe(true);
+  });
+});
+
+describe('the time of a row', () => {
+  const time = (container, i) => rows(container)[i].querySelector('.time').textContent;
+
+  it('is the time of day for a trace of today, and has the date for another day', async () => {
+    const today = new Date();
+    today.setHours(9, 30, 0, 0);
+    const { container } = await open(list(
+      trace('today', { timestamp: today.toISOString() }),
+      trace('later', { timestamp: '2030-06-01T12:00:00Z' }),
+    ));
+    expect(time(container, 0)).toBe('09:30:00');
+    const other = new Date('2030-06-01T12:00:00Z');
+    expect(time(container, 1))
+      .toBe(`2030-06-01 ${other.toLocaleTimeString('en-US', { hour12: false })}`);
+  });
+});
+
+describe('metadata that is not an object of named values', () => {
+  const metadataOf = async (metadata) => {
+    const { container, api, con } = await open(list(trace('a', { metadata })));
+    await click(api, rows(container)[0]);
+    expect(con.unexpected()).toEqual([]);
+    return container.querySelector('.metadata');
+  };
+
+  it('a text is shown as that text, not split into letters', async () => {
+    const cell = await metadataOf('released from job 7');
+    expect(cell.textContent).toBe('released from job 7');
+    expect(cell.textContent).not.toContain('0=r');
+  });
+
+  it.each([[42, '42'], [true, 'true']])('a value %s is shown as it is', async (metadata, text) => {
+    expect((await metadataOf(metadata)).textContent).toBe(text);
+  });
+
+  it('a list is shown as indented JSON, not as numbered entries', async () => {
+    const cell = await metadataOf(['eval', { run: 7 }]);
+    expect(cell.querySelector('pre').textContent).toBe(JSON.stringify(['eval', { run: 7 }], null, 2));
+    expect(cell.textContent).not.toContain('0=eval');
+  });
+});

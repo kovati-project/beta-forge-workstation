@@ -425,6 +425,7 @@ export const traces = (query = new URLSearchParams()) => {
     count: shown.length,
     total: TRACE_LIST.length,
     total_is_lower_bound: false,
+    searched_only_newest: null,
     page,
     filters: {},
   };

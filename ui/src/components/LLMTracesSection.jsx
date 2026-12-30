@@ -25,9 +25,33 @@ const metadataLine = (entries) => entries
   .map(([k, v]) => `${k}=${v === null ? 'null' : v}`)
   .join(' · ');
 
+// Metadata that is not an object of named values is shown whole: a text as
+// text, not split into its letters (0=r · 1=e …), and a list as JSON.
+const metadataOf = (metadata) => {
+  if (metadata === null || metadata === undefined || metadata === '') return null;
+  if (Array.isArray(metadata)) return { json: JSON.stringify(metadata, null, 2) };
+  if (typeof metadata !== 'object') return { text: String(metadata) };
+  const entries = Object.entries(metadata);
+  return {
+    flat: entries.filter(([, v]) => !nestedValue(v)),
+    nested: entries.filter(([, v]) => nestedValue(v)),
+  };
+};
+
 const dateOf = (trace) => {
   const date = new Date(trace.timestamp ?? NaN);
   return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const twoDigits = (n) => String(n).padStart(2, '0');
+
+// A row shows the time of day of a trace from today, and the date as well for
+// any other day, so that an old trace does not look like one of today's.
+const rowTime = (date, now = new Date()) => {
+  const time = date.toLocaleTimeString('en-US', { hour12: false });
+  if (date.toDateString() === now.toDateString()) return time;
+  const day = `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`;
+  return `${day} ${time}`;
 };
 
 // A dash that a screen reader reads as what is missing.
@@ -47,13 +71,28 @@ const scoreCount = ({ scores }) => {
 
 // Whether a page follows the one answered. `total` counts every match, unless
 // total_is_lower_bound says the API stopped counting early (there may be more),
-// and Langfuse may leave it out: then a full page may have a next one.
+// and Langfuse may leave it out: then a full page may have a next one. A page
+// that is not full after the API searched only the newest traces
+// (searched_only_newest) is the last: asking on searches the same ones.
 const hasMore = ({ page, total, lowerBound, count }) => {
   if (typeof total === 'number' && page * TRACES_PAGE_SIZE < total) return true;
   return (lowerBound || typeof total !== 'number') && count >= TRACES_PAGE_SIZE;
 };
 
-const pageSummary = ({ page, total, lowerBound, count }) => {
+// The latency filters are applied by the API, to the newest traces only.
+const onlyNewest = (searched) => `only the newest ${searched} traces searched`;
+
+const pageSummary = ({ page, total, lowerBound, count, searched }) => {
+  if (searched !== null) {
+    if (count === 0) {
+      return page > 1 ? `No more matches · page ${page} · ${onlyNewest(searched)}`
+        : `Showing 0 traces · ${onlyNewest(searched)}`;
+    }
+    const first = (page - 1) * TRACES_PAGE_SIZE + 1;
+    const pages = Math.max(1, Math.ceil(total / TRACES_PAGE_SIZE));
+    return `Showing ${first}–${first + count - 1} of ${total} · page ${page} of ${pages}`
+      + ` · ${onlyNewest(searched)}`;
+  }
   if (count === 0) return page > 1 ? `No more traces · page ${page}` : 'Showing 0 traces';
   const first = (page - 1) * TRACES_PAGE_SIZE + 1;
   const range = `${first}–${first + count - 1}`;
@@ -79,7 +118,7 @@ export function LLMTracesSection() {
   // The request the list on screen answers (filters, page, tries), with the API's
   // count of all pages.
   const [answer, setAnswer] = useState({
-    filters: null, page: 1, tries: 0, total: null, lowerBound: false, count: 0,
+    filters: null, page: 1, tries: 0, total: null, lowerBound: false, count: 0, searched: null,
   });
   // Until the answer to the current filters, page and try is in, the list on
   // screen is an older one: Next would count from the wrong page (a page 3 of a
@@ -140,6 +179,8 @@ export function LLMTracesSection() {
           total: down ? null : data.total,
           lowerBound: data.total_is_lower_bound === true,
           count: list.length,
+          searched: !down && Number.isInteger(data.searched_only_newest)
+            && typeof data.total === 'number' ? data.searched_only_newest : null,
         });
         setUnavailable(down ? data.reason || 'Langfuse is unavailable' : null);
         setLoading(false);
@@ -214,7 +255,9 @@ export function LLMTracesSection() {
         </div>
       ) : traces.length === 0 ? (
         <div className="empty">
-          {answer.page > 1 ? 'No more traces' : 'No traces found'}
+          {answer.searched !== null
+            ? `${answer.page > 1 ? 'No more matches' : 'No match'} in the newest ${answer.searched} traces; older traces were not searched`
+            : answer.page > 1 ? 'No more traces' : 'No traces found'}
           {answer.filters?.name ? '. The name filter matches whole names only.' : ''}
         </div>
       ) : (
@@ -227,9 +270,7 @@ export function LLMTracesSection() {
             const isExpanded = expandedId === trace.id;
             const isRevealed = revealedId === trace.id;
             const detailsId = `trace-details-${trace.id}`;
-            const metadata = trace.metadata ? Object.entries(trace.metadata) : [];
-            const flatMetadata = metadata.filter(([, v]) => !nestedValue(v));
-            const nestedMetadata = metadata.filter(([, v]) => nestedValue(v));
+            const metadata = metadataOf(trace.metadata);
 
             return (
               <div key={trace.id} className="trace-item">
@@ -245,7 +286,7 @@ export function LLMTracesSection() {
                 >
                   <span className="toggle" aria-hidden="true">{isExpanded ? '▾' : '▸'}</span>
                   <span className="time" title={date?.toLocaleString()}>
-                    {date ? date.toLocaleTimeString('en-US', { hour12: false }) : '—'}
+                    {date ? rowTime(date) : '—'}
                   </span>
                   <span className="trace-name" title={trace.name ? `Name: ${trace.name}` : 'Name'}>
                     {trace.name || missing('no name')}
@@ -282,12 +323,14 @@ export function LLMTracesSection() {
                       </span>
                     </div>
 
-                    {trace.metadata && (
+                    {metadata && (
                       <div className="detail-row">
                         <span className="detail-label">Metadata:</span>
                         <div className="detail-value metadata">
-                          {flatMetadata.length > 0 && <div>{metadataLine(flatMetadata)}</div>}
-                          {nestedMetadata.map(([k, v]) => (
+                          {metadata.text !== undefined && <div>{metadata.text}</div>}
+                          {metadata.json !== undefined && <pre>{metadata.json}</pre>}
+                          {metadata.flat?.length > 0 && <div>{metadataLine(metadata.flat)}</div>}
+                          {metadata.nested?.map(([k, v]) => (
                             <div key={k} className="metadata-nested">
                               <span className="metadata-key">{k}:</span>
                               <pre>{JSON.stringify(v, null, 2)}</pre>

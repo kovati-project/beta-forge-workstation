@@ -25,8 +25,12 @@ async function openTrace(over) {
 describe('LLM traces fields', () => {
   it('shows the time of the trace and, on Reveal, its input and output', async () => {
     const { item, values } = await openTrace();
+    // Not today's: the row has the date as well.
+    const at = new Date('2026-11-29T10:15:30.000Z');
+    const day = [at.getFullYear(), at.getMonth() + 1, at.getDate()]
+      .map((n) => String(n).padStart(2, '0')).join('-');
     expect(item.querySelector('.time').textContent)
-      .toBe(new Date('2026-11-29T10:15:30.000Z').toLocaleTimeString('en-US', { hour12: false }));
+      .toBe(`${day} ${at.toLocaleTimeString('en-US', { hour12: false })}`);
     expect(values).toEqual(['What is new?', 'Two things.']);
   });
 
