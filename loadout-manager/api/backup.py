@@ -71,8 +71,9 @@ OVERDUE_AFTER_SECONDS = 26 * 3600
 # one may still be running.
 RUN_TIMEOUT_SECONDS = 6 * 3600
 # How long a started run may stay silent before its first line. A backup may take
-# hours, but backup.sh prints its heading at once, and `docker run` prints something
-# too when it has to pull the image or fails: silence means that Docker hangs.
+# hours, but backup.sh prints its heading after a few quick checks, and `docker run`
+# prints something too when it has to pull the image or fails: silence means that
+# Docker hangs, or the backup disk.
 FIRST_LINE_TIMEOUT_SECONDS = 120
 # A run cannot end in the future: one whose end time is later than now was written while
 # the clock was ahead (a wrong RTC at boot before NTP stepped it back, a hand-set date),
@@ -498,13 +499,13 @@ async def _execute(job: Job, repo: str) -> None:
         await secrets_api.stop_process(proc)
         if not silence.expired():
             raise
-        logger.error("Backup: no output from `docker run` within %s s; Docker may hang",
+        logger.error("Backup: no output from `docker run` within %s s; Docker or the backup disk may hang",
                      FIRST_LINE_TIMEOUT_SECONDS)
         # What Docker was asked for cannot be taken back while it does not answer.
-        job.finish("fail", f"✗ Docker did not start the backup within {FIRST_LINE_TIMEOUT_SECONDS} "
-                           "seconds. Check on the host whether it answers (docker ps). When it "
-                           "does again, this backup may still start by itself: look at the list "
-                           "of backups before you run another")
+        job.finish("fail", f"✗ No sign of life from the backup within {FIRST_LINE_TIMEOUT_SECONDS} "
+                           "seconds. Check on the host whether Docker answers (docker ps) and the "
+                           "backup disk is there. This backup may still start by itself, or be "
+                           "running already: look at the list of backups before you run another")
         return
     except BaseException:
         # The CLI and what it started here; the backup itself runs in the helper
