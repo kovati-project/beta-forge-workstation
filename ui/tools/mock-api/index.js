@@ -196,7 +196,8 @@ const ROUTES = [
   ['GET', '/loadouts/catalog', () => d.catalog()],
   ['POST', '/loadouts', (r) => (typeof r.body?.name === 'string' && no.refuseLoadoutWrite('create', r.body.name, r.state))
     || reply(201, { name: 'new-loadout', created: true })],
-  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state) ?? { name: r.params.name, updated: true }],
+  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state, r.body?.version)
+    ?? { name: r.params.name, updated: true }],
   ['DELETE', '/loadouts/:name', (r) => no.refuseLoadoutWrite('delete', r.params.name, r.state) ?? { name: r.params.name, deleted: true }],
   ['POST', '/activate/:name', (r) => no.refuseActivation(r.params.name, r.state) ?? (() => {
     if (r.state.holdSwitch) r.state.switching = true;

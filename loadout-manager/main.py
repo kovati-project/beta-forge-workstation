@@ -1294,6 +1294,8 @@ def list_loadouts():
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
             "custom": bool(p.get("custom")),
+            # For PUT /loadouts/{name}; custom loadouts only.
+            **({"version": p["version"]} if p.get("version") else {}),
             # Why its vLLM services would find no model (slot links); [] if none.
             "model_warnings": models_api.slot_warnings(p.get("services") or []),
         }
@@ -1513,7 +1515,8 @@ def _loadout_catalog() -> Dict[str, Dict]:
         raise HTTPException(503, "Cannot read the managed compose files; see the loadout-manager log")
 
 
-def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
+def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str,
+                   version: Optional[str] = None) -> Dict:
     """Create/update/delete a custom loadout. Raises HTTPException."""
     builtins = load_builtin_profiles()
     # An unusable entry keeps its name; deleting a custom loadout of that name is allowed.
@@ -1534,13 +1537,16 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,
-            switch_steps.MANAGED_COMPOSE_FILES)
+            switch_steps.MANAGED_COMPOSE_FILES, version=version)
     except custom_loadouts.LoadoutError as e:
         raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
     except FileExistsError:
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
+    except custom_loadouts.Changed:
+        raise HTTPException(409, {"message": f"'{name}' has been changed since it was opened, "
+                                             f"so nothing was saved", "code": "changed"})
     except custom_loadouts.Unreadable as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
         raise HTTPException(503, str(e))
@@ -1584,8 +1590,10 @@ def create_loadout(body: Dict):
 
 @app.put("/loadouts/{name}")
 def update_loadout(name: str, body: Dict):
-    spec = {k: v for k, v in body.items() if k != "name"}
-    return _write_loadout("update", name, spec, actor="user")
+    """``version`` (optional): the one GET /loadouts gave. A loadout changed since
+    then is not saved over (409, code "changed"); without it, the last save wins."""
+    spec = {k: v for k, v in body.items() if k not in ("name", "version")}
+    return _write_loadout("update", name, spec, actor="user", version=body.get("version"))
 
 
 @app.delete("/loadouts/{name}")

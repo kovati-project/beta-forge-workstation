@@ -28,6 +28,8 @@ async function call(url, options = {}) {
 
 export const getCatalog = () => call('/loadouts/catalog');
 
+export const getLoadouts = () => call('/loadouts');
+
 // call() for a short action that must not keep its button busy for ever
 // (utils/saveLimit.js): saves, deletes, the assistant's tests and Confirm. Not
 // for the chat, whose answer can take as long as the model's own timeout.

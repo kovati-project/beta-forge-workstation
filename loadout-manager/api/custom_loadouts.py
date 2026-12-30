@@ -31,6 +31,7 @@ skipped() says so.
 """
 
 import copy
+import hashlib
 import logging
 import math
 import os
@@ -489,6 +490,16 @@ def _represent_int(dumper: yaml.SafeDumper, value: int) -> yaml.Node:
 _Dumper.add_representer(int, _represent_int)
 
 
+def spec_version(spec) -> str:
+    """What an update compares (GET /loadouts `version`): it changes when the
+    stored entry does, by whatever means, and not with comments or order."""
+    try:
+        text = yaml.dump(spec, Dumper=_Dumper, sort_keys=True)
+    except RecursionError:      # too deep to be listed: no reader has its version
+        return ""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 # ── What a save would lose ───────────────────────────────────────────────────
 
 _NULL = "tag:yaml.org,2002:null"
@@ -709,6 +720,7 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
     for name, spec in specs.items():
         try:
             merged[name], _ = normalize(name, spec, known, catalog, others)
+            merged[name]["version"] = spec_version(spec)
         except LoadoutError as e:
             logger.warning(f"Skipping custom loadout '{_label(name)}': {_label(e)}")
             skipped[_label(name)] = _label(e)
@@ -745,6 +757,10 @@ def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
                   if n != name and name in _listed(sp, "incompatible_with"))
 
 
+class Changed(Exception):
+    """The stored entry is no longer the one of the version the caller sent."""
+
+
 class Unreadable(Exception):
     """What a change needs cannot be read, so nothing was written. str() is served."""
 
@@ -758,11 +774,14 @@ def _needed(read, unreadable: str):
 
 def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
           compose_dir: Path, files: Sequence[str],
-          path: Optional[Path] = None) -> Tuple[Optional[Dict], List[str]]:
+          path: Optional[Path] = None,
+          version: Optional[str] = None) -> Tuple[Optional[Dict], List[str]]:
     """op = create | update | delete. Returns (normalized profile or None, warnings).
+    ``version`` (update only, optional): the spec_version() the caller read.
 
     Raises LoadoutError (invalid spec), KeyError (no such custom loadout),
-    FileExistsError (create over an existing name) or Unreadable."""
+    FileExistsError (create over an existing name), Changed (the stored entry is
+    not that version) or Unreadable."""
     path = path or CUSTOM_PATH
     builtins = _with_unusable(builtins)
     with _write_lock:
@@ -778,6 +797,9 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             raise FileExistsError(name)
         if op == "update" and name not in specs:
             raise KeyError(name)
+        # Under the lock, so that no save comes between this and ours.
+        if op == "update" and version is not None and version != spec_version(specs[name]):
+            raise Changed(name)
         catalog = _needed(lambda: compose_catalog(compose_dir, files), UNREADABLE_COMPOSE)
         if too_deep(spec):      # before anything recurses into it
             raise LoadoutError([f"spec is {TOO_DEEP}"])

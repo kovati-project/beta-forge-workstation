@@ -59,6 +59,7 @@ export const PROFILES = {
     active: false,
     custom: true,
     model_warnings: [],
+    version: '5f0c1a9e2b7d4c31',
   },
 };
 
