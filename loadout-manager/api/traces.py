@@ -117,14 +117,15 @@ def _cut_deep(text: str, depth: int) -> str:
     start, level = 0, 0
     for token in _JSON_TOKEN.finditer(text):
         char = token.group()[0]
+        at, after = token.span()
         if char in "[{":
             level += 1
             if level == depth + 1:
-                pieces.append(text[start:token.start()])
+                pieces.append(text[start:at])
         elif char in "]}":
             if level == depth + 1:
                 pieces.append("null")
-                start = token.end()
+                start = after
             level -= 1
     pieces.append(text[start:])
     return "".join(pieces)
