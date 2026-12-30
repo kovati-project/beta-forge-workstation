@@ -169,6 +169,14 @@ same way; apps that use it need no change if the model name stays `kovati-chat`.
 
 ## Check it
 
+`bash scripts/validate-phase11.sh` asks `kovati-chat` for one short completion when the
+active loadout has a chat model. It asks from inside the `loadout-manager` container
+(port 8801 is not published) and sends `LLM_PROXY_API_KEY` when `docker/.env` has one.
+It asks `kovati-chat` only: in a loadout with two chat servers the other one gets no
+completion from it.
+
+By hand:
+
 ```bash
 # from a container on ai-workstation (n8n has wget)
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models
