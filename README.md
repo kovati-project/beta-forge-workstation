@@ -321,7 +321,9 @@ its volume is archived, a missing one is `SKIPPED`); several `invokeai-db` copie
 (`invokeai-db.<volume>.tar.gz`); the optional ones (Dify, Prometheus, Grafana, `alertmanager-data`,
 `comfyui-custom-nodes`) are `SKIPPED`. `MANIFEST.txt` says which volume each copy holds. The MinIO archive leaves out the `backups` bucket (the copies of these runs) and
 the `models` bucket (weights are not part of `all`). Dify's database gets a logical dump
-(`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances.
+(`dify-db-dump.sql.gz`) next to its volume copy, like the other Postgres instances. If the `postgres`
+or `authentik-postgres` container exists but is not running, its dump is FAILED like a missing core
+volume; without a container, or for a stopped `dify-db`, the dump is `SKIPPED`.
 Caddy's `caddy-config` volume (`ai-caddy_caddy-config`, only Caddy's `autosave.json`, which it
 writes again at every start) is optional: a missing volume, or only stale copies, is `SKIPPED`.
 Its certificates and local CA are in `/data/caddy`, archived as `caddy`. JupyterLab's notebooks

@@ -631,13 +631,14 @@ backup_datasets_last() {
     finish_archive "$partial" "datasets" "$file"
 }
 
-# Does a container with exactly this name exist, in any state? The list is
+# Does a container with exactly this name exist, in any state? An interrupted recreate
+# leaves it renamed to <hash>_<name>, which counts too. The list is
 # captured first (not `docker ps | grep -q`, which can die of SIGPIPE under
 # pipefail). Returns 0 yes, 1 no, 2 when docker cannot say.
 container_exists_any() {
     local names
     names=$(docker ps -a --format '{{.Names}}') || return 2
-    grep -Fxq -- "$1" <<< "$names"
+    grep -Exq -- "([0-9a-f]+_)?$1" <<< "$names"
 }
 
 # Every volume that is <base> itself or "<project>_<base>", one per line.
@@ -1010,31 +1011,40 @@ backup_checkpoints() {
 
 # Consistent logical dump of a running PostgreSQL container. A file-level copy
 # of a live data directory is not guaranteed to be restorable on its own.
-# Judged like a volume (backup_volume): a container that exists but is not running, or
-# that docker cannot say anything about, is a FAILURE, so a run without this dump never
-# removes older backups. One that was never created is SKIPPED, and so is any that is not
-# running when the fourth argument is "optional" (Dify, which is not always deployed).
+# A container that exists but is not running, or that docker cannot say anything about,
+# is a FAILURE, so a run without this dump never removes older backups. Without a
+# container (never deployed, or removed with `docker compose down`) the dump is SKIPPED.
+# With the fourth argument "optional" (Dify, which is not always deployed) it is SKIPPED
+# in all these cases.
 backup_postgres() {
     local container=$1
     local pguser=$2
     local name=$3
     local kind=${4:-core}
     local file="$BACKUP_DIR/${name}.sql.gz"
-    local deployed=0
+    local running deployed=0 why
 
-    if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)" != "true" ]; then
-        container_exists_any "$container" || deployed=$?
-        if [ "$deployed" -eq 1 ]; then
-            log_warn "No container '$container' exists: $name was never deployed on this host (skipping SQL dump)"
-            SKIPPED+=("SKIPPED $name: container $container never created (service not deployed)")
-        elif [ "$kind" = "optional" ]; then
-            log_warn "Container not running: $container (skipping SQL dump)"
-            SKIPPED+=("SKIPPED $name: container $container not running")
-        elif [ "$deployed" -eq 2 ]; then
-            log_error "docker could not say whether '$container' is running, so there is no SQL dump of it ($name marked FAILED)"
+    running=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null) || running=""
+    if [ "$running" != "true" ]; then
+        if [ "$running" = "false" ]; then
+            why="container $container not running"
+        else
+            container_exists_any "$container" || deployed=$?
+            if [ "$deployed" -eq 1 ]; then
+                log_warn "No container named '$container' (skipping SQL dump)"
+                SKIPPED+=("SKIPPED $name: no container named $container")
+                return 0
+            fi
+            why="docker could not say whether container $container is running"
+        fi
+        if [ "$kind" = "optional" ]; then
+            log_warn "No SQL dump: $why (skipping)"
+            SKIPPED+=("SKIPPED $name: $why")
+        elif [ "$running" = "false" ]; then
+            log_error "No SQL dump ($name marked FAILED): $why. Start it and run the backup again: docker start $container"
             FAILED+=("$name")
         else
-            log_error "Container '$container' exists but is not running, so there is no SQL dump of it ($name marked FAILED). Start it and run the backup again: docker start $container"
+            log_error "No SQL dump ($name marked FAILED): $why. Look at 'docker ps -a': an interrupted update can leave it renamed to <hash>_$container"
             FAILED+=("$name")
         fi
         return 0

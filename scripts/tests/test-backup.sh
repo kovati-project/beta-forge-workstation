@@ -387,19 +387,30 @@ for db in postgres authentik-postgres; do
     STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="postgres authentik-postgres" STUB_STOPPED="$db" run_backup volumes
     check "exits 1" [ "$RC" -eq 1 ]
     check "manifest FAILED lists only $dump" [ "$(manifest_failed)" = "$dump" ]
-    check "says what to do" grep -q "Container '$db' exists but is not running.*docker start $db" <<<"$OUT"
+    check "says what to do" grep -q "container $db not running.*docker start $db" <<<"$OUT"
     check "the other database is dumped" [ "$(find "$RUN" -name '*-dump.sql.gz' | wc -l)" -eq 1 ]
     check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 done
 
-echo "backup.sh: no database container was ever created -> dumps SKIPPED with that reason"
+echo "backup.sh: an interrupted recreate left postgres renamed -> postgres-dump FAILED, nothing pruned"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="0a1b2c3d4e5f_postgres" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only postgres-dump" [ "$(manifest_failed)" = "postgres-dump" ]
+check "says where to look" grep -q "docker ps -a.*<hash>_postgres" <<<"$OUT"
+check "does not suggest starting it" bash -c '! grep -q "docker start" <<<"$1"' _ "$OUT"
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+echo "backup.sh: no database container -> dumps SKIPPED with that reason"
 new_env
 make_old "$ROOT/20200101-000000"
 stamp
 STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
-check "all three are SKIPPED as never created" \
-    [ "$(grep -c '^SKIPPED .*-dump: container .* never created (service not deployed)$' "$RUN/MANIFEST.txt")" = 3 ]
+check "all three are SKIPPED, without a guess about why" \
+    [ "$(grep -c '^SKIPPED .*-dump: no container named [a-z-]*$' "$RUN/MANIFEST.txt")" = 3 ]
 check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
 
 echo "backup.sh: container-written archives belong to the invoking user"
@@ -541,8 +552,8 @@ STUB_PS_FAIL=1 STUB_CONTAINERS="" STUB_VOLUMES="ai-webui_open-webui-data ai-trai
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists qdrant and invokeai-db, the core dumps, and the MinIO copy (they may be deployed)" \
     [ "$(manifest_failed)" = $'invokeai-db\npostgres-dump\nauthentik-db-dump\nqdrant\nminio-sync' ]
-check "says so for a dump" grep -q "docker could not say whether 'postgres' is running" <<<"$OUT"
-check "Dify's dump is only SKIPPED" grep -q "^SKIPPED dify-db-dump: " "$RUN/MANIFEST.txt"
+check "says so for a dump" grep -q "docker could not say whether container postgres is running" <<<"$OUT"
+check "Dify's dump is only SKIPPED" grep -q "^SKIPPED dify-db-dump: docker could not say" "$RUN/MANIFEST.txt"
 check "the error says docker could not say" grep -q "docker could not say whether 'qdrant' is deployed" <<<"$OUT"
 
 echo "backup.sh: optional volumes absent, core present -> exit 0"
