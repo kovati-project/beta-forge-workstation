@@ -2081,6 +2081,38 @@ done
 delete_step none 0 none
 check "a volume that does not exist needs no copy" \
     bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
+# The command that loads a dump, run as printed: $1 = the number of tables that are there, or
+# nothing when the database cannot be read
+load_step() {
+    local dir="$WORK/load-step"
+    rm -rf "$dir"; mkdir -p "$dir"
+    echo "stub dump" | gzip > "$dir/postgres-dump.sql.gz"
+    sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; s/<database>/langfuse/g; /pg_tables/p' \
+        "$SNAP/run/MANIFEST.txt" > "$dir/step.sh"
+    (
+        cd "$dir" || exit 1
+        docker() {
+            case "$*" in
+                "exec postgres psql -U admin -d langfuse -Atc select count(*) from pg_tables "*)
+                    [ -n "$TABLES" ] && echo "$TABLES" ;;
+                "exec -i postgres psql -U admin -d postgres") echo "loaded: $(cat)" ;;
+                *) echo "unexpected: $*" ;;
+            esac
+        }
+        TABLES=$1
+        . "$dir/step.sh"
+    ) > "$dir/out" 2>&1
+    LOAD_OUT=$(cat "$dir/out")
+}
+load_step 0
+check "the command that loads a dump does it when the database has no tables" [ "$LOAD_OUT" = "loaded: stub dump" ]
+for tables in 1 60 ""; do
+    load_step "$tables"
+    check "and loads nothing with ${tables:-an unknown number of} tables in it" \
+        [ "$LOAD_OUT" = "STOP: langfuse in postgres has tables already, or cannot be read. Nothing was loaded" ]
+done
+check "there is no other command that loads a dump" \
+    [ "$(grep -v '^#' "$SNAP/run/MANIFEST.txt" | grep -c 'docker exec -i')" -eq 1 ]
 check "and name no path that is only in the repo" \
     bash -c '! grep -E "(-f|--env-file) docker/" "$1"' _ "$SNAP/run/MANIFEST.txt"
 check "with the order first: docker-env, stop, volumes, directories, databases, services" \
