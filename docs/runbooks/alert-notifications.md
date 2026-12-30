@@ -42,8 +42,16 @@ restarts while the alert is on. So every minute loadout-manager asks Alertmanage
 Prometheus about the alerts it has as firing (`loadout-manager/api/alert_ends.py`). One that
 neither of them has any more, in ten checks in a row, is recorded as resolved with no
 duration ("—" in the history), and the channels get a "resolved" message that says "Its end
-was not reported". While one of the two doesn't answer, no alert is ended this way. With a
-`group_interval` longer than 10 minutes, this message can come before Alertmanager's own.
+was not reported". With a `group_interval` of 9 minutes or more, this message can come
+before Alertmanager's own.
+
+No alert is ended this way while Prometheus can't know: when it or Alertmanager doesn't
+answer, when the alert's rule is gone or can't be evaluated, or when the exporter the alert
+comes from doesn't answer (for an alert that names no `instance`: any exporter that every
+loadout needs). Such an alert stays "firing" in the history until its record is 7 days old.
+An exporter that answers but no longer has the value, such as a GPU that has dropped out,
+looks like an alert that is over. If the disk is full and loadout-manager restarts, the
+message can come a second time.
 
 Forwarding lives in loadout-manager, not in `alertmanager.yml`, because
 Alertmanager cannot read environment variables, and templating its config at

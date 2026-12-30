@@ -7,11 +7,14 @@ show the alert as firing for days, and a phone that got "FIRING" would never hea
 
 So while the history has a firing alert, this asks every CHECK_SECONDS whether it is still
 on. It has ended when neither Alertmanager holds it nor Prometheus shows it, as firing or
-as pending, in CHECKS_MISSING checks in a row. Pending counts because after its restart
-Prometheus has to see a problem for the rule's whole "for" time (up to 20 minutes) again
-before it reports it.
+as pending, in CHECKS_MISSING checks in a row. Pending counts because Prometheus can need
+the rule's whole "for" time (up to 20 minutes) after an outage before it reports it again.
 
-No answer, or an odd one, is never taken for "not there": the count starts again.
+What is not known is never taken for "not there"; the count then starts again. That is:
+no answer from one of the two, or an odd one; a rule that Prometheus doesn't have, or
+could not evaluate; and an exporter that doesn't answer, because without its data
+Prometheus shows no alert, whatever is wrong. An exporter that answers but leaves the
+value out cannot be told from an alert that is over.
 """
 
 import asyncio
@@ -44,36 +47,71 @@ _sleep = asyncio.sleep      # the tests do not wait
 _missing: Dict[str, Tuple[int, str, datetime]] = {}
 
 
-async def _prometheus_alerts() -> Optional[List[Dict[str, str]]]:
-    """The labels of each alert that is firing or pending in Prometheus. None when it
-    does not say."""
+async def _ask(client: httpx.AsyncClient, path: str) -> Dict:
+    # httpx's timeout is per read; this one is for the whole request
+    r = await asyncio.wait_for(client.get(f"{PROMETHEUS_URL}/api/v1/{path}"), PROMETHEUS_SECONDS)
+    if r.status_code != 200:
+        raise ValueError(f"HTTP {r.status_code}")
+    body = r.json()
+    if body["status"] != "success":
+        raise ValueError("not a success")
+    return body["data"]
+
+
+class _Prometheus:
+    """What Prometheus knows: its alerting rules with their alerts, and its targets."""
+
+    def __init__(self, rules: Dict, targets: Dict):
+        self.alerts: Dict[str, List[Dict[str, str]]] = {}   # rule -> the labels of each alert
+        self.failing = set()                                # rules that were not evaluated
+        for group in rules["groups"]:
+            for rule in group["rules"]:
+                shown = self.alerts.setdefault(rule["name"], [])
+                # cut as the labels in the history are
+                shown += [alerts.WebhookAlert(status="firing", labels=a["labels"]).labels
+                          for a in rule["alerts"]]
+                if rule["health"] != "ok":
+                    self.failing.add(rule["name"])
+        self.up: Dict[str, bool] = {}       # instance -> whether it answers
+        self.all_up = True                  # of those that every loadout needs
+        for target in targets["activeTargets"]:
+            labels, up = target["labels"], target["health"] == "up"
+            instance = labels["instance"]
+            self.up[instance] = up and self.up.get(instance, True)
+            if labels.get("profile_gated") != "true":   # as in the rule ServiceDown
+                self.all_up = self.all_up and up
+
+    def lacks(self, rec: Dict) -> bool:
+        """Whether the recorded alert is certainly not on."""
+        if rec["name"] not in self.alerts or rec["name"] in self.failing:
+            return False
+        mine = _labels(rec)
+        # An alert without an instance can come from any of the targets.
+        seen = self.up.get(mine["instance"], False) if mine.get("instance") else self.all_up
+        # A record of an older version has only some of its labels: in doubt, it is shown.
+        return seen and not any(all(mine.get(k, v) == v for k, v in shown.items())
+                                for shown in self.alerts[rec["name"]])
+
+
+async def _prometheus() -> Optional[_Prometheus]:
+    """None when it does not say, or not in the shape that is expected."""
     try:
         async with httpx.AsyncClient(timeout=PROMETHEUS_SECONDS) as client:
-            # httpx's timeout is per read; this one is for the whole request
-            r = await asyncio.wait_for(client.get(f"{PROMETHEUS_URL}/api/v1/alerts"),
-                                       PROMETHEUS_SECONDS)
-        if r.status_code == 200:
-            body = r.json()
-            if body["status"] != "success":
-                raise ValueError("not a success")
-            found = [a["labels"] for a in body["data"]["alerts"]]
-            if not all(isinstance(labels, dict) for labels in found):
-                raise ValueError("labels")
-            return found
-        reason = f"HTTP {r.status_code}"
+            return _Prometheus(await _ask(client, "rules?type=alert"),
+                               await _ask(client, "targets?state=active"))
     except Exception as e:
-        reason = type(e).__name__
-    warn_occasionally(logger, "Prometheus could not say which alerts are on (%s); none is taken "
-                      "as ended", reason)
-    return None
+        warn_occasionally(logger, "Prometheus could not say which alerts are on (%s); none is "
+                          "taken as ended", type(e).__name__)
+        return None
 
 
-def _shown(rec: Dict, labels: Dict[str, str]) -> bool:
-    """Whether these labels can be those of the recorded alert. The record has only some
-    of its labels: when in doubt, yes."""
-    return (labels.get("alertname") == rec["name"]
-            and labels.get("instance", "") == rec["instance"]
-            and ("gpu" not in rec or labels.get("gpu", "") == rec["gpu"]))
+def _labels(rec: Dict) -> Dict[str, str]:
+    labels = rec.get("labels")
+    if isinstance(labels, dict) and labels.get("alertname") == rec["name"]:
+        return labels
+    some = {"alertname": rec["name"], "severity": rec["severity"],
+            "component": rec.get("component"), "instance": rec["instance"]}
+    return {k: v for k, v in some.items() if v}
 
 
 def _firing() -> List[Dict]:
@@ -82,13 +120,14 @@ def _firing() -> List[Dict]:
 
 async def check_once() -> None:
     alerts.history()            # reads the file, if that is still to be done
-    alerts.close_replaced()
+    if alerts.close_replaced():
+        alerts._save()
     if not _firing():
         _missing.clear()
         return
     held = await alerts._active_fingerprints("none is taken as ended")
-    shown = await _prometheus_alerts() if held is not None else None
-    if held is None or shown is None:
+    prometheus = await _prometheus() if held is not None else None
+    if held is None or prometheus is None:
         _missing.clear()
         return
     now = datetime.now(timezone.utc)
@@ -96,7 +135,7 @@ async def check_once() -> None:
     _missing.clear()
     ended = []
     for rec in _firing():       # again: a notification can have come in meanwhile
-        if alerts.fingerprint_of(rec) in held or any(_shown(rec, labels) for labels in shown):
+        if alerts.fingerprint_of(rec) in held or not prometheus.lacks(rec):
             continue
         count, last_seen, since = before.get(rec["id"], (0, rec["last_seen"], now))
         if last_seen != rec["last_seen"]:       # reported again since
@@ -126,11 +165,9 @@ def _end(ended: List[Tuple[Dict, datetime]]) -> None:
 
 def _alert(rec: Dict, since: datetime) -> Dict:
     """The end, as Alertmanager would have reported it, from what the record has."""
-    labels = {"alertname": rec["name"], "severity": rec["severity"]}
-    labels.update({k: rec[k] for k in ("component", "instance", "gpu") if rec.get(k)})
-    text = (f"No longer active. Its end was not reported: it was found missing at "
-            f"{since:%Y-%m-%d %H:%M} UTC. It was: {rec['description'] or rec['name']}")
-    return {"status": "resolved", "labels": labels,
+    text = (f"Prometheus no longer has this alert. Its end was not reported: it was found "
+            f"missing at {since:%Y-%m-%d %H:%M} UTC. It was: {rec['description'] or rec['name']}")
+    return {"status": "resolved", "labels": _labels(rec),
             "annotations": {"summary": rec["summary"], "description": text},
             "startsAt": rec["fired_at"], "endsAt": alerts._iso(since), "generatorURL": "",
             "fingerprint": alerts.fingerprint_of(rec)}

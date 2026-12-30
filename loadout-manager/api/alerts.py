@@ -26,8 +26,8 @@ after the alert's resolve; it does not reopen the ended alert unless Alertmanage
 holds it active (_fires_again).
 
 A resolved record without a duration is one whose end was not reported: the alert
-fired again since (close_replaced), or was no longer there (api/alert_ends.py).
-Its resolved_at is when that was noticed.
+fired again since (close_replaced; resolved_at is the later start), or was no
+longer there (api/alert_ends.py; resolved_at is when that was noticed).
 """
 
 import asyncio
@@ -348,22 +348,33 @@ def end_unreported(rec: Dict, when: datetime) -> None:
     rec.update(status="resolved", resolved_at=_iso(when), duration=None)
 
 
-def close_replaced() -> None:
-    """End each firing record whose alert has a later occurrence. When an alert ends and
-    comes back between two messages, Alertmanager reports only the new start."""
-    newest: Dict[str, datetime] = {}
-    firing = []
-    for rec in _history.values():
+def _replaced() -> Dict[str, datetime]:
+    """The records whose alert has a later occurrence, and when that started. Later is
+    one with a later start that was also recorded later: while the clock was ahead, a
+    record can have got a start that is still to come."""
+    later: Dict[str, datetime] = {}
+    replaced = {}
+    for key, rec in reversed(list(_history.items())):
         started = _parse_ts(rec["fired_at"])
         if started is None:
             continue
         fp = fingerprint_of(rec)
-        newest[fp] = max(started, newest.get(fp, started))
-        if rec["status"] == "firing":
-            firing.append((rec, fp, started))
-    for rec, fp, started in firing:
-        if started < newest[fp]:
-            end_unreported(rec, newest[fp])
+        if fp in later and started < later[fp]:
+            replaced[key] = later[fp]
+        else:
+            later[fp] = started
+    return replaced
+
+
+def close_replaced() -> bool:
+    """End each firing record whose alert has a later occurrence; whether there was one.
+    When an alert ends and comes back between two messages, Alertmanager reports only
+    the new start."""
+    ended = [(key, when) for key, when in _replaced().items()
+             if _history[key]["status"] == "firing"]
+    for key, when in ended:
+        end_unreported(_history[key], when)
+    return bool(ended)
 
 
 def _record(alert: WebhookAlert, receiver: str, now: datetime, late: bool = False) -> None:
@@ -405,7 +416,7 @@ def _record(alert: WebhookAlert, receiver: str, now: datetime, late: bool = Fals
         severity=notify.severity_of(alert.labels),
         component=alert.labels.get("component", ""),
         instance=alert.labels.get("instance", ""),
-        gpu=alert.labels.get("gpu", ""),
+        labels=dict(alert.labels),      # all of them: which alert it is (api/alert_ends.py)
         summary=alert.annotations.get("summary", ""),
         description=_describe(alert.labels, alert.annotations),
         receiver=receiver,
@@ -597,7 +608,10 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     # does, or if it cannot say (a spare "firing" is better than a lost one).
     again = [a for a in payload.alerts if _fires_again(a)]
     active = await _active_fingerprints() if again else None
-    late = [a for a in again if active is not None and _fingerprint(a) not in active]
+    # One whose alert has a later occurrence is late too: that one is what is active.
+    replaced = _replaced() if again else {}
+    late = [a for a in again if _key(a) in replaced
+            or (active is not None and _fingerprint(a) not in active)]
     recorded = 0
     try:
         recorded = record_webhook(payload, frozenset(_key(a) for a in late))
