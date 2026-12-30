@@ -16,7 +16,10 @@ SETGID (compose: ``cap_drop: [ALL]``, ``cap_add: [SETUID, SETGID]``,
    /dev/mqueue of the sandbox's files and resets /scratch itself. It repeats until /proc shows no
    sandbox-uid process and the helper found nothing of the sandbox's left; if
    that does not happen, the server exits and the container restarts;
-4. reaps every child (it is PID 1) and reports run exit statuses.
+4. reaps every child (it is PID 1) and reports run exit statuses, with what
+   server.py needs to say which limit ended a run: the CPU time the run used
+   (wait4) and whether the kernel's out-of-memory killer ended a process in
+   the container meanwhile (the cgroup's oom_kill counter).
 
 The server cannot signal sandbox processes and a sandbox process cannot signal
 the server or this process, because each runs under a different uid and none
@@ -43,11 +46,15 @@ SANDBOX = os.path.join(HERE, "sandbox.py")
 SERVER = ["/opt/mcp/bin/python", os.path.join(HERE, "server.py")]
 MAX_MSG = 256 * 1024
 MAX_CPU_SECONDS = 3600     # the largest CODE_EXEC_MAX_TIMEOUT server.py accepts
+# The container's own cgroup (cgroup v2, then v1): "oom_kill N" counts the
+# processes the out-of-memory killer ended.
+OOM_COUNTERS = ("/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control")
 
 runs = {}        # pid -> run id
 reaped = {}      # pid of a sweep helper -> its exit status
 server_pid = None
 sock = None
+oom_at_start = None   # oom_kills() when the current run started
 
 
 def send(msg: dict) -> None:
@@ -81,11 +88,34 @@ def sandbox_pids() -> list:
     return pids
 
 
+def oom_kills():
+    """The container's out-of-memory kill count, or None if it cannot be read."""
+    for path in OOM_COUNTERS:
+        try:
+            with open(path, "rb") as f:
+                for line in f:
+                    key, _, value = line.partition(b" ")
+                    if key == b"oom_kill":
+                        return int(value)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def exit_report(run_id: int, status: int, cpu_seconds=None) -> dict:
+    """The "exit" message of a run. ``oom_kills`` is how many processes the
+    out-of-memory killer ended since the run started (None: not known)."""
+    now = oom_kills()
+    oom = None if now is None or oom_at_start is None else max(0, now - oom_at_start)
+    return {"op": "exit", "id": run_id, "status": status,
+            "cpu_seconds": cpu_seconds, "oom_kills": oom}
+
+
 def on_sigchld(*_):
     global server_pid
     while True:
         try:
-            pid, status = os.waitpid(-1, os.WNOHANG)
+            pid, status, usage = os.wait4(-1, os.WNOHANG)
         except ChildProcessError:
             return
         if pid == 0:
@@ -94,7 +124,9 @@ def on_sigchld(*_):
             os._exit(os.waitstatus_to_exitcode(status) or 1)
         run_id = runs.pop(pid, None)
         if run_id is not None:
-            send({"op": "exit", "id": run_id, "status": os.waitstatus_to_exitcode(status)})
+            # the run's own CPU time and that of the children it waited for
+            cpu = round(usage.ru_utime + usage.ru_stime, 3)
+            send(exit_report(run_id, os.waitstatus_to_exitcode(status), cpu))
         else:
             reaped[pid] = os.waitstatus_to_exitcode(status)
 
@@ -109,8 +141,10 @@ def on_term(*_):
 
 
 def start_run(msg: dict, fds: list) -> None:
+    global oom_at_start
     code = msg["code"]
     reaped.clear()     # an earlier process's status must not pass for this child's
+    oom_at_start = oom_kills()
     pid = os.fork()
     if pid == 0:
         try:
@@ -145,7 +179,7 @@ def start_run(msg: dict, fds: list) -> None:
     send({"op": "started", "id": msg["id"], "pid": pid})
     if status is not None:
         del runs[pid]
-        send({"op": "exit", "id": msg["id"], "status": status})
+        send(exit_report(msg["id"], status))
 
 
 ACLS = ("system.posix_acl_access", "system.posix_acl_default")
