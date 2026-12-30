@@ -267,7 +267,7 @@ async def test_network_failure_reasons(env, caplog):
 
 @pytest.mark.anyio
 async def test_a_hung_network_read_ends_before_the_page_gives_up(env, monkeypatch):
-    """The Expose page waits 90 seconds for the container state and both commands."""
+    """The Expose page waits 45 seconds for the container state and both commands."""
     from api import network
     limits = []
 

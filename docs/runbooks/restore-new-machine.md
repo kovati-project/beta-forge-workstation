@@ -398,6 +398,11 @@ restore_dir caddy /data/caddy
 Models, LoRA adapters and recent checkpoints. **DANGER:** the checkpoints unpack at `/` and
 overwrite files with the same path.
 
+Is `/data/models/vllm` or `/data/models/comfyui/loras` a symlink to another disk? The `tar` lines for
+them below replace the link with an ordinary folder on this disk. To keep the link, unpack that
+archive in an empty folder on the other disk instead, and move what is inside the unpacked `vllm/` or
+`loras/` (files whose name starts with a dot too) to where the link leads.
+
 ```bash
 # root shell. M = the "Mode: models" run, if you have one
 M=/data/restore/YYYYMMDD-HHMMSS
@@ -410,10 +415,6 @@ else
   tar xpPzf "$C" -C /     # P: also when /data/checkpoints is a symlink
 fi
 ```
-
-If `/data/models/vllm` or `/data/models/comfyui/loras` is a symlink to another disk, `tar` replaces
-the link with an ordinary folder on this disk. To keep the link, unpack in an empty folder on the
-other disk and move the contents to where the link leads.
 
 Set aside three things before anything starts: the old active loadout and schedule (else the GPUs
 start before the models are there), Authentik's database files (step 8 loads the dump) and

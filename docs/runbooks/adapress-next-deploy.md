@@ -217,9 +217,25 @@ A dropped SSH session, Ctrl-C or an error. In a new shell, run the first block o
   `Another update.sh is running`: wait for it. `Already up to date`: the first run finished,
   so do the checks.
 - **Steps 5 to 7:** run the step again.
-- **Step 8:** read `curl -s localhost:8800/status` first and wait while `switching` is `true`.
-  The profile is the same before and after the switch, so it does not show whether the switch
-  ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'` instead:
+- **Step 8:** did the Loadout Manager, Docker or the machine restart during the switch, or can
+  you not tell? Then do not go by `/status` or by the ports: `/status` can show the old profile
+  or none, with `last_error` null, whatever runs. First list and copy out as in step 8 (a Stop
+  removes the same containers as the switch). Then send a Stop and wait for it:
+
+  ```bash
+  api -X POST http://localhost:8800/stop; echo
+  until curl -s http://localhost:8800/status | grep -q '"switching":false'; do sleep 5; done
+  docker ps -a --format '{{.Names}}' | grep -E '^(vllm-|whisper$)'      # nothing
+  ```
+
+  **STOP** unless the first line has `"status":"stopping"` and the last one shows nothing. A
+  `curl:` error means that the Loadout Manager is still starting, `409` that a switch was still
+  running: run the block again. Then run the switch block of step 8, and go on from there.
+
+  If nothing restarted, read `curl -s localhost:8800/status` first and wait while `switching` is
+  `true`. The profile is the same before and after the switch, so it does not show whether the
+  switch ran. Look at `docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'vllm|whisper'`
+  instead:
   - every port shown is `127.0.0.1:`: it ran. Go on with the checks and the wait block.
   - one shows `0.0.0.0`: it did not run. Do step 8 again, from the copy-out on.
   - nothing is listed: see "`last_error` is set and nothing runs" in step 8.
@@ -578,7 +594,9 @@ conversations refused, or would be open to the network. From now on use only
 ### 8. vLLM and whisper (catch-up 16) `[DATA]` `[IRREVERSIBLE]`
 
 The models are down while they reload. This moves their ports to loopback and starts
-whisper on GPU 2.
+whisper on GPU 2. Until the switch has ended, do not restart the Loadout Manager, Docker or the
+machine: it would stop halfway, and the Loadout Manager would not know what runs. If it happens,
+see [If a step stops half-way](#if-a-step-stops-half-way).
 
 A loadout switch also **removes** every container of the inference, training and studio
 stacks, running or stopped (`down --remove-orphans`), and starts only what the loadout names:
@@ -622,7 +640,8 @@ If the first command answers `env_write_pending`, nothing was restarted, althoug
 after it can still look right. Fix it (step 4) and run the block again (#577).
 
 Go on only if the profile is the same and `last_error` is null; otherwise see below. This
-only means the containers were started. Now wait for the models, 30 minutes at most:
+only means the containers were started: a model that keeps crashing looks the same here. Now
+wait for the models, 30 minutes at most:
 
 ```bash
 end=$((SECONDS + 1800))
