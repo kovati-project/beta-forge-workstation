@@ -211,4 +211,5 @@ python3 scripts/setup-qdrant.py
 | `ERROR embedding <file> ... HTTP 400` | `vllm-embed` refused that request and gives its reason on the same line; running again will not help. The file's other chunks are stored |
 | Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
+| `setup-qdrant.py` prints `MISMATCH` | The collection was made with another layout than `ingest-documents.py` needs: one unnamed vector, 768 wide, Cosine, float32 or float16. The script changes nothing. Deleting and recreating the collection (see note above) loses its points, so ingest the documents again |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |
