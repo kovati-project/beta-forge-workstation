@@ -12,6 +12,16 @@ import pytest
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt fake"
 
 
+def PIPER_OK(_request):
+    """What piper-openai's GET /health answers (docker/piper-openai/piper_openai.py)."""
+    return httpx.Response(200, json={"status": "ok"})
+
+
+def WHISPER_OK(_request):
+    """What faster-whisper-server v0.5.0's GET /health answers."""
+    return httpx.Response(200, text="OK")
+
+
 @pytest.fixture
 def upstream(lm, main_module, monkeypatch):
     """Route voice.py's outbound HTTP to a handler; record every request."""
@@ -164,7 +174,7 @@ def test_models_reports_loaded_not_hub_listing(api, upstream):
 @pytest.mark.parametrize("active", ["inference-pair-b", "image-studio", "idle", None])
 def test_status_says_unavailable_when_the_loadout_has_no_whisper(api, upstream, lm, active):
     lm.state["active_profile"] = active
-    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    upstream.routes[("GET", "http://piper.test/health")] = PIPER_OK
     r = api.client.get("/api/voice/status")
     assert r.status_code == 200, r.text
     body = r.json()
@@ -193,7 +203,7 @@ def test_transcribe_and_models_are_409_outside_a_whisper_loadout(api, upstream, 
 
 
 def test_a_down_whisper_in_its_own_loadout_is_still_an_error(api, upstream):
-    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    upstream.routes[("GET", "http://piper.test/health")] = PIPER_OK
     r = api.client.get("/api/voice/status")           # no fake for whisper: 404
     assert r.status_code == 503
     assert r.json()["detail"]["whisper"].startswith("error")
@@ -293,8 +303,8 @@ def _upload(api, content=WAV):
 
 
 def _healthy(upstream):
-    upstream.routes[("GET", "http://whisper.test/health")] = httpx.Response(200)
-    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200)
+    upstream.routes[("GET", "http://whisper.test/health")] = WHISPER_OK
+    upstream.routes[("GET", "http://piper.test/health")] = PIPER_OK
     upstream.routes[("POST", "http://whisper.test/v1/audio/transcriptions")] = \
         httpx.Response(200, json={"text": "hi"})
 
@@ -336,6 +346,119 @@ def test_a_loadout_switch_in_progress_is_not_a_refusal(api, upstream, lm):
     ("/api/voice/synthesize", "http://piper.test/v1/audio/speech", {"json": {"text": "hi"}}),
 ], ids=["transcribe", "synthesize"])
 def test_long_audio_is_given_more_time_than_a_health_check(api, upstream, path, url, send):
-    upstream.routes[("POST", url)] = httpx.Response(200, json={"text": "hi"})
+    upstream.routes[("POST", url)] = (
+        httpx.Response(200, content=WAV, headers={"content-type": "audio/wav"}) if "speech" in url
+        else httpx.Response(200, json={"text": "hi"}))
     assert api.client.post(path, **send).status_code == 200
     assert upstream.seen[0].extensions["timeout"]["read"] >= 60
+
+
+# ── a 200 from something else than the service (B8, B10) ───────────────────
+
+def _real_wav():
+    import io
+    import wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(22050)
+        w.writeframes(b"\x01\x00" * 2205)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("content_type", ["audio/wav", "audio/x-wav", "audio/wav; codecs=1", None])
+def test_synthesize_passes_real_wav_through(api, upstream, content_type):
+    audio = _real_wav()
+    headers = {"content-type": content_type} if content_type else {}
+    upstream.routes[("POST", "http://piper.test/v1/audio/speech")] = \
+        httpx.Response(200, content=audio, headers=headers)
+
+    r = api.client.post("/api/voice/synthesize", json={"text": "Hi"})
+
+    assert r.status_code == 200, r.text
+    assert r.content == audio
+    assert r.headers["content-type"] == "audio/wav"
+    assert r.headers["content-disposition"] == "attachment; filename=speech.wav"
+
+
+NOT_WAV = {
+    "an html page": (b"<html><body>upstream-secret login</body></html>", "text/html; charset=utf-8",
+                     "text/html"),
+    "an empty answer": (b"", "audio/wav", "an empty answer"),
+    "json": (b'{"error": "upstream-secret"}', "application/json", "application/json"),
+    "a page sent as audio": (b"<html>upstream-secret</html>", "audio/wav", "audio/wav"),
+    "riff but not wave": (b"RIFF\x24\x00\x00\x00AVI LIST upstream-secret", "audio/wav", "audio/wav"),
+    "a page with no type": (b"<html>upstream-secret</html>", None, "no content type"),
+    "an odd type": (_real_wav(), "text/html<script>x", "an unrecognised content type"),
+}
+
+
+@pytest.mark.parametrize("content, content_type, named", NOT_WAV.values(), ids=NOT_WAV.keys())
+def test_synthesize_answer_that_is_not_wav_is_502(api, upstream, caplog, content, content_type, named):
+    headers = {"content-type": content_type} if content_type else {}
+    upstream.routes[("POST", "http://piper.test/v1/audio/speech")] = \
+        httpx.Response(200, content=content, headers=headers)
+
+    r = api.client.post("/api/voice/synthesize", json={"text": "Hi"})
+
+    assert r.status_code == 502, r.text
+    assert r.json() == {"detail": {"message": (
+        f"Piper returned a response that is not WAV audio ({named}); "
+        "check that PIPER_URL points at the piper-openai adapter")}}
+    assert "upstream-secret" not in r.text
+    assert "upstream-secret" not in caplog.text
+    assert "content-disposition" not in r.headers
+
+
+@pytest.mark.parametrize("answer", [
+    lambda _r: httpx.Response(200, text="OK"),
+    lambda _r: httpx.Response(200, text="ok\n"),
+    lambda _r: httpx.Response(200, json={"status": "ok"}),
+    lambda _r: httpx.Response(200, json={"message": "OK"}),
+], ids=["v0.5.0 text", "lower case", "json status", "json message"])
+def test_status_takes_whisper_health_answers(api, upstream, answer):
+    upstream.routes[("GET", "http://whisper.test/health")] = answer
+    upstream.routes[("GET", "http://piper.test/health")] = PIPER_OK
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 200, r.text
+    assert r.json() == {"whisper": "ready", "piper": "ready"}
+
+
+BAD_HEALTH = {
+    "an html page": (b"<html>upstream-secret</html>", "text/html", "text/html"),
+    "an empty answer": (b"", None, "an empty answer"),
+    "other json": (b'{"status": "upstream-secret"}', "application/json", "application/json"),
+    "a json list": (b'["ok"]', "application/json", "application/json"),
+    "a json text": (b'"ok"', "application/json", "application/json"),
+    "plain text": (b"upstream-secret", "text/plain", "text/plain"),
+}
+
+
+@pytest.mark.parametrize("content, content_type, named", BAD_HEALTH.values(), ids=BAD_HEALTH.keys())
+@pytest.mark.parametrize("service", ["whisper", "piper"])
+def test_status_is_not_ready_on_a_200_that_is_not_a_health_answer(
+        api, upstream, caplog, service, content, content_type, named):
+    headers = {"content-type": content_type} if content_type else {}
+    other = "piper" if service == "whisper" else "whisper"
+    upstream.routes[("GET", f"http://{other}.test/health")] = PIPER_OK if other == "piper" else WHISPER_OK
+    upstream.routes[("GET", f"http://{service}.test/health")] = \
+        httpx.Response(200, content=content, headers=headers)
+
+    r = api.client.get("/api/voice/status")
+
+    assert r.status_code == 503, r.text
+    detail = r.json()["detail"]
+    assert detail[service] == f"error: /health answered 200 with an unexpected response ({named})"
+    assert detail[other] == "ready"
+    assert "upstream-secret" not in r.text
+    assert "upstream-secret" not in caplog.text
+
+
+def test_piper_health_must_be_its_json(api, upstream):
+    """The text "OK" is whisper's answer, not piper-openai's."""
+    upstream.routes[("GET", "http://whisper.test/health")] = WHISPER_OK
+    upstream.routes[("GET", "http://piper.test/health")] = httpx.Response(200, text="OK")
+    r = api.client.get("/api/voice/status")
+    assert r.status_code == 503
+    assert r.json()["detail"]["piper"].startswith("error: /health answered 200")
