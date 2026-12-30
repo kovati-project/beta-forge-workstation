@@ -690,7 +690,7 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
   made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
   exists now.
 - `refused: …` (for example not enough free VRAM, an incompatible loadout, an
-  invalid environment, or another switch, a Stop or a secret rotation in progress):
+  invalid environment, or a switch, Stop, secret rotation or update in progress):
   the reason says which. Most often something else held the GPUs or the switch slot
   at that minute: check for a process outside the loadouts (`nvidia-smi`) or another
   entry at the same time, and move one of them.
