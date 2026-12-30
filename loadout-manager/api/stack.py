@@ -159,7 +159,9 @@ def _record_not_confirmed(service: str, image_id: str, image_ref: str) -> None:
     """Record the image ``service`` ran before an update that could not tell whether
     it changed the image: marked not confirmed, with the record from before that
     update (resolved against ``image_id``, which it ran then) as "older". A
-    damaged older record is dropped. No await, as for _record_previous."""
+    damaged older record is dropped, and so is one that names ``image_id`` itself:
+    a rollback to it would recreate the service from the image it runs and report
+    "rolled back". No await, as for _record_previous."""
     data = _load_previous()
     try:
         older = _checked_record(data.get(service, {}))
@@ -168,6 +170,8 @@ def _record_not_confirmed(service: str, image_id: str, image_ref: str) -> None:
         older = None
     if older is not None:
         older = _rollback_target(older, image_id)
+    if older is not None and older["image_id"] == image_id:
+        older = None
     rec = {"image_id": image_id, "image_ref": image_ref, "not_confirmed": True,
            "recorded_at": datetime.now().isoformat()}
     if older is not None:
