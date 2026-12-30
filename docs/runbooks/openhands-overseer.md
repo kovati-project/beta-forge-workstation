@@ -297,6 +297,8 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 | `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle; 409 while the task is paused |
 | `POST /tasks/{id}/stop` | stop the run |
 
+A request over 1 MiB is answered 413.
+
 ## Operating notes
 
 - Tasks run one at a time, in the order they were submitted: every OpenHands
