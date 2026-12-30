@@ -455,6 +455,115 @@ def test_unreachable_allowed_destination_gets_502(permissive):
     assert status == "HTTP/1.1 502 Bad Gateway"
 
 
+# ── the connect limit: 1 s in the harness, a connection to port 9 never opens ──
+
+SILENT = 9
+
+
+def _timed(fn, *args):
+    start = time.monotonic()
+    result = fn(*args)
+    return result, time.monotonic() - start
+
+
+def _connect_answer(proxy, authority):
+    """The whole answer to a CONNECT that the proxy turns down."""
+    with socket.create_connection(("127.0.0.1", proxy), timeout=10) as s:
+        s.sendall(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode())
+        return _read_all(s)
+
+
+def test_a_site_that_does_not_answer_the_connection_gets_504_with_a_text(permissive):
+    proxy, _ = permissive
+    (status, body), took = _timed(_get, proxy, f"http://127.0.0.1:{SILENT}/")
+    assert status == 504
+    assert body == b"mcp-browser egress proxy: 127.0.0.1:9 did not accept a connection within 1 s\n"
+    assert 0.9 < took < 5
+    got, took = _timed(_connect_answer, proxy, f"127.0.0.1:{SILENT}")
+    assert got.startswith(b"HTTP/1.1 504 Gateway Timeout\r\n")
+    assert got.endswith(b"\r\n\r\nmcp-browser egress proxy: 127.0.0.1:9 did not accept a connection within 1 s\n")
+    assert 0.9 < took < 5
+
+
+def test_the_limit_is_logged_and_the_proxy_keeps_serving():
+    proc, proxy, stub, _ = _harness("test")
+    try:
+        assert _get(proxy, f"http://127.0.0.1:{SILENT}/")[0] == 504
+        assert "127.0.0.1:9 did not accept a connection within 1 s" in proc.stderr.readline()
+        assert _get(proxy, f"http://127.0.0.1:{stub}/after")[0] == 200
+    finally:
+        proc.kill()
+        proc.wait(10)
+
+
+def test_a_connection_that_opened_is_not_cut_by_the_limit(permissive):
+    proxy, _ = permissive
+    with _Origin() as origin:                                 # a tunnel, quiet for longer than the limit
+        status, client = _connect(proxy, f"127.0.0.1:{origin.port}")
+        assert status == "HTTP/1.1 200 Connection Established"
+        site = origin.accept()
+        time.sleep(1.5)
+        site.sendall(b"late but fine")
+        site.close()
+        assert _read_all(client) == b"late but fine"
+        client.close()
+    with _Origin() as origin:                                 # an answer that comes after the limit
+        client = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+        client.sendall(f"GET http://127.0.0.1:{origin.port}/ HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        site = origin.accept(request=True)
+        time.sleep(1.5)
+        site.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow")
+        site.close()
+        got = _read_all(client)
+        client.close()
+        assert got.startswith(b"HTTP/1.1 200") and got.endswith(b"slow")
+
+
+@pytest.mark.parametrize("method", ["CONNECT", "GET"])
+def test_an_upstream_proxy_that_does_not_answer_the_connection_gets_504(method):
+    proc, proxy, _, _ = _harness("chained", str(SILENT))
+    try:
+        if method == "GET":
+            status, body = _get(proxy, "http://127.0.0.1:80/")
+            assert status == 504
+        else:
+            body = _connect_answer(proxy, "127.0.0.1:443")
+            assert body.startswith(b"HTTP/1.1 504 Upstream Proxy Timeout\r\n")
+        assert b"the upstream proxy (on the way to 127.0.0.1" in body
+    finally:
+        proc.kill()
+        proc.wait(10)
+
+
+def test_a_504_from_the_upstream_proxy_is_passed_on_with_a_text():
+    with _Origin() as origin:
+        proc, proxy, _, _ = _harness("chained", str(origin.port))
+        try:
+            client = socket.create_connection(("127.0.0.1", proxy), timeout=10)
+            client.sendall(b"CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: x\r\n\r\n")
+            upstream = origin.accept(request=True)
+            upstream.sendall(b"HTTP/1.1 504 Gateway Timeout\r\nConnection: close\r\n\r\n")
+            upstream.close()
+            got = _read_all(client)
+            client.close()
+            assert got.startswith(b"HTTP/1.1 504 Gateway Timeout\r\n")
+            assert got.endswith(b"127.0.0.1:443 did not accept a connection from the upstream proxy in time\n")
+        finally:
+            proc.kill()
+            proc.wait(10)
+
+
+def test_the_real_limit_is_ten_seconds_and_the_gateway_keeps_it():
+    script = (f"import {{ CONNECT_TIMEOUT_MS }} from {json.dumps(EGRESS.as_uri())};"
+              "console.log(CONNECT_TIMEOUT_MS);")
+    r = subprocess.run([NODE, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "10000"
+    gateway = (HERE.parent.parent / "gateway" / "egress.mjs").read_text()
+    assert "connectTimeoutMs" not in gateway and "connect:" not in gateway
+    assert "connectTimeoutMs" not in AUTH_PROXY.read_text()
+
+
 @pytest.mark.parametrize("path", ["/s099", "/s000", "/s700", "/garbage", "/reset", "/trailer"])
 def test_a_malformed_upstream_response_gets_502_and_the_proxy_keeps_serving(misbehaving, path):
     proc, proxy, stub, bad = misbehaving
