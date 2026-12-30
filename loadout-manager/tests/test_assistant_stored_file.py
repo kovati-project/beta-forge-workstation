@@ -310,3 +310,101 @@ def test_a_save_that_runs_during_another_is_not_written_over(lm, monkeypatch):
     assert not other["thread"].is_alive()
     stored = _stored(lm)
     assert stored["base_url"] == GOOD_URL and stored["model"] == "from-other"
+
+
+# ── a setting the key is bound to that the file lacks ────────────────────────
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+@pytest.mark.parametrize("how", ["removed", "misspelled"])
+def test_a_missing_base_url_is_listed_and_the_stored_key_is_not_kept(lm, provider, how):
+    a = lm.main.assistant_api
+    cfg = _openai(provider=provider)
+    url = cfg.pop("base_url")
+    if how == "misspelled":
+        cfg["base_ur1"] = url
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": cfg}})
+    shown = lm.client.get("/api/assistant/config").json()
+    assert shown["base_url"] == _default_url(lm, provider)
+    assert shown["problems"] == [{"field": "base_url", "message": a.missing_problem("base_url")}]
+    assert a._usable(cfg) is False
+    r = lm.client.put("/api/assistant/config", json={"base_url": shown["base_url"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["problems"] == [] and r.json()["api_key_set"] is False
+    assert _stored(lm)["api_key"] == "" and _stored(lm)["base_url"] == shown["base_url"]
+
+
+def test_a_missing_base_url_is_repaired_with_a_key_in_the_request(lm):
+    cfg = _openai()
+    del cfg["base_url"]
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": cfg}})
+    r = lm.client.put("/api/assistant/config", json={"base_url": GOOD_URL, "api_key": NEW_KEY})
+    assert r.status_code == 200, r.text
+    assert _stored(lm)["api_key"] == NEW_KEY and r.json()["problems"] == []
+
+
+def test_a_bedrock_config_without_auth_lists_it(lm):
+    cfg = {k: v for k, v in BEDROCK_BAD_AUTH.items() if k != "auth"}
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": cfg}})
+    shown = lm.client.get("/api/assistant/config").json()
+    assert [p["field"] for p in shown["problems"]] == ["auth"]
+    assert lm.client.put("/api/assistant/config", json={"model": "y"}).status_code == 200
+    assert _stored(lm)["api_key"] == ""
+
+
+# ── a slow name lookup does not hold up the server ───────────────────────────
+
+def test_a_save_with_a_slow_lookup_does_not_block_chat_or_health(lm, monkeypatch):
+    """The address check (DNS) runs outside the store lock, and the async routes
+    read the store off the event loop: other requests keep being answered."""
+    import asyncio
+    import time
+
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _openai()}})
+    slow = 1.5
+
+    def slow_resolve(host, port):
+        time.sleep(slow)
+        return []
+
+    async def fake_chat(*args, **kwargs):
+        return {"reply": "ok", "actions": [], "proposals": [], "model": "m", "self": {}}
+
+    monkeypatch.setattr(a, "_resolve", slow_resolve)
+    monkeypatch.setattr(a, "chat", fake_chat)
+
+    async def run():
+        gaps = []
+        done = asyncio.Event()
+
+        async def tick():
+            last = time.monotonic()
+            while not done.is_set():
+                await asyncio.sleep(0.02)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        transport = httpx.ASGITransport(app=lm.main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            ticker = asyncio.create_task(tick())
+            save = asyncio.create_task(
+                c.put("/api/assistant/config", json={"base_url": "http://slow-host:8000/v1"}))
+            await asyncio.sleep(0.3)            # the save is in its lookup now
+            started = time.monotonic()
+            chat = await c.post("/api/assistant/chat",
+                                json={"messages": [{"role": "user", "content": "hi"}]})
+            health = await c.get("/health")
+            answered = time.monotonic() - started
+            saved = await save
+            done.set()
+            await ticker
+        return gaps, answered, chat, health, saved
+
+    gaps, answered, chat, health, saved = asyncio.run(run())
+    assert saved.status_code == 200, saved.text
+    assert chat.status_code == 200, chat.text
+    assert health.status_code == 200, health.text
+    assert answered < slow / 2, answered
+    assert max(gaps) < slow / 2, max(gaps)
+    assert _stored(lm)["base_url"] == "http://slow-host:8000/v1"

@@ -316,11 +316,16 @@ def default_config(provider: str = "openai") -> Dict:
 
 
 def _clean_stored(raw: Dict) -> Dict:
-    """A config as read from disk: known fields of its provider, defaults for the rest."""
+    """A config as read from disk: known fields of its provider, defaults for the
+    rest. A setting the key is bound to that the file lacks (removed or misspelled
+    by hand) stays absent: _readable fills it in and lists it in `problems`."""
     provider = raw.get("provider") if raw.get("provider") in PROVIDERS else "openai"
     cfg = default_config(provider)
     allowed = set(COMMON_FIELDS) | set(PROVIDER_FIELDS[provider])
     cfg.update({k: v for k, v in raw.items() if k in allowed})
+    for field in PROVIDER_FIELDS[provider]:
+        if field not in raw:
+            del cfg[field]
     return cfg
 
 
@@ -368,6 +373,11 @@ def field_problem(field: str) -> str:
             f"enter {field} again and save")
 
 
+def missing_problem(field: str) -> str:
+    """Fixed text for a setting the saved config lacks."""
+    return f"The saved config has no {field}; enter {field} again and save"
+
+
 def _readable(cfg: Dict) -> Dict:
     """A stored config as it is shown and used. A file written before _merge
     refused unpaired surrogates can hold them, and no answer or request can be
@@ -386,6 +396,10 @@ def _readable(cfg: Dict) -> Dict:
         elif field != "api_key" and isinstance(value, str):
             out[field] = providers.well_formed(value)
     out["problems"] = [{"field": f, "message": field_problem(f)} for f in bad]
+    for field in PROVIDER_FIELDS.get(cfg.get("provider", "openai"), ()):
+        if field not in cfg:
+            out[field] = defaults.get(field, "")
+            out["problems"].append({"field": field, "message": missing_problem(field)})
     if cfg.get("api_key") and not _sendable_key(cfg["api_key"]):
         warn_occasionally(logger, "A saved assistant API key cannot be sent in an HTTP header "
                                   "and is ignored; enter the API key again")
@@ -443,8 +457,8 @@ def _usable(cfg: Any) -> bool:
     """A config this code can send requests with: a known provider and every
     setting of the right type. A config with a bad setting is still read, shown
     (with its `problems`) and can be repaired, but is not used until then."""
-    return (_known_provider(cfg) and not _bad_fields(cfg)
-            and not cfg.get("problems"))
+    return (_known_provider(cfg) and not _bad_fields(cfg) and not cfg.get("problems")
+            and all(f in cfg for f in PROVIDER_FIELDS[cfg.get("provider", "openai")]))
 
 
 NOT_USABLE = ("The assistant config has a setting that is not valid (see the "
@@ -673,7 +687,8 @@ def _is_private_host(host: str) -> bool:
     return (ip.is_private or ip.is_loopback) and not ip.is_link_local
 
 
-def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
+def _merge(base: Dict, update: Any, valid_services: List[str],
+           checked: Optional[str] = None) -> Dict:
     """`base` with `update` applied and validated; raises ValueError. Does not
     save. This is the one place the rules live: saving, creating and testing
     an unsaved form all go through it.
@@ -717,7 +732,9 @@ def _merge(base: Dict, update: Any, valid_services: List[str]) -> Dict:
             normalize = normalize_anthropic_url if provider == "anthropic" else normalize_base_url
             cfg["base_url"] = normalize(url)
         # A kept URL that cannot be requested has nothing to check: nothing is sent to it.
-        if not kept or requestable(cfg["base_url"]):
+        # `checked`: an address the caller has just checked (save_config, which
+        # checks before it takes the lock and merges again under it).
+        if (not kept or requestable(cfg["base_url"])) and cfg["base_url"] != checked:
             check_target(cfg["base_url"])           # blocking DNS; callers are threads
     if "region" in update:
         cfg["region"] = providers.validate_region(update["region"])
@@ -797,15 +814,20 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
                 name: Optional[str] = None) -> Dict:
     """Apply `update` to a saved config (default: the active one) and store it."""
     path = path or CONFIG_PATH
-    # Read, merge and write under one lock: a save that ran in between would be
-    # written over by a merge of what it replaced.
+    # The address is checked (DNS, which can take seconds) before the lock is
+    # taken: async routes read the store, and must not wait for a lookup. Then
+    # read, merge and write under the lock, so that a save that ran in between
+    # is not written over; the address is checked again only if it differs.
     with _store_lock:
-        store = _store_to_change(path)  # first: an unusable config is not "no such config"
+        _store_to_change(path)          # first: an unusable config is not "no such config"
+    checked = _merge(load_config(path, name), update, valid_services).get("base_url")
+    with _store_lock:
+        store = _store_to_change(path)
         name = name or store["active"]
         if name not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{name}'")
         stored = store["configs"][name]
-        merged = _merge({"name": name, **_readable(stored)}, update, valid_services)
+        merged = _merge({"name": name, **_readable(stored)}, update, valid_services, checked)
         saved = _keeping_stored(merged, stored, update)
         store["configs"][name] = saved
         _write_store(store, path)

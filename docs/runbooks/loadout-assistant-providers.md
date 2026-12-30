@@ -32,7 +32,8 @@ listed by name in the config's `problems` and in the settings form, shown as its
 default, and kept in the file until a save sets that setting; until then the
 config is not used for chat or Test. While the base URL, region or
 authentication is invalid, a save or Test does not keep the stored key unless the
-request brings one: enter the key again when you repair it.
+request brings one: enter the key again when you repair it. The same holds
+when the file lacks one of these settings (removed or misspelled by hand).
 
 `LOADOUT_ASSISTANT_BASE_URL` and `LOADOUT_ASSISTANT_MODEL` change the defaults
 of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
