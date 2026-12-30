@@ -206,6 +206,26 @@ python3 scripts/setup-qdrant.py
 
 ---
 
+## Recreating a collection
+
+For a collection that `setup-qdrant.py` reports as `MISMATCH`. **Deleting it deletes everything in it**, whatever wrote it. On the workstation, in your copy of the repo, with the collection's name in place of `documents`:
+
+```bash
+# 1. Delete it, then create it again
+curl -sX DELETE http://localhost:6333/collections/documents
+python3 scripts/setup-qdrant.py
+
+# 2. Ingest the /data/documents directories again (research, code, security; venv from Step 7)
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py
+
+# 3. Files that were ingested by name are not in that run: name each of them again
+~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py /data/documents/inbox/notes.md --collection documents
+```
+
+Anything else that wrote to the collection (an n8n workflow, for example) has to run again too.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -219,4 +239,5 @@ python3 scripts/setup-qdrant.py
 | `ERROR: stopped: Qdrant did not answer in time` | Three requests in a row got no answer within 60 s: `docker logs qdrant`. The `ERROR` lines above name the files; run again |
 | Open WebUI RAG returns no results | Open WebUI does not read the collections `ingest-documents.py` fills. Upload the files to a knowledge base (Workspace → Knowledge) and reference it with `#` in the chat; `vllm-embed` must be running to embed them |
 | Qdrant dimension mismatch error | Embedding model changed — delete and recreate collections (see note above) |
+| `setup-qdrant.py` prints `MISMATCH` | The collection was made with another layout than `ingest-documents.py` needs: one unnamed vector, 768 wide, Cosine, float32 or float16. The script changes nothing. Follow [Recreating a collection](#recreating-a-collection): it deletes what is in the collection, and files ingested by name must be named again |
 | MinIO console inaccessible | Container still starting — `docker logs minio`; first start can take 10–15s |

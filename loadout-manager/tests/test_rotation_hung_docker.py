@@ -268,3 +268,111 @@ def test_only_the_reads_get_the_short_limit(api, monkeypatch):
     assert {t for what, t in limits if what == "up"} == {None}
     # a daemon that passed the check before a rotation is given at least as long
     assert api.secrets.DAEMON_CHECK_TIMEOUT < query < api.secrets.COMMAND_TIMEOUT
+
+
+# ── a database wait whose `docker inspect` hangs (follow-up to #1034) ─────────
+# A rotation or a save stops asking Docker after it, as after a `ps` that timed
+# out: before, each later service that needed that database waited for it again.
+
+HEALTHY = "healthy true false 2026-12-25T00:00:00Z"
+INNER = ["dify-api", "dify-worker", "dify-plugin-daemon"]   # DIFY_INNER_API_KEY's
+
+
+def _state(container):
+    """db_gate.wait_healthy's `docker inspect` of ``container``."""
+    from api import db_gate
+    return lambda a: (a[:2] == ["docker", "inspect"] and a[-2] == db_gate.STATE_FORMAT
+                      and a[-1] == container)
+
+
+def _states(api, container):
+    return [c for c in api.exec.calls if _state(container)(c)]
+
+
+@pytest.fixture
+def dify_db_hangs(seeded, monkeypatch):
+    """Every Dify service runs, dify-redis is healthy, and the inspect of dify-db
+    never answers."""
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", QUERY)
+    monkeypatch.setattr(seeded.secrets, "COMMAND_TIMEOUT", COMMAND)
+    _running(seeded, *DIFY)
+    seeded.exec.on(_state("dify-redis"), lines=[HEALTHY])
+    _hang(seeded, monkeypatch, _state("dify-db"))
+    return seeded
+
+
+def test_a_rotation_asks_a_hung_database_once(dify_db_hangs, caplog):
+    api = dify_db_hangs
+    with caplog.at_level(logging.ERROR):
+        r = api.client.post("/api/secrets/DIFY_INNER_API_KEY/rotate")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "partial"
+    # one inspect of dify-db in all: one limit, not one per service that needs it
+    assert len(_states(api, "dify-db")) == 1
+    # the first service asked is the one held back, and nothing after it is asked
+    assert len([c for c in api.exec.calls if _is_ps(c)]) == 1
+    assert [c for c in api.exec.calls if _is_up(c)] == []
+    first, *rest = body["services"]
+    assert (first["service"], first["status"]) == ("dify-api", "held back")
+    assert ("because Docker did not answer `docker inspect` about dify-db, which it depends "
+            f"on, within {QUERY}s") in first["detail"]
+    assert [s["service"] for s in rest] == ["dify-worker", "dify-plugin-daemon"]
+    for s in rest:
+        assert s["status"] == "error"
+        assert s["detail"].startswith("not recreated: Docker did not answer for a service "
+                                      "before it, so it was not asked."), s
+        # with the commands to recreate it by hand
+        assert f"up -d --no-deps {s['service']}" in s["detail"], s
+    assert ("not recreated, as Docker did not answer before: dify-worker, "
+            "dify-plugin-daemon") in caplog.text
+
+
+def test_a_save_asks_a_hung_database_once(api, lm, monkeypatch):
+    from api import config as config_api
+    from test_rotation_db_gate import DOCKER
+    monkeypatch.setattr(api.secrets, "COMPOSE_DIR", DOCKER)
+    monkeypatch.setattr(api.secrets, "QUERY_TIMEOUT", QUERY)
+    monkeypatch.setattr(api.secrets, "COMMAND_TIMEOUT", COMMAND)
+    monkeypatch.setitem(config_api.CONFIG_SCHEMA_MAP["JUPYTER_TOKEN"], "affects",
+                        ["langfuse", "jupyterlab"])
+    api.env_file.write_text("JUPYTER_TOKEN=jupyter-old\n")
+    _running(api, "langfuse", "jupyterlab")
+    _hang(api, monkeypatch, _state("postgres"))
+    r = api.client.patch("/api/config/JUPYTER_TOKEN", json={"value": "jupyter-new"})
+    assert r.status_code == 502, r.text
+    message = r.json()["detail"]["message"]
+    assert len(_states(api, "postgres")) == 1
+    assert [c for c in api.exec.calls if _is_up(c)] == []
+    assert "langfuse: not recreated, because Docker did not answer `docker inspect` about " \
+           "postgres" in message
+    assert "jupyterlab: not recreated: Docker did not answer for a service before it" in message
+    assert "up -d --no-deps jupyterlab`" in message
+    assert "Applied to" not in message
+
+
+def test_a_slow_database_inspect_is_waited_for_and_every_service_recreated(seeded, monkeypatch):
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", 0.5)
+    _running(seeded, *DIFY)
+    seeded.exec.on(_state("dify-redis"), lines=[HEALTHY])
+    seeded.exec.on(_state("dify-db"), lines=[HEALTHY])
+    fake = asyncio.create_subprocess_exec
+
+    async def start(*argv, **kwargs):
+        proc = await fake(*argv, **kwargs)
+        if _state("dify-db")([str(a) for a in argv]):
+            done = proc.communicate
+
+            async def slow(input=None):
+                await asyncio.sleep(0.3)
+                return await done(input)
+
+            proc.communicate = slow
+        return proc
+
+    monkeypatch.setattr(seeded.secrets.asyncio, "create_subprocess_exec", start)
+    r = seeded.client.post("/api/secrets/DIFY_INNER_API_KEY/rotate")
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "rotated", r.text
+    assert [(s["service"], s["status"]) for s in r.json()["services"]] == [
+        (svc, "recreated") for svc in INNER]

@@ -363,7 +363,7 @@ sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' "$NBK/backup.log")"
 ```
 
 Expect `exit=0`. The console only counts what was skipped, so the `grep` lists the names from
-the manifest. A database container that is not running still gives `exit=0`, with a warning.
+the manifest. A missing database dump can still give `exit=0`, with a warning.
 **STOP** if anything failed, or if `n8n`, `authentik`, `postgres`, `loadout-manager`,
 `openhands-state`, `caddy`, `docker-env`, `qdrant`, `postgres-dump`, `dify-db-dump` or
 `authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
@@ -991,7 +991,7 @@ sudo bash scripts/backup.sh 2>&1 | tee ~/step14-backup.log; echo "exit=${PIPESTA
 sudo grep '^SKIPPED' "$(sed -n 's/^Manifest: *//p' ~/step14-backup.log)"
 ```
 
-The `grep` lists what the backup skipped; a database container that is not running still gives
+The `grep` lists what the backup skipped; a missing database dump can still give
 `exit=0`. **STOP** if the two commits differ, unless `exit=0`, or if `postgres-dump`,
 `dify-db-dump`, `authentik-db-dump`, `authentik` or `qdrant` is listed. A `prometheus` line is
 normal, and a `datasets` line is unless you turned datasets on.

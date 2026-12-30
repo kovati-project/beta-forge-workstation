@@ -11,7 +11,7 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
-import { answer, confirmIfAsked, typeInDialog } from './dialogHelpers.jsx';
+import { answer, confirmIfAsked, openDialog, typeInDialog } from './dialogHelpers.jsx';
 import { createMockApi } from '../../tools/mock-api/index.js';
 import { NO_ANSWER_YET } from '../../src/hooks/useNoAnswerYet.js';
 
@@ -129,6 +129,17 @@ const ACTIONS = {
     },
     busy: () => busyNamed('⟳ Updating images...'),
     done: () => expect(text()).toContain('Update complete'),
+  },
+  'Update images (Operations page)': {
+    path: '/operations',
+    key: 'POST /api/stack/update',
+    start: async (api) => {
+      await press(api, screen.getByRole('tab', { name: 'Maintenance' }));
+      await press(api, button('Update Images'));
+      await confirmIfAsked(api);
+    },
+    busy: () => busyNamed('Updating...'),
+    done: () => expect(text()).toContain('Image update complete.'),
   },
   'Run a backup': {
     path: '/settings',
@@ -277,6 +288,148 @@ describe.each(Object.keys(ACTIONS))('%s', (name) => {
   });
 });
 
+// ── #1040's review ─────────────────────────────────────────────────────────
+
+// The mock API with the request `key` answered at once (200, a stream) whose
+// lines come when the test sends them.
+function streaming(key, mock = {}) {
+  const api = createMockApi(mock);
+  const send = api.fetch;
+  const encoder = new TextEncoder();
+  let stream;
+  api.fetch = (input, init = {}) => {
+    if (keyOf(input, init) !== key) return send(input, init);
+    const body = new ReadableStream({ start: (c) => { stream = c; } });
+    return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+  };
+  const put = (lines) => act(async () => {
+    lines.forEach((line) => stream.enqueue(encoder.encode(`data: ${line}\n\n`)));
+  });
+  return {
+    api,
+    send: async (...lines) => { await put(lines); await settle(api); },
+    end: async (...lines) => {
+      await put(lines);
+      await act(async () => { stream.close(); });
+      await settle(api);
+    },
+  };
+}
+
+const maintenance = (api) => press(api, screen.getByRole('tab', { name: 'Maintenance' }));
+
+// Each stream: where it is, how it is started, how its busy state is seen, the
+// line it ends with and what that shows. A backup shows its stream with
+// BackupRunOutput on both pages: one of them is enough.
+const STREAMS = {
+  'Run a backup (Settings)': {
+    path: '/settings',
+    key: 'POST /api/backup/run',
+    start: async (api) => { await press(api, button('Run Backup Now')); },
+    busy: () => busyNamed('⟳ Backup running...'),
+    last: '✓ Backup complete',
+    done: () => expect(text()).toContain('✓ Backup complete'),
+  },
+  'Update images (Settings)': {
+    path: '/settings',
+    key: 'POST /api/stack/update',
+    start: async (api) => { await press(api, button('Update Images')); },
+    busy: () => busyNamed('⟳ Updating images...'),
+    last: 'Update complete',
+    done: () => expect(text()).toContain('Update complete.'),
+  },
+  'Update images (Operations)': {
+    path: '/operations',
+    key: 'POST /api/stack/update',
+    start: async (api) => { await maintenance(api); await press(api, button('Update Images')); },
+    busy: () => busyNamed('Updating...'),
+    last: 'Update complete',
+    done: () => expect(text()).toContain('Image update complete.'),
+  },
+};
+
+describe.each(Object.keys(STREAMS))('%s', (name) => {
+  it('says "No answer yet" until the stream\'s first line, not after it', async () => {
+    const s = STREAMS[name];
+    const { api, send, end } = streaming(s.key);
+    fakePollTimers();
+    await renderPage(s.path, { api });
+    await s.start(api);
+    await confirmIfAsked(api);
+    // the stream is open (200), with no line yet
+    await advance(30000);
+    expect(s.busy()).toBe(true);
+    expect(said()).toBe(true);
+
+    await send('Starting...');
+    expect(s.busy()).toBe(true);
+    expect(said()).toBe(false);
+    // the next lines can be minutes apart: the line does not come back
+    await advance(120000);
+    expect(s.busy()).toBe(true);
+    expect(said()).toBe(false);
+
+    await end(s.last);
+    expect(s.busy()).toBe(false);
+    expect(said()).toBe(false);
+    s.done();
+  });
+});
+
+// A key the same as before (one secret), and true again (an image update).
+describe.each(['Update images', 'Rotate one secret'])('%s, run a second time', (name) => {
+  it('counts its 30 s from the start again', async () => {
+    const { api, action, held } = await open(name);
+    await advance(30000);
+    expect(said()).toBe(true);
+    await act(async () => { held[0].release(); });
+    await settle(api);
+    expect(said()).toBe(false);
+    expect(action.busy()).toBe(false);
+
+    await action.start(api);
+    await confirmIfAsked(api);
+    expect(held).toHaveLength(2);
+    expect(action.busy()).toBe(true);
+    expect(said()).toBe(false);
+    await advance(29000);
+    expect(said()).toBe(false);
+    await advance(1000);
+    expect(said()).toBe(true);
+    await act(async () => { held[1].release(); });
+    await settle(api);
+    expect(said()).toBe(false);
+  });
+});
+
+describe('the setup wizard\'s Start', () => {
+  it('counts only the request: not the time its confirm dialog is open', async () => {
+    atStep(6);
+    const { api, held } = holding('POST /activate/inference-huihui-fp8-dual', { overrides: incomplete });
+    fakePollTimers();
+    await renderPage('/setup', { api, wait: false });
+    await settle(api);
+    await press(api, button('Start inference-huihui-fp8-dual'));
+    expect(openDialog()).toBeTruthy();
+    // the user reads the dialog for a minute: nothing has been sent yet
+    await advance(60000);
+    expect(held).toHaveLength(0);
+    expect(said()).toBe(false);
+
+    await confirmIfAsked(api);
+    expect(held).toHaveLength(1);
+    expect(busyNamed('Starting…')).toBe(true);
+    expect(said()).toBe(false);
+    await advance(29000);
+    expect(said()).toBe(false);
+    await advance(1000);
+    expect(said()).toBe(true);
+    await act(async () => { held[0].release(); });
+    await settle(api);
+    expect(said()).toBe(false);
+  });
+});
+
 // ── #1032's review ─────────────────────────────────────────────────────────
 
 describe('an answer cut off in its body', () => {
@@ -365,6 +518,73 @@ describe('setup wizard, network step, after a save with no answer', () => {
     expect(text()).toContain('Saved on the server now: Caddy disabled. The box keeps your choice (enabled); Continue saves it.');
     await press(api, button('Continue →'));
     expect(sent(api)).toEqual([false, true]);
+  });
+});
+
+describe('setup wizard, network step, the saved choice read again', () => {
+  const box = () => screen.getByRole('checkbox', { name: /Enable Caddy reverse proxy/ });
+  const SAVED_NOW = 'Saved on the server now';
+
+  it('is no longer said once Continue is pressed again', async () => {
+    atStep(3);
+    let posts = 0;
+    let release;
+    const api = createMockApi({
+      overrides: {
+        ...incomplete,
+        'GET /api/setup/network': () => ({ caddy_enabled: true }),
+        'POST /api/setup/network': () => {
+          posts += 1;
+          if (posts === 1) throw new TypeError('Failed to fetch');   // not saved: still "on"
+          return new Promise((resolve) => {
+            release = () => resolve({ caddy_enabled: false, wireguard_pubkey: 'wg-pub-key', configured: true });
+          });
+        },
+      },
+    });
+    await renderPage('/setup', { api, wait: false });
+    await settle(api);
+    await act(async () => { fireEvent.click(box()); });   // unticked: Caddy off
+    await press(api, button('Continue →'));
+    expect(text()).toContain(`${SAVED_NOW}: Caddy enabled.`);
+
+    // the second save has no answer yet: what was read before is out of date
+    await act(async () => { fireEvent.click(button('Continue →')); });
+    await settle(api, { held: 1 });
+    expect(posts).toBe(2);
+    expect(busyNamed('Configuring...')).toBe(true);
+    expect(text()).not.toContain(SAVED_NOW);
+    await act(async () => { release(); });
+    await settle(api);
+    expect(text()).toContain('Network configured successfully');
+  });
+
+  it('shows the saved choice when it could not be read at first', async () => {
+    atStep(3);
+    let reads = 0;
+    const api = createMockApi({
+      overrides: {
+        ...incomplete,
+        'GET /api/setup/network': () => {
+          reads += 1;
+          if (reads === 1) throw new TypeError('Failed to fetch');
+          return { caddy_enabled: false };
+        },
+        'POST /api/setup/network': () => { throw new TypeError('Failed to fetch'); },
+      },
+    });
+    await renderPage('/setup', { api, wait: false });
+    await settle(api);
+    expect(box().indeterminate).toBe(true);
+    expect(text()).toContain('Could not read the saved choice.');
+
+    // not clicked: nothing is sent for the box, and the save gets no answer
+    await press(api, button('Continue →'));
+    expect(text()).toContain('Not confirmed, saving the network settings');
+    expect(reads).toBe(2);
+    expect(box().indeterminate).toBe(false);
+    expect(box().checked).toBe(false);
+    expect(text()).not.toContain('Could not read the saved choice.');
   });
 });
 

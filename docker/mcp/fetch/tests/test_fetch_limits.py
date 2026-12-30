@@ -198,10 +198,13 @@ def test_an_answer_of_the_egress_proxy_is_not_passed_off_as_the_site(status, bod
 @pytest.mark.parametrize("status", [403, 502])
 @pytest.mark.parametrize("kind", ["endless", "slow", "cut off"])
 def test_an_odd_error_page_of_the_site_stays_an_error_of_the_site(monkeypatch, status, kind):
+    taken = []
+
     async def body():
         yield b"no"
         while kind == "endless":
             await asyncio.sleep(0)
+            taken.append(1)
             yield bytes(1000)
         if kind == "slow":
             await asyncio.sleep(60)
@@ -209,6 +212,16 @@ def test_an_odd_error_page_of_the_site_stays_an_error_of_the_site(monkeypatch, s
 
     monkeypatch.setattr(fl, "EGRESS_TEXT_SECONDS", 0.5)
     assert get(Answer(body, status=status), proxy_url="http://proxy.test:3128").status_code == status
+    assert len(taken) <= 1                                                          # no more than it takes to tell
+
+
+def test_an_https_site_cannot_pass_for_the_egress_proxy():
+    """Its answer comes through a tunnel, so the proxy has no part in it."""
+    async def run():
+        transport = fl.limited_transport(httpx, Answer([OWN_403], status=403), "http://proxy.test:3128")
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await client.get("https://site.test/")
+    assert asyncio.run(run()).status_code == 403
 
 
 def test_another_answer_to_a_tunnel_is_named():

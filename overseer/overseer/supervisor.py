@@ -106,7 +106,7 @@ class ReviewInput:
     agent_state: str | None
     notes: str
     log: str
-    changed_files: list[str]
+    changed_files: list[str] | None  # None: the list could not be read
     steers_used: int
     steers_left: int
     escalated: bool
@@ -118,9 +118,12 @@ class ReviewInput:
 
 def render_review(r: ReviewInput) -> str:
     short = "log_stops_short: yes\n" if r.log_stops_short else ""
-    files = "\n".join(f"- {f}" for f in r.changed_files[:60]) or "(none reported)"
-    if len(r.changed_files) > 60:
-        files += f"\nand {len(r.changed_files) - 60} more"
+    if r.changed_files is None:
+        files = "(could not be read)"
+    else:
+        files = "\n".join(f"- {f}" for f in r.changed_files[:60]) or "(none reported)"
+        if len(r.changed_files) > 60:
+            files += f"\nand {len(r.changed_files) - 60} more"
     risky = "\n".join(f"- {x}" for x in r.risky) or "(none)"
     return redact(
         f"<task>\n{r.task}\n</task>\n\n"

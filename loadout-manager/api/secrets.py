@@ -54,8 +54,9 @@ COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
 # or a rotation asks it about every service while it holds the switch slot, so
 # Stop, every loadout switch and every rotation are refused (409) meanwhile. With
 # COMMAND_TIMEOUT for each, a hung Docker held them for 180 s per service; now
-# the first `ps` that times out ends the asking (recreate_consumers), so a hung
-# Docker costs this once. It is not short: a busy daemon may be slow and still
+# the first read that times out (a `ps`, or the `docker inspect` of a database
+# the service waits for) ends the asking (recreate_consumers), so a hung Docker
+# costs this once. It is not short: a busy daemon may be slow and still
 # working (DAEMON_CHECK_TIMEOUT allows it 30 s), and giving up on one leaves its
 # services with the old value, after a rotation even with a database password
 # they no longer match.
@@ -712,7 +713,14 @@ HELD_BACK = "held back"
 
 
 class DockerNotAnswering(Exception):
-    """A read-only `docker compose ps` did not answer within QUERY_TIMEOUT."""
+    """A read-only docker call (`docker compose ps`, or the `docker inspect` of a
+    database waited for) did not answer within QUERY_TIMEOUT. ``result``, when
+    set, is the result of the service it was asked for, which already says why
+    (_recreate_if_running)."""
+
+    def __init__(self, *args, result: Optional[Dict] = None):
+        super().__init__(*args)
+        self.result = result
 
 
 def _not_answered(compose_file: str, service: str, asked: bool,
@@ -779,14 +787,16 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]],
     busy. The claim covers the "is it running" check, the database wait and the
     `up`, so a stop or start cannot slip in between and be undone.
 
-    A `ps` that times out (QUERY_TIMEOUT) means Docker is not answering: that
-    service and every one after it get an error result, and Docker is not asked
-    about the rest, which would each only wait for the same timeout. ``keys``:
+    A read that times out (QUERY_TIMEOUT) means Docker is not answering: a `ps`,
+    or the `docker inspect` of a database or Redis a service waits for
+    (db_gate.Held.no_answer). That service is not recreated, every one after it
+    gets an error result, and Docker is not asked about the rest, which would
+    each only wait for the same timeout: a hung Docker costs one limit in all. ``keys``:
     the rotated secrets, which that result names (_not_answered)."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
-    silent = False          # a `ps` timed out: Docker is not asked again
+    silent = False          # a read timed out: Docker is not asked again
     skipped = []            # the services not asked because of it
     # Redis first, so that what reads its password finds the new one there:
     # rotating everything lists Authentik (its database password) before its Redis.
@@ -808,11 +818,11 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]],
             try:
                 result = await _recreate_if_running(compose_file, service, profile,
                                                     unhealthy, not_recreated)
-            except DockerNotAnswering:
-                logger.error("%s not recreated: docker compose ps timed out after %ss; "
+            except DockerNotAnswering as e:
+                logger.error("%s not recreated: a docker read timed out after %ss; "
                              "not asking Docker about the rest", service, QUERY_TIMEOUT)
                 silent = True
-                result = _not_answered(compose_file, service, asked=True, keys=keys)
+                result = e.result or _not_answered(compose_file, service, asked=True, keys=keys)
             except EnvPendingError as e:
                 logger.warning("%s not recreated: %s", service, e)
                 hint = await _host_hint(compose_file, service, [])
@@ -861,7 +871,11 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
     """Recreate a running consumer so it picks up the new value, once what it
     depends on allows it (db_gate.held_back). One in a restart loop counts as
     running: the old value may be why it loops. A stopped one is left stopped
-    (_recreate_if_stopped)."""
+    (_recreate_if_stopped).
+
+    DockerNotAnswering when Docker does not answer: a `ps` that times out, or a
+    database wait given up on for that (Held.no_answer), whose held back result
+    the exception carries, so that the caller asks nothing more."""
     from . import db_gate  # db_gate imports this module
 
     rc, out = await _ps(compose_file, profile, service, "running", "restarting")
@@ -874,9 +888,13 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
     if held:
         logger.warning("%s not recreated, %s", service, held.why)
         hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, held.first)
-        return {"service": service, "status": HELD_BACK,
-                "detail": f"not recreated, {held.why}. It still runs with the old value; once "
-                          f"that is fixed, {hint}"}
+        result = {"service": service, "status": HELD_BACK,
+                  "detail": f"not recreated, {held.why}. It still runs with the old value; once "
+                            f"that is fixed, {hint}"}
+        if held.no_answer:
+            # each later service that needs it would wait for the same timeout again
+            raise DockerNotAnswering(service, result=result)
+        return result
     rc, out = await _run(_compose(compose_file, profile)
                          + ["up", "-d", *deps_flag(compose_file, service), "--force-recreate", service],
                          env=active_profile_env())
