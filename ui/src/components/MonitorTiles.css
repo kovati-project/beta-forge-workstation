@@ -48,6 +48,15 @@
   color: var(--cyan);
 }
 
+/* Phones and tablets: a link is at least 24 px high to hit (WCAG 2.2, 2.5.8). */
+@media (max-width: 1024px) {
+  .mt-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+  }
+}
+
 .mt-health {
   max-height: 240px;
   overflow: auto;

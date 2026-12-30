@@ -101,6 +101,8 @@ def _app(handler):
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
         handler.send_header("Transfer-Encoding", "chunked")
+        # said aloud, or Caddy may send its next request down the connection as it closes
+        handler.send_header("Connection", "close")
         handler.end_headers()
         for event in (b"data: one\n\n", b"data: two\n\n"):
             handler.wfile.write(b"%x\r\n%s\r\n" % (len(event), event))

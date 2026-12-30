@@ -57,6 +57,15 @@
   color: var(--text);
 }
 
+/* Phones and tablets: a link is at least 24 px high to hit (WCAG 2.2, 2.5.8). */
+@media (max-width: 1024px) {
+  .open-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+  }
+}
+
 /* The users themselves are on Admin > Users (#288); this row links there. */
 .auth-users-link {
   display: flex;

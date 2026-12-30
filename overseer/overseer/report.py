@@ -48,8 +48,8 @@ def shorten(text: str, limit: int) -> str:
 
 
 def file_line(change: dict) -> str:
-    # one line each, whatever characters a file name holds
-    return redact(one_line(f"{change.get('status', '?')} {change.get('path', '')}"))
+    # One line each, whatever characters a file name holds; masked before that too
+    return redact(one_line(f"{change.get('status', '?')} {redact(change.get('path', ''))}"))
 
 
 def file_list(files: list[dict]) -> list[str]:
@@ -70,14 +70,60 @@ def _block(shown: str, text: str) -> str:
     return f"\n## {shown}\n```diff\n{text}\n```"
 
 
+def _blank(line: str, sign: int) -> str:
+    """`line` as [redacted] behind its first `sign` characters and its indentation."""
+    body = line.splitlines()[0]
+    rest = body[sign:].lstrip(" \t")
+    return f"{body[:len(body) - len(rest)]}[redacted]{line[len(body):]}" if rest else line
+
+
+def _most_hidden(text: str, one: str, other: str, sign: int = 0) -> str:
+    """What is printed for `text`, given two masked forms of it. If both change it, and not
+    alike, each of its lines is blanked."""
+    if other in (text, one):
+        return one
+    if one == text:
+        return other
+    return "".join(_blank(line, sign) for line in text.splitlines(keepends=True))
+
+
+def _hidden_by_file(*sides: str) -> dict[str, str]:
+    """What masking each side whole changes: the text of a line, without the space around
+    it, to what is printed in its place wherever it stands."""
+    hidden: dict[str, str] = {}
+    for side in sides:
+        # Behind a line of its own, so that the first line is masked like any other
+        for line, masked in zip(side.split("\n"), redact("\n" + side)[1:].split("\n"), strict=True):
+            if masked == line:
+                continue
+            parts, shown = line.splitlines(), masked.splitlines()
+            if len(parts) != len(shown):  # which is which is not known: all of them go
+                shown = ["[redacted]"] * len(parts)
+            for part, to in zip(parts, shown):
+                text, to = part.strip(), to.strip()
+                if text and to != text:
+                    hidden[text] = _most_hidden(text, hidden.get(text, text), to)
+    return hidden
+
+
 def _diff_text(diff: dict, shown: str) -> str:
     original, modified = diff.get("original") or "", diff.get("modified") or ""
     if len(original) + len(modified) > DIFF_SOURCE_CHARS:
         return "(too large to compare here)"
     original, modified = mask_private_keys(original, modified)
-    return redact("".join(difflib.unified_diff(
+    lines = list(difflib.unified_diff(
         original.splitlines(keepends=True), modified.splitlines(keepends=True),
-        fromfile=f"a/{shown}", tofile=f"b/{shown}")))
+        fromfile=f"a/{shown}", tofile=f"b/{shown}"))
+    hidden = _hidden_by_file(original, modified)
+
+    def as_in_its_file(line: str) -> str:
+        text = line[1:].strip()
+        return line[:1] + line[1:].replace(text, hidden[text], 1) if text in hidden else line
+
+    # The diff as it is, masked as a text, and with what each whole file has masked. All three
+    # have the same number of "\n"; if not, strict= raises and the diff is left out.
+    forms = "".join(lines), redact("".join(lines)), "".join(map(as_in_its_file, lines))
+    return "\n".join(_most_hidden(*line, sign=1) for line in zip(*(f.split("\n") for f in forms), strict=True))
 
 
 async def read_changes(oh, got: Changes) -> None:
@@ -96,7 +142,7 @@ async def read_changes(oh, got: Changes) -> None:
     for change in files:
         try:
             path = change.get("path", "")  # as OpenHands knows it: for git_diff only
-            shown = shorten(redact(one_line(path)), NAME_CHARS)
+            shown = shorten(redact(one_line(redact(path))), NAME_CHARS)
             diff = await oh.git_diff(got.cid, path)
             if len(diff.get("original") or "") + len(diff.get("modified") or "") > DIFF_THREAD_CHARS:
                 text = await asyncio.to_thread(_diff_text, diff, shown)  # the time limit holds meanwhile
@@ -144,7 +190,7 @@ def compose(tid: str, status: str, reason: str, task: dict, records: list[dict],
              "", "## Steers", f"{task['steers']} of {max_steers} sent"]
     # What was decided; one that hit the limit or did not get through is not among those sent.
     steers = [r for r in ours if r["action"] == "steer"]
-    parts += [f"- decided: {one_line(redact(r['reason']))[:300]}" for r in steers[-REPORT_STEERS:]]
+    parts += [f"- decided: {shorten(one_line(redact(r['reason'])), 300)}" for r in steers[-REPORT_STEERS:]]
     parts += ["", "## Flagged commands"]
     if flagged is None:
         parts.append("(could not be read: the run ended before its events were read)")

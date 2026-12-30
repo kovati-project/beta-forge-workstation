@@ -12,7 +12,7 @@ container ports on the `ai-workstation` network.
 | `loadout-manager` | `loadout-manager:8800` | loadout state, expected services, scheduled switches, backups, container restart counts and OOM events |
 | `vllm-*` | `vllm-*:8000` | inference; only while the loadout that owns them runs |
 | `qdrant` | `qdrant:6333` | collections, REST and gRPC requests, memory |
-| `caddy` | `caddy:2021` | requests, latency and status codes, upstream health |
+| `caddy` | `caddy:2021` | requests, latency and status codes; not whether an app is up (below) |
 | `minio` | `minio:9000` | capacity, objects, S3 requests; only with a token (below) |
 | `prometheus` | `localhost:9090` | Prometheus itself |
 | `alertmanager` | `alertmanager:9093` | notifications sent and failed, config reloads |
@@ -23,6 +23,12 @@ Not collected:
   Prometheus endpoint. `postgres_exporter` would be a new service.
 * **Redis**, **ComfyUI**, **Open WebUI** and the other apps: no job. cadvisor
   still shows whether their containers run.
+
+Caddy runs **no health checks** on the apps behind it, so
+`caddy_reverse_proxy_upstreams_healthy` stays `1` for an app that is stopped and answers
+`502` to every request. Do not alert on it. Whether a container runs is in the
+`docker-containers` job. Caddy's request metrics count those `502`s by status code, but do
+not say which app they were for.
 
 ## vLLM dashboard
 

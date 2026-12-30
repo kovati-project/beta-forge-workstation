@@ -29,6 +29,11 @@
  * same code without an upstream). What can be judged here still is: an IP address,
  * and a name that resolves here. A public name does not resolve on an internal
  * network, so it is passed on as a name, and mcp-egress resolves and checks it.
+ *
+ * Every connection it opens, to a site or to the upstream proxy, must be open within
+ * CONNECT_TIMEOUT_MS. A site that never answers the connection attempt otherwise
+ * keeps the browser waiting until the kernel gives up, minutes later; with the limit
+ * the client gets 504 and a text that names the site.
  * Stdlib only.
  */
 
@@ -121,18 +126,47 @@ export function splitAuthority(authority) {
   return port >= 1 && port <= 65535 ? { host: m[1], port } : null;
 }
 
+/** How long a connection to a site or to the upstream proxy may take to open. */
+export const CONNECT_TIMEOUT_MS = 10_000;
+
+/**
+ * `connect(port, host)`, destroyed with an error marked `connectTimedOut` unless it is
+ * open within `ms`. Once it is open the limit is gone: a long download is not cut.
+ */
+function connectWithin(connect, port, host, ms) {
+  const socket = connect(port, host);
+  const timer = setTimeout(() => {
+    socket.destroy(Object.assign(new Error(`no connection within ${ms / 1000} s`), { connectTimedOut: true }));
+  }, ms);
+  socket.once('connect', () => clearTimeout(timer));
+  socket.once('close', () => clearTimeout(timer));
+  return socket;
+}
+
+/** The text a client gets when `what` did not accept a connection in time. */
+function timedOutText(name, what, ms) {
+  return `${name} egress proxy: ${what} did not accept a connection within ${ms / 1000} s\n`;
+}
+
+/** A complete answer to CONNECT, with a short text for whoever shows it. */
+function connectAnswer(status, text = '') {
+  return `HTTP/1.1 ${status}\r\nConnection: close\r\n` +
+    (text ? `Content-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(text)}\r\n` : '') +
+    `\r\n${text}`;
+}
+
 const HOP_BY_HOP = ['proxy-connection', 'proxy-authorization', 'connection', 'keep-alive', 'te', 'trailer', 'upgrade'];
 
-/** Answer 502 if nothing was sent yet, else cut the connection. */
-function badGateway(res, name) {
+/** Answer 502 (or `status` with `text`) if nothing was sent yet, else cut the connection. */
+function badGateway(res, name, status = 502, text = `${name} egress proxy: upstream unreachable or invalid response\n`) {
   if (res.writableEnded) return;              // already answered (a 502 from an earlier event)
   if (res.headersSent || res.destroyed) {
     res.destroy();
     return;
   }
   try {
-    res.writeHead(502, { 'content-type': 'text/plain', connection: 'close' });
-    res.end(`${name} egress proxy: upstream unreachable or invalid response\n`);
+    res.writeHead(status, { 'content-type': 'text/plain', connection: 'close' });
+    res.end(text);
   } catch {
     res.destroy();
   }
@@ -172,11 +206,20 @@ function message(name, reason) {
 /**
  * `name` is used in the log and in refusals. `upstream` ({host, port}): send what
  * is allowed on through that proxy instead of connecting to the site.
+ * `connectTimeoutMs` and `connect` (net.connect's (port, host) form) are for the tests.
  */
 export function createEgressProxy({
   isBlocked = isBlockedAddress, log = console.error, name = 'mcp-browser', upstream: next = null,
+  connectTimeoutMs = CONNECT_TIMEOUT_MS, connect = net.connect,
 } = {}) {
   const refuse = (what, reason) => log(`${name} egress: refused ${what}: ${reason}`);
+  const open = (port, host) => connectWithin(connect, Number(port), host, connectTimeoutMs);
+  // What did not answer: the site, or the upstream proxy on the way to it.
+  const silent = (site) => (next ? `the upstream proxy (on the way to ${site})` : site);
+  const timedOut = (site) => {
+    log(`${name} egress: ${silent(site)} did not accept a connection within ${connectTimeoutMs / 1000} s`);
+    return timedOutText(name, silent(site), connectTimeoutMs);
+  };
 
   // Plain http: an absolute-URI request, forwarded to the checked address.
   async function forward(req, res) {
@@ -213,12 +256,16 @@ export function createEgressProxy({
     for (const h of HOP_BY_HOP) delete headers[h];
     headers.host = url.host;
     const path = url.pathname + url.search;
+    const [host, port] = next ? [next.host, next.port] : [address, url.port || 80];
+    // No agent: each request gets a connection of its own, opened by createConnection.
     const upstream = http.request({
-      ...(next ? { host: next.host, port: next.port, path: `http://${url.host}${path}` }
-        : { host: address, port: url.port || 80, path }),
-      method: req.method, headers, agent: false, setHost: false,
+      host, port, path: next ? `http://${url.host}${path}` : path,
+      method: req.method, headers, setHost: false, createConnection: () => open(port, host),
     }, (up) => relayResponse(up, res, upstream, name));
-    upstream.on('error', () => badGateway(res, name));
+    upstream.on('error', (err) => {
+      if (err.connectTimedOut) badGateway(res, name, 504, timedOut(url.host));
+      else badGateway(res, name);
+    });
     req.on('error', () => upstream.destroy());
     res.on('error', () => upstream.destroy());
     res.on('close', () => upstream.destroy());
@@ -266,16 +313,18 @@ export function createEgressProxy({
       return;
     }
     let connected = false;
-    const upstream = net.connect(target.port, address, () => {
+    const upstream = open(target.port, address);
+    upstream.once('connect', () => {
       connected = true;
       establish();
       if (head && head.length) upstream.write(head);
       upstream.pipe(client);
       client.pipe(upstream);
     });
-    upstream.on('error', () => {
+    upstream.on('error', (err) => {
       if (!connected && client.writable) {
-        client.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+        client.end(err.connectTimedOut ? connectAnswer('504 Gateway Timeout', timedOut(req.url))
+          : connectAnswer('502 Bad Gateway'));
       } else {
         client.destroy();
       }
@@ -287,9 +336,9 @@ export function createEgressProxy({
   function tunnelThrough(authority, client, head, establish) {
     const request = http.request({
       host: next.host, port: next.port, method: 'CONNECT', path: authority,
-      headers: { host: authority }, agent: false,
+      headers: { host: authority }, createConnection: () => open(next.port, next.host),
     });
-    const answer = (status) => client.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+    const answer = (status, text) => client.end(connectAnswer(status, text));
     request.on('connect', (up, socket, early) => {
       socket.on('error', () => client.destroy());
       if (up.statusCode !== 200) {
@@ -297,6 +346,10 @@ export function createEgressProxy({
         if (up.statusCode === 403) {
           refuse(authority, 'the upstream proxy refused it');
           answer('403 Forbidden');
+        } else if (up.statusCode === 504) {
+          // The site did not answer the upstream proxy in time; its own text is not passed on.
+          answer('504 Gateway Timeout', `${name} egress proxy: ${authority} did not accept a connection ` +
+                 'from the upstream proxy in time\n');
         } else {
           answer('502 Bad Gateway');
         }
@@ -318,9 +371,11 @@ export function createEgressProxy({
       up.resume();
       answer('502 Bad Gateway');
     });
-    request.on('error', () => {
-      if (client.writable) answer('502 Bad Gateway');
-      else client.destroy();
+    request.on('error', (err) => {
+      if (!client.writable) client.destroy();
+      // The reason phrase tells a client that sees only the status line (mcp-fetch) whose fault it is.
+      else if (err.connectTimedOut) answer('504 Upstream Proxy Timeout', timedOut(authority));
+      else answer('502 Bad Gateway');
     });
     client.on('close', () => request.destroy());
     request.end();
