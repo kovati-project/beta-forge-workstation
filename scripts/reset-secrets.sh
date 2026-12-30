@@ -8,7 +8,8 @@
 #   - Services are unstable due to a botched secret injection
 #
 # What it does:
-#   1. Checks that Docker answers; if not, nothing is changed.
+#   1. Checks that Docker answers and that docker/.env is not a link; if not, nothing
+#      is changed.
 #   2. Stops all compose stacks, including the profiled GPU services (vLLM,
 #      Kohya, ComfyUI ...) and Caddy. The GPU loadout goes down with them.
 #   3. Copies docker/.env to docker/.env.bak-<timestamp>, then deletes it and
@@ -37,9 +38,10 @@ that answers. Asks "Continue?" and goes on only on y; then:
   - deletes configs/authentik/.env (no copy), configs/postgres/init.sql and
     configs/searxng/settings.yml, with unfinished copies of those two
 /data/ and the docker volumes are kept; it prints the commands that remove them.
-Nothing is deleted when Docker can't be reached, no stack could be stopped, a
-stack is not down after RESET_STOP_TIMEOUT seconds (600), docker/.env can't be
-copied, or the run is interrupted before the deletion (Ctrl-C).
+Nothing is deleted when Docker can't be reached, docker/.env is a link, no stack
+could be stopped, a container of a stopped stack still runs, a stack is not down
+after RESET_STOP_TIMEOUT seconds (600), docker/.env can't be copied, or the run
+is interrupted before the deletion (Ctrl-C).
 Exit status: 0 when done or answered no, also when some stacks did not stop (they
 are named); 130, 143 or 129 when interrupted (Ctrl-C, SIGTERM, SIGHUP); 1 in the
 cases above, when there is no input to read the answer from, a rendered file
@@ -67,23 +69,28 @@ err()  { echo -e "${RED}[✗]${NC} $*" >&2; }
 # shellcheck source=lib/docker-limit.sh
 source "$REPO_ROOT/scripts/lib/docker-limit.sh"
 docker_gave_up() { err "Docker did not answer within $DOCKER_LIMIT s (docker $1)."; }
+# env_file_pending, env_file_pending_note: an unfinished write of docker/.env
+# shellcheck source=lib/env-file.sh
+source "$REPO_ROOT/scripts/lib/env-file.sh"
 # `down` waits for the containers: up to their stop_grace_period (60 s at most), one
 # after the other where they depend on each other. So far more than the other calls.
 STOP_LIMIT=$(wait_seconds "${RESET_STOP_TIMEOUT:-600}" 600 RESET_STOP_TIMEOUT)
 (( STOP_LIMIT > 0 )) || STOP_LIMIT=600
 
-# How far the run came: ask (nothing changed), stop (nothing deleted), delete, finished.
+# How far the run came: ask (nothing changed), stop (nothing deleted), delete,
+# finished (all deleted, or answered no), end (all said).
 PHASE=ask
 PENDING=()
 STOPPED=()
 STOP_FAILED=()
 STOPPING=""        # the stack whose `down` is running
+NONE_STOPPED=0     # every `down` failed
 STAMP=""
 ENV_BACKUP=""      # the copy of docker/.env made by this run
 SECRETS=()         # the files that were there when the deletion began
 
-# On every exit, also by SIGTERM or SIGHUP (bash runs the EXIT trap for those too):
-# say what is where. Writes to stderr only: stdout may be redirected at that moment.
+# On every exit: say what is where. Writes to stderr only: stdout may be redirected at
+# that moment.
 ended_early() {
     set +e
     trap '' INT TERM HUP PIPE      # a second Ctrl-C must not cut this short
@@ -92,23 +99,49 @@ ended_early() {
         ask)
             err "Nothing was changed." ;;
         stop)
-            # whole or not: docker/.env is still there, so this run's copy adds nothing
+            # whole or not: while docker/.env is there, this run's copy adds nothing
             [[ -z "$ENV_BACKUP" || ! -f docker/.env ]] || rm -f -- "$ENV_BACKUP"
             echo "" >&2
-            err "The reset stopped before anything was deleted: docker/.env and the other secrets are unchanged."
+            if [[ -n "$ENV_BACKUP" && -e "$ENV_BACKUP" && ! -f docker/.env ]]; then
+                err "The reset stopped and deleted nothing, but docker/.env is no longer there. Keep this copy: $ENV_BACKUP"
+            else
+                err "The reset stopped before anything was deleted: docker/.env and the other secrets are unchanged."
+            fi
             for f in ${PENDING[@]+"${PENDING[@]}"}; do
                 [[ -e "$f" ]] || renamed+=("docker/.env.bak-$STAMP-write-${f##*.bak-write-}")
             done
             (( ${#renamed[@]} == 0 )) || err "Unfinished copies already renamed (not deleted): ${renamed[*]}"
-            if (( ${#STOPPED[@]} + ${#STOP_FAILED[@]} == 0 )) && [[ -z "$STOPPING" ]]; then
+            if (( NONE_STOPPED )); then
+                err "No service was stopped and nothing was changed."
+            elif (( ${#STOPPED[@]} + ${#STOP_FAILED[@]} == 0 )) && [[ -z "$STOPPING" ]]; then
                 err "No service was stopped."
             else
                 (( ${#STOPPED[@]} == 0 )) || err "Stopped: ${STOPPED[*]}"
                 (( ${#STOP_FAILED[@]} == 0 )) || err "Could not be stopped: ${STOP_FAILED[*]}"
                 [[ -z "$STOPPING" ]] || err "Being stopped at that moment (check with docker ps): $STOPPING"
+            fi
+            # start-all.sh refuses while a write of docker/.env is unfinished
+            if env_file_pending "$REPO_ROOT/docker/.env"; then
+                err "$(env_file_pending_note "$REPO_ROOT/docker/.env")"
+            elif (( ${#STOPPED[@]} == 0 )) && [[ -z "$STOPPING" ]]; then
+                :   # nothing to start again
+            elif (( ${#renamed[@]} > 0 )); then
+                err "Compare docker/.env with the renamed copy before you start the services again."
+            elif [[ ! -f docker/.env ]]; then
+                err "scripts/start-all.sh needs docker/.env to start the services again."
+            else
                 err "Start the services again with: bash scripts/start-all.sh (it starts what a boot starts)"
             fi
-            err "To reset, run this again: bash scripts/reset-secrets.sh" ;;
+            if (( NONE_STOPPED )) && [[ -f docker/.env ]]; then
+                err "If the errors above name docker/.env, repair that line (or the file's permissions), or move"
+                err "the file aside. The moved file still holds the old secrets:"
+                err "  mv -n $(printf '%q %q' "$REPO_ROOT/docker/.env" "$REPO_ROOT/docker/.env.bak-damaged-$(date +%Y%m%d-%H%M%S)")"
+                err "Then run this again: bash scripts/reset-secrets.sh  (other errors have to be fixed first)"
+            elif (( NONE_STOPPED )); then
+                err "Fix what the errors above say, then run this again: bash scripts/reset-secrets.sh"
+            else
+                err "To reset, run this again: bash scripts/reset-secrets.sh"
+            fi ;;
         delete)
             for f in ${SECRETS[@]+"${SECRETS[@]}"}; do
                 if [[ -e "$f" || -L "$f" ]]; then left+=("$f"); else gone+=("$f"); fi
@@ -119,9 +152,24 @@ ended_early() {
             (( ${#left[@]} == 0 )) || err "Still there: ${left[*]}"
             [[ -z "$ENV_BACKUP" ]] || err "The copy of the old docker/.env: $ENV_BACKUP"
             err "Run this again to finish: bash scripts/reset-secrets.sh" ;;
+        finished)
+            [[ -z "$ENV_BACKUP" ]] || err "The old docker/.env is kept as $ENV_BACKUP" ;;
     esac
 }
 trap ended_early EXIT
+# Trapped, not left to the EXIT trap: bash can die of an untrapped SIGHUP or SIGTERM
+# without running it (seen inside $( ... 2>/dev/null) and around a child). A signal to
+# this process alone then waits for the docker call that runs.
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
+# `rm` would remove the link only and leave the secrets where it points.
+if [[ -L docker/.env ]]; then
+    err "docker/.env is a link to $(readlink -m -- "$REPO_ROOT/docker/.env" || readlink -- docker/.env)"
+    err "This script would remove only the link and leave what it points to. Put the file itself"
+    err "in place of the link (or remove the link, if its target is gone), then run this again."
+    exit 1
+fi
 
 # Without Docker the stacks stay up with the old secrets: ask it before anything else.
 if ! type -P docker >/dev/null; then
@@ -185,15 +233,30 @@ for f in docker/compose.webui.yml \
 done
 # One stack that fails is reported and the reset goes on. A Docker that stopped
 # nothing, or no longer answers, must not lead to the deletion.
-if (( ${#STOP_FAILED[@]} > 0 )); then
-    if (( ${#STOPPED[@]} == 0 )); then
-        err "No stack could be stopped (see the errors above)."
-        exit 1
-    fi
-    if ! docker ps -q >/dev/null; then
-        err "Docker can no longer be reached (see above)."
-        exit 1
-    fi
+if (( ${#STOP_FAILED[@]} > 0 && ${#STOPPED[@]} == 0 )); then
+    NONE_STOPPED=1
+    err "No stack could be stopped (see the errors above)."
+    exit 1
+fi
+# `down` can end well and leave containers up: a COMPOSE_PROJECT_NAME line that docker/.env
+# had when they were started, and has no more, makes it look for another project. So
+# look for what still runs from the stopped stacks. This also asks Docker again.
+format='{{.Names}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}'
+if ! running=$(docker ps --format "$format"); then
+    err "Docker can no longer be reached (see above)."
+    exit 1
+fi
+LEFT=()
+while IFS='|' read -r name dir files; do
+    [[ -n "$dir" && "$dir" -ef docker ]] || continue    # not started from this checkout
+    for f in ${STOPPED[@]+"${STOPPED[@]}"}; do
+        [[ ",$files," != *"/${f##*/},"* ]] || { LEFT+=("$name"); break; }
+    done
+done <<<"$running"
+if (( ${#LEFT[@]} > 0 )); then
+    err "Still running, although their stack was reported stopped: ${LEFT[*]}"
+    err "Stop them first (docker stop ${LEFT[*]}), then run this again."
+    exit 1
 fi
 echo ""
 
@@ -207,9 +270,11 @@ echo ""
 # GHCR_TOKEN, VLLM_TAG ...).
 STAMP=$(date +%Y%m%d-%H%M%S)
 if [[ -f docker/.env ]]; then
-    # a name no earlier run used: an early end removes this copy and no other
-    ENV_BACKUP="docker/.env.bak-$STAMP"
-    [[ ! -e "$ENV_BACKUP" ]] || ENV_BACKUP="$ENV_BACKUP-$$"
+    # A name no earlier run used: an early end removes ENV_BACKUP. So it gets the final
+    # name in one step, never that of an earlier copy.
+    name="docker/.env.bak-$STAMP"
+    [[ ! -e "$name" ]] || name="$name-$$"
+    ENV_BACKUP=$name
     if ! ( umask 077; cp -p docker/.env "$ENV_BACKUP" && chmod 600 "$ENV_BACKUP" \
             && cmp -s docker/.env "$ENV_BACKUP" ); then
         err "Could not make a complete copy of docker/.env. If the disk is full, free space, then run this again."
@@ -338,4 +403,5 @@ if [[ -n "$ENV_BACKUP" ]] && (( ${#NOT_REMOVED[@]} == 0 )); then
     echo "then you can delete the copy."
     echo ""
 fi
+PHASE=end
 (( ${#NOT_REMOVED[@]} == 0 )) || exit 1
