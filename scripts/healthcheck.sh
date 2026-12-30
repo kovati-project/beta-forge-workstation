@@ -302,7 +302,10 @@ check_overseer() {
     else
         echo -e "  ${GREEN}✓${NC} $name"
         HEALTHY=$(( HEALTHY + 1 ))
-        if grep -Eq '"openhands": ?false' <<<"$body"; then
+        if grep -Eq '"problems": ?\[[^]]*database cannot be' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer's database cannot be read or written: tasks stand still until it can (check the disk; docker logs openhands-overseer)"
+            WARNINGS=$(( WARNINGS + 1 ))
+        elif grep -Eq '"openhands": ?false' <<<"$body"; then
             echo -e "  ${YELLOW}⚠${NC} The overseer cannot reach OpenHands: no task can start until it can"
             WARNINGS=$(( WARNINGS + 1 ))
         elif grep -Eq '"problems": ?\["' <<<"$body"; then
