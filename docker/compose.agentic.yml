@@ -714,6 +714,78 @@ services:
       - node
       - /usr/local/lib/node_modules/@modelcontextprotocol/server-filesystem/dist/limited.mjs
       - /data
+    # A real call through the proxy to the server behind it, so a server that
+    # hangs shows as unhealthy in `docker ps` (the proxy alone would still accept
+    # connections). Nothing restarts an unhealthy container: that is not decided.
+    # mcp-fetch and mcp-code-exec run the same script (the anchor).
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -I
+        - -c
+        - &mcp-healthcheck-py |
+          # initialize, then tools/list, with this container's token; exit 1
+          # unless the tools come back within 8 s (under the timeout). argv[1]: the port.
+          import http.client, json, os, sys, threading
+
+          PORT, LIMIT = int(sys.argv[1]), 8
+          HEADERS = {"Authorization": "Bearer " + os.environ.get("MCP_AUTH_TOKEN", "").strip(),
+                     "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+          tools = []
+
+
+          def post(message, session=None):
+              conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=LIMIT)
+              conn.request("POST", "/mcp", json.dumps(message),
+                           dict(HEADERS, **({"Mcp-Session-Id": session} if session else {})))
+              response = conn.getresponse()
+              if response.status // 100 != 2:
+                  raise RuntimeError("%s: HTTP %d" % (message["method"], response.status))
+              if "id" not in message:
+                  return response, None
+              if "json" in response.getheader("Content-Type", ""):
+                  return response, json.loads(response.read())
+              for line in response:                    # an SSE stream: the answer to this id
+                  if line.startswith(b"data:") and json.loads(line[5:]).get("id") == message["id"]:
+                      return response, json.loads(line[5:])
+              raise RuntimeError("%s: no answer" % message["method"])
+
+
+          def check():
+              response, _ = post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                  "protocolVersion": "2025-03-26", "capabilities": {},
+                  "clientInfo": {"name": "healthcheck", "version": "1"}}})
+              session = response.getheader("Mcp-Session-Id")
+              post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+              _, reply = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session)
+              if not reply.get("result", {}).get("tools"):
+                  raise RuntimeError("tools/list: %.200s" % json.dumps(reply))
+              tools.extend(reply["result"]["tools"])
+              if session:                              # it was only a check: end the session
+                  conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
+                  conn.request("DELETE", "/mcp", headers=dict(HEADERS, **{"Mcp-Session-Id": session}))
+                  conn.getresponse().read()
+
+
+          def run():
+              try:
+                  check()
+              except Exception as err:
+                  print("mcp healthcheck:", err)
+
+
+          thread = threading.Thread(target=run, daemon=True)
+          thread.start()
+          thread.join(LIMIT)
+          print("ok: %d tools" % len(tools) if tools else "no tools/list answer within %d s" % LIMIT)
+          sys.stdout.flush()
+          os._exit(0 if tools else 1)
+        - "3100"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     mem_limit: 256m
@@ -762,6 +834,13 @@ services:
       - /opt/mcp-fetch/fetch_limits.py
       # its only way out; egress_guard.py allows this one private address
       - --proxy-url=http://mcp-egress:3128
+    # The check of mcp-filesystem: tools/list through the proxy, on this port.
+    healthcheck:
+      test: [CMD, python3, -I, -c, *mcp-healthcheck-py, "3103"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]
     mem_limit: 512m
@@ -776,9 +855,9 @@ services:
     # The same entry point runs the egress filter (#272) on 127.0.0.1:3104 and
     # appends --proxy-server/--proxy-bypass/--config after these options, so
     # Chromium only reaches public addresses, WebRTC included (do not add --config
-    # here: it refuses to start); the -egress4 tag makes an older image rebuild.
+    # here: it refuses to start); the -egress5 tag makes an older image rebuild.
     build: ./mcp/browser
-    image: kovati/mcp-browser:v0.0.83-auth2-egress4
+    image: kovati/mcp-browser:v0.0.83-auth2-egress5
     container_name: mcp-browser
     restart: unless-stopped
     depends_on: *mcp-gateway
@@ -808,6 +887,71 @@ services:
       - --isolated
       - --allowed-hosts=mcp-browser:3101,localhost:3101,127.0.0.1:3101
       - --output-dir=/tmp/playwright-output
+    # tools/list through the auth proxy to Playwright MCP, as for mcp-filesystem.
+    # Host 127.0.0.1:3101 is in --allowed-hosts above.
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - |
+          // The check of mcp-filesystem above, in node (this image has no python).
+          const port = Number(process.argv[1]), limit = 8000;
+          const url = 'http://127.0.0.1:' + port + '/mcp';
+          const headers = { authorization: 'Bearer ' + (process.env.MCP_AUTH_TOKEN || '').trim(),
+                            'content-type': 'application/json', accept: 'application/json, text/event-stream' };
+          setTimeout(() => {
+            console.log('no tools/list answer within ' + limit / 1000 + ' s');
+            process.exit(1);
+          }, limit);
+
+          async function post(message, session) {
+            const res = await fetch(url, { method: 'POST', body: JSON.stringify(message),
+                                           headers: session ? { ...headers, 'mcp-session-id': session } : headers });
+            if (!res.ok) throw new Error(message.method + ': HTTP ' + res.status);
+            if (message.id === undefined) {
+              await res.body?.cancel();
+              return [res, null];
+            }
+            if ((res.headers.get('content-type') || '').includes('json')) return [res, await res.json()];
+            let buffer = '';
+            for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+              buffer += chunk;                         // an SSE stream: the answer to this id
+              let end;
+              while ((end = buffer.indexOf('\n')) >= 0) {
+                const line = buffer.slice(0, end).trim();
+                buffer = buffer.slice(end + 1);
+                if (line.startsWith('data:') && JSON.parse(line.slice(5)).id === message.id) {
+                  return [res, JSON.parse(line.slice(5))];
+                }
+              }
+            }
+            throw new Error(message.method + ': no answer');
+          }
+
+          (async () => {
+            const [res] = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+              protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'healthcheck', version: '1' } } });
+            const session = res.headers.get('mcp-session-id');
+            await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, session);
+            const [, reply] = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, session);
+            const tools = reply.result?.tools ?? [];
+            if (!tools.length) throw new Error('tools/list: ' + JSON.stringify(reply).slice(0, 200));
+            if (session) {                             // it was only a check: end the session
+              await fetch(url, { method: 'DELETE', headers: { ...headers, 'mcp-session-id': session },
+                                 signal: AbortSignal.timeout(2000) }).catch(() => {});
+            }
+            console.log('ok: ' + tools.length + ' tools');
+            process.exit(0);
+          })().catch((err) => {
+            console.log('mcp healthcheck: ' + err.message);
+            process.exit(1);
+          });
+        - "3101"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     read_only: true
     tmpfs:
       - /tmp:size=256m
@@ -858,7 +1002,7 @@ services:
       context: ./mcp
       dockerfile: gateway/Dockerfile
       target: egress
-    image: kovati/mcp-egress:2
+    image: kovati/mcp-egress:3
     container_name: mcp-egress
     restart: unless-stopped
     networks:
@@ -905,6 +1049,14 @@ services:
       - MCP_AUTH_TOKEN=${MCP_CODE_EXEC_TOKEN:-${MCP_AUTH_TOKEN}}
       - MCP_LEGACY_TOKEN=${MCP_AUTH_TOKEN}
       - MCP_ACCEPT_LEGACY_TOKEN=${MCP_ACCEPT_LEGACY_TOKEN:-1}
+    # The check of mcp-filesystem: tools/list from server.py itself (no proxy here),
+    # so a server that stops answering shows as unhealthy.
+    healthcheck:
+      test: [CMD, python3, -I, -c, *mcp-healthcheck-py, "3102"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     read_only: true
     tmpfs:
       - /tmp:size=16m,uid=10001,gid=10001,mode=0700
