@@ -364,6 +364,29 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   is not restarted: check the OpenHands UI and its settings before you restart it.
 - Logs: `docker logs -f openhands-overseer`.
 
+### When a conversation stops without saying so
+
+An OpenHands that closes a conversation writes a last `stopped` event, and the overseer sees
+it. One that is killed (a crash, out of memory, a `docker stop` that ran out of time) writes
+none: the log still ends with the agent working, the conversation reads `STOPPED`, and nothing
+starts it again.
+
+- When a working agent has written no new event for about a minute, the overseer asks for the
+  conversation's status, at most about once a minute (every third poll, if that is longer).
+  A command that runs for a long time is quiet too; its conversation reads `RUNNING`, and
+  nothing happens.
+- If it reads `STOPPED`, `ARCHIVED` or `ERROR`, or OpenHands no longer has it, the events are
+  read once more. With nothing new, and the same answer about a minute later, the run ends as
+  `stopped`, `OpenHands closed the conversation`. No review is bought in between, and one
+  that is out is cancelled. The report does not read the workspace (see "The report").
+- An answer without a status, which OpenHands also gives when it fails to build one, is not
+  taken for closed. A request that fails, or takes more than 5 seconds, is made again later
+  and does not add up to failing the task.
+- A conversation that is still starting is left alone. So is an idle agent (its review comes
+  as usual), a run with a message being delivered, and a paused one, whose conversation is
+  asked after at every poll as before.
+- Submit the task again if it is still wanted. `/workspace` is as the agent left it.
+
 ### When a message or an escalation does not get through
 
 This is about a `steer`, a nudge, the message that ends a pause, and an escalation.

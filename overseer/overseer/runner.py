@@ -45,6 +45,10 @@ RESUME = "The review is done. Go on with your task."
 NOT_PAUSED = "the agent did not pause, and it cannot be reviewed"
 START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
 CLOSED = ("STOPPED", "ARCHIVED", "ERROR")  # conversation statuses: no agent runs, no message is taken
+# A working agent that has written no event for this long is asked after, and no more
+# often than this; an answer is waited for no longer than STATUS_TIMEOUT.
+QUIET_SECONDS = 60
+STATUS_TIMEOUT = 5
 # OpenHands errors (timeouts, restarts, 5xx) while watching: back off, and fail
 # the task only after this many polls in a row have failed.
 MAX_OPENHANDS_ERRORS = 5
@@ -720,6 +724,9 @@ class TaskRun:
         self.db_failed: float | None = None
         self.reviewed_state: str | None = None
         self.last_review = self.last_activity = 0.0
+        self.heard = 0.0         # when the last new event came (at first: the watch began)
+        self.status_asked = 0.0  # when a quiet agent was last asked after
+        self.seen_closed: str | None = None  # ... and its conversation read as closed, once
         # After a message to the agent, its state flips back to running a few
         # seconds later; don't treat the stale idle state as a new stop.
         self.grace_until = 0.0
@@ -1117,7 +1124,7 @@ class TaskRun:
 
     async def _watch(self) -> None:
         cfg, ov = self.cfg, self.ov
-        self.last_review = self.last_activity = self.reviewed_at = ov.clock()
+        self.last_review = self.last_activity = self.reviewed_at = self.heard = ov.clock()
         delay = cfg.poll_seconds
 
         while True:
@@ -1192,6 +1199,7 @@ class TaskRun:
             scan(new, self.sig)
             self.flagged.add(self.sig.risky[flagged:])
             self.pending.extend(new)
+            self.heard, self.seen_closed = now, None
             if not all(map(is_pause, new)):
                 self.last_activity = now
             self.seen_id = new[-1]["id"]
@@ -1265,12 +1273,15 @@ class TaskRun:
                             "limit", stop_conversation=True)
             return True
 
+        if await self._closed_unannounced(t, now):
+            return True
+
         await self._pause_if_due(now)
         if self.delivery:  # a decision that is kept: no review is bought meanwhile
             if not self._outdated():
                 return now >= self.retry_after and await self._retry(now)
             await self._give_up("discarded", "the agent did more meanwhile, so it is reviewed again")
-        if self.review:  # one is out already
+        if self.review or self.seen_closed == cid:  # one is out, or there may be no agent to review
             return False
 
         idle = self.sig.agent_state in IDLE_STATES
@@ -1613,9 +1624,45 @@ class TaskRun:
             self.pause_recorded = True
         return False
 
-    async def _status(self, cid: str) -> str:
+    async def _closed_unannounced(self, t: dict, now: float) -> bool:
+        """An OpenHands that is killed writes no last event: the log ends in `running`, the
+        conversation reads STOPPED because its session was only in memory, and nothing starts
+        it again. So a working agent that is quiet is asked after. True when the run has ended.
+        (A paused run is asked after at every poll, and a delivery finds this out itself.)"""
+        cid = t["conversation"]
+        if self.delivery or self.paused_since is not None or self.sig.agent_state in IDLE_STATES:
+            self.seen_closed = None
+            return False
+        # Three polls apart at least: a request that fails cuts its poll short, and the one
+        # that follows the backoff (two intervals) must get to the reviews again.
+        every = max(QUIET_SECONDS, 3 * self.cfg.poll_seconds)
+        if now - self.heard < QUIET_SECONDS or now - self.status_asked < every:
+            return False
+        self.status_asked = now
+        # The events were just read, so no run of failures goes on: what fails from here is
+        # backed off from as any OpenHands error, and does not end the task by itself.
+        self.oh_errors = 0
+        try:
+            async with asyncio.timeout(STATUS_TIMEOUT):  # a stop is not held up for long
+                status = await self._status(cid, unsaid="")
+        except TimeoutError:
+            raise httpx.ReadTimeout("no status of the conversation in time") from None
+        if status not in CLOSED:  # STARTING, RUNNING (a long command is quiet too) or not said
+            self.seen_closed = None
+            return False
+        seen = self.seen_id
+        await self._fetch(t, now)  # a last event may have arrived
+        if self.seen_id != seen:
+            return False
+        if self.seen_closed != cid:  # once may be a moment's: it is asked again a minute on
+            self.seen_closed = cid
+            return False
+        await self._end("stopped", "OpenHands closed the conversation", "limit", stop_conversation=True)
+        return True
+
+    async def _status(self, cid: str, unsaid: str = "STOPPED") -> str:
         """The conversation's status; one that OpenHands does not have is STOPPED. Notes
-        whether OpenHands said that it is closed."""
+        whether OpenHands said that it is closed. `unsaid` is for an answer without a status."""
         try:
             info = await self.oh.conversation(cid)
         except httpx.HTTPStatusError as e:
@@ -1625,8 +1672,8 @@ class TaskRun:
             return "STOPPED"
         # null: no such conversation, or one that 0.59 failed to say anything about.
         if not info:
-            return "STOPPED"
-        status = info.get("status", "STOPPED")
+            return unsaid
+        status = info.get("status", unsaid)
         if info.get("status") in CLOSED:
             self.closed = cid
         elif self.closed == cid:  # started again from elsewhere
