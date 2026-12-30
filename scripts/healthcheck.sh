@@ -274,7 +274,8 @@ in_running_services() {
 #                   cannot reach OpenHands, so no task can start)
 #   not running  -> a failure when the token is set, otherwise skipped; also
 #                   skipped when OpenHands, which it needs, is in DISABLED_SERVICES
-# The token itself is only tested for presence, never printed.
+# The token itself is only tested for presence, never printed. Its Docker healthcheck
+# is judged here, so check_docker_health leaves it out.
 check_overseer() {
     local name="OpenHands overseer (:3004)" body health
     if ! container_running openhands-overseer; then
@@ -297,10 +298,14 @@ check_overseer() {
         echo -e "  ${RED}✗${NC} $name (/health does not answer)"
         UNHEALTHY=$(( UNHEALTHY + 1 ))
     elif [ "$health" = unhealthy ]; then
-        echo -e "  ${RED}✗${NC} $name (Docker healthcheck: unhealthy; docker logs openhands-overseer)"
+        echo -e "  ${RED}✗${NC} $name (Docker healthcheck: unhealthy; see: docker logs --tail 50 openhands-overseer)"
         UNHEALTHY=$(( UNHEALTHY + 1 ))
     else
-        echo -e "  ${GREEN}✓${NC} $name"
+        if [ "$health" = starting ]; then   # as check_docker_health: not a failure
+            echo -e "  ${GREEN}✓${NC} $name (Docker healthcheck: still starting)"
+        else
+            echo -e "  ${GREEN}✓${NC} $name"
+        fi
         HEALTHY=$(( HEALTHY + 1 ))
         if grep -Eq '"problems": ?\[[^]]*database cannot be' <<<"$body"; then
             echo -e "  ${YELLOW}⚠${NC} The overseer's database cannot be read or written: tasks stand still until it can (check the disk; docker logs openhands-overseer)"
@@ -316,6 +321,37 @@ check_overseer() {
             WARNINGS=$(( WARNINGS + 1 ))
         fi
     fi
+}
+
+# Every running container with a Docker healthcheck (MCP servers report "unhealthy"
+# when they hang, #1055): "unhealthy" is a failure, named with where to look;
+# "starting" is a neutral line (it turns into healthy or unhealthy by itself); one
+# without a healthcheck is left to the checks above. Only reads: nothing is restarted.
+# The overseer is judged by check_overseer, so it is not counted again here.
+# A `docker ps` that fails at once is a neutral line: the checks above say what is down.
+check_docker_health() {
+    local names line name health ok=0
+    if ! names=$(docker ps --format '{{.Names}}' 2>/dev/null); then
+        echo -e "  ${YELLOW}◇${NC} Containers could not be listed (docker ps failed)"
+        return 0
+    fi
+    names=$(grep -vx 'openhands-overseer' <<<"$names" | grep -v '^$')
+    [ -n "$names" ] || { echo -e "  ${YELLOW}◇${NC} No other running containers"; return 0; }
+    # One call for all of them. A container gone since `docker ps` makes it fail, but
+    # the others are still printed.
+    # shellcheck disable=SC2086  # names are words
+    while read -r name health; do
+        name=${name#/}
+        case "$health" in
+            unhealthy)
+                echo -e "  ${RED}✗${NC} $name (Docker healthcheck: unhealthy; see: docker logs --tail 50 $name)"
+                UNHEALTHY=$(( UNHEALTHY + 1 )) ;;
+            starting)
+                echo -e "  ${YELLOW}◇${NC} $name (Docker healthcheck: still starting)" ;;
+            healthy) ok=$(( ok + 1 )) ;;
+        esac
+    done < <(docker inspect -f '{{.Name}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' $names 2>/dev/null)
+    echo -e "  ${GREEN}✓${NC} $ok container(s) report healthy"
 }
 
 check_command() {
@@ -856,6 +892,11 @@ if ! container_running langfuse && ! service_disabled langfuse \
 else
     check_optional "Langfuse" langfuse "http://localhost:3002" "200|307"
 fi
+
+# 10b. Docker's own healthchecks, for every running container that has one
+echo ""
+echo -e "${BLUE}Docker Healthchecks:${NC}"
+check_docker_health
 
 # Unclaimed apps and the open API
 echo ""
