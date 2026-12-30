@@ -157,34 +157,27 @@ def test_a_changed_reason_is_reported(schedule, restart):
     assert _whys(schedule) == ["entry number 2 cannot be used", "entry number 3 cannot be used"]
 
 
-def test_alternating_reasons_do_not_fill_the_feed(schedule, monkeypatch):
-    import time
-    start, later = time.time(), [0]
-    monkeypatch.setattr(time, "time", lambda: start + later[0])
-
-    def passes(*positions):
-        for position in positions:
-            schedule.path.write_text(_bad_at(position))
-            schedule.main.load_schedule()
-
-    passes(2, 3, 2, 3, 2, 3)
-    assert len(_feed(schedule)) == 2
-    later[0] = 3700             # the older reason is news again, once
-    passes(2, 2, 3, 2, 3)
-    assert _whys(schedule)[2:] == ["entry number 2 cannot be used", "entry number 3 cannot be used"]
-
-
-def test_the_same_reason_is_not_repeated_after_hours(schedule, monkeypatch):
-    import time
-    schedule.path.write_text("[{")
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_read_that_flaps_leaves_the_named_entry(schedule, monkeypatch, restart):
+    schedule.path.write_text(_bad_at(2))
     schedule.main.load_schedule()
-    later = time.time() + 86400
-    monkeypatch.setattr(time, "time", lambda: later)
-    schedule.main.load_schedule()
-    assert len(_feed(schedule)) == 1
+    for _ in range(3):
+        _fail_reads(monkeypatch, schedule.path, 1)
+        schedule.main.load_schedule()
+        if restart:
+            _restart(schedule)
+        schedule.main.load_schedule()
+    assert _whys(schedule) == ["entry number 2 cannot be used"]
 
 
-def test_a_new_trouble_is_reported_within_the_hour(schedule):
+def test_a_reason_that_comes_back_is_the_newest_line(schedule):
+    for position in (2, 3, 2):
+        schedule.path.write_text(_bad_at(position))
+        schedule.main.load_schedule()
+    assert _whys(schedule) == [f"entry number {n} cannot be used" for n in (2, 3, 2)]
+
+
+def test_a_new_trouble_is_reported_again(schedule):
     for content in ("[{", "[]", "[{"):
         schedule.path.write_text(content)
         schedule.main.load_schedule()

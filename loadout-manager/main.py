@@ -2273,16 +2273,15 @@ def _schedule_trouble_reported() -> bool:
 
 
 def _report_schedule_trouble(why: str) -> None:
-    """Tell the feed, unless its last line about this trouble says the same. A
-    reason already given within the hour is not repeated either: a failing disk
-    could otherwise alternate between two of them on every pass."""
+    """Tell the feed, unless its last line about the file says the same. A read
+    that fails after another reason was given adds nothing: a failing disk can
+    alternate the two on every pass."""
     text = (f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs until it is "
             "fixed, and it is not changed")
-    for age, line in enumerate(_schedule_lines()):
-        if not line["detail"].startswith(_SCHEDULE_UNUSABLE):
-            break                       # an earlier trouble
-        if line["detail"] == text and (not age or time.time() - line["ts"] < 3600):
-            return
+    lines = _schedule_lines()
+    last = lines[0]["detail"] if lines else ""
+    if last == text or (why == "it cannot be read" and last.startswith(_SCHEDULE_UNUSABLE)):
+        return
     log_event("loadout", text)
 
 

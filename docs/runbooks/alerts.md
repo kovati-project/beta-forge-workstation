@@ -739,6 +739,11 @@ sudo jq . /data/loadout-manager/schedule.json
 docker logs --since 1h loadout-manager 2>&1 | grep 'schedule file' | tail -5
 ```
 
+Keep the damaged file before you change it:
+```bash
+sudo cp -pn /data/loadout-manager/schedule.json /data/loadout-manager/schedule.json.damaged
+```
+
 **Causes and fix:**
 - `entry number N cannot be used`: the Nth entry (counted from 1) has no `id`,
   `profile` or `time` as text, has `days` that is not a list, or holds a value the
@@ -747,25 +752,24 @@ docker logs --since 1h loadout-manager 2>&1 | grep 'schedule file' | tail -5
   holds something else than a list. Repair it, or take it from a backup (below).
 - `it cannot be read`: the host or the permissions. `ls -l`, `dmesg`, free space.
 
-Keep the damaged file before you change it:
-```bash
-sudo cp -p /data/loadout-manager/schedule.json /data/loadout-manager/schedule.json.damaged
-```
-
 To take only this file from a backup, pick a run from before the damage:
 ```bash
 sudo ls /data/backups
 RUN=YYYYmmdd-HHMMSS      # one of the names listed
 sudo tar xzOf /data/backups/$RUN/loadout-manager.tar.gz ./schedule.json > ~/schedule.json
-jq . ~/schedule.json     # must show the entries you expect
+jq . ~/schedule.json     # look: are these the entries you expect?
 ```
-Copy it into place only if it does. `cp` onto the existing file keeps its owner
-and mode:
+If they are, copy it into place. The chain stops before the copy if the
+extraction left no entries, and `cp` onto the existing file keeps its owner and
+mode:
 ```bash
-sudo cp ~/schedule.json /data/loadout-manager/schedule.json
-rm ~/schedule.json
+test -s ~/schedule.json && jq -e 'type == "array" and length > 0' ~/schedule.json \
+  && sudo cp ~/schedule.json /data/loadout-manager/schedule.json && rm ~/schedule.json
 ```
 The entries are as they were at that run: remove any that you have deleted since.
+If the Activity feed already said that the file can be used again and the entries
+are wrong, run `docker restart loadout-manager` after copying (not while `/status`
+shows a switch running): a file it has read is not read again.
 
 The file is read again about every 30 seconds, so a repaired one needs no restart:
 the Activity feed then says it can be used again, and the alert resolves. To start
