@@ -1,0 +1,1 @@
+- `mcp-fetch` and `mcp-filesystem`: a client that cancels a call just as its result is ready keeps its session. Before, it sometimes had to connect again.

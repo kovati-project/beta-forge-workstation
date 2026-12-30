@@ -19,6 +19,7 @@ import time
 import types
 import urllib.error
 import urllib.request
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -196,10 +197,14 @@ def entry(monkeypatch):
     import mcp_proxy.mcp_server
     from mcp.client.session import ClientSession
     from mcp.server.streamable_http import StreamableHTTPServerTransport
+    from mcp.shared.session import RequestResponder
+    monkeypatch.setattr(RequestResponder, "respond", RequestResponder.respond)
+    monkeypatch.setattr(RequestResponder, "__exit__", RequestResponder.__exit__)
     monkeypatch.setattr(mcp_proxy.mcp_server, "Starlette", mcp_proxy.mcp_server.Starlette)
     monkeypatch.setattr(StreamableHTTPServerTransport, "connect", StreamableHTTPServerTransport.connect)
     monkeypatch.setattr(ClientSession, "_handle_response", ClientSession._handle_response)
     monkeypatch.setenv("MCP_AUTH_TOKEN", TOKEN)
+    monkeypatch.setenv("MCP_LEGACY_TOKEN", "")
     monkeypatch.syspath_prepend(str(COMMON))
     spec = importlib.util.spec_from_file_location("entry_point_under_test", ENTRY)
     module = importlib.util.module_from_spec(spec)
@@ -254,8 +259,9 @@ def test_a_call_cancelled_as_its_answer_arrives_does_not_stop_the_others(entry):
         async def server():
             async for message in from_client:
                 answering.set()
-                await to_client.send(entry.SessionMessage(entry.JSONRPCMessage(
-                    entry.JSONRPCResponse(jsonrpc="2.0", id=message.message.root.id, result={}))))
+                with contextlib.suppress(anyio.BrokenResourceError):        # the client has stopped reading
+                    await to_client.send(entry.SessionMessage(entry.JSONRPCMessage(
+                        entry.JSONRPCResponse(jsonrpc="2.0", id=message.message.root.id, result={}))))
 
         async def first(scope):
             with scope:
@@ -280,6 +286,67 @@ def test_a_call_cancelled_as_its_answer_arrives_does_not_stop_the_others(entry):
         return True
 
     assert [steps for steps in range(10) if not asyncio.run(connection_survives(steps))] == []
+
+
+def test_a_call_cancelled_once_its_result_is_there_does_not_end_the_session(entry):
+    """The cancel comes up to 9 steps of the event loop before or after the result."""
+    import anyio
+    from mcp.types import JSONRPCMessage
+    from mcp.server.lowlevel import Server
+
+    async def answers(steps):
+        to_server, requests = anyio.create_memory_object_stream(0)
+        replies, from_server = anyio.create_memory_object_stream(0)
+        started, result = anyio.Event(), anyio.Event()
+        server, seen = Server("test"), []
+
+        @server.list_tools()
+        async def tools():
+            started.set()
+            await result.wait()
+            return []
+
+        async def send(**message):
+            await to_server.send(entry.SessionMessage(JSONRPCMessage.model_validate({"jsonrpc": "2.0", **message})))
+
+        async def read():
+            async for message in from_server:
+                seen.append(message.message.root.id)
+
+        async def cancel():
+            await send(method="notifications/cancelled", params={"requestId": 1})
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(read)
+            group.start_soon(partial(server.run, requests, replies, server.create_initialization_options(),
+                                     stateless=True))
+            await send(id=1, method="tools/list")
+            await started.wait()
+            if steps < 0:
+                group.start_soon(cancel)
+            else:
+                result.set()
+            for _ in range(abs(steps)):
+                await asyncio.sleep(0)
+            if steps < 0:
+                result.set()
+            else:
+                await cancel()
+            await send(id=2, method="ping")
+            with anyio.move_on_after(2):
+                while 2 not in seen:
+                    await anyio.sleep(0.001)
+            group.cancel_scope.cancel()
+        return seen
+
+    async def attempt(steps):
+        try:
+            return await answers(steps)
+        except Exception as error:
+            return [type(error).__name__]
+
+    results = {steps: asyncio.run(attempt(steps)) for steps in range(-9, 10)}
+    assert {steps: seen for steps, seen in results.items() if sorted(seen) != [1, 2]} == {}
 
 
 def test_without_the_token_the_mcp_client_cannot_connect(proxy):
