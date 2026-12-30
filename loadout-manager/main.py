@@ -62,7 +62,7 @@ from api import restart_busy
 from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
-from api.activity import log_event
+from api.activity import activity_log, log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
 # environment; hand it this module rather than let it import one by name.
@@ -1313,6 +1313,8 @@ def list_loadouts():
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
             "custom": bool(p.get("custom")),
+            # For PUT /loadouts/{name}; custom loadouts only.
+            **({"version": p["version"]} if p.get("version") else {}),
             # Why its vLLM services would find no model (slot links); [] if none.
             "model_warnings": models_api.slot_warnings(p.get("services") or []),
         }
@@ -1532,7 +1534,8 @@ def _loadout_catalog() -> Dict[str, Dict]:
         raise HTTPException(503, "Cannot read the managed compose files; see the loadout-manager log")
 
 
-def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
+def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str,
+                   version: Optional[str] = None) -> Dict:
     """Create/update/delete a custom loadout. Raises HTTPException."""
     builtins = load_builtin_profiles()
     # An unusable entry keeps its name; deleting a custom loadout of that name is allowed.
@@ -1553,13 +1556,16 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,
-            switch_steps.MANAGED_COMPOSE_FILES)
+            switch_steps.MANAGED_COMPOSE_FILES, version=version)
     except custom_loadouts.LoadoutError as e:
         raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
     except FileExistsError:
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
+    except custom_loadouts.Changed:
+        raise HTTPException(409, {"message": f"'{name}' has been changed since it was opened, "
+                                             f"so nothing was saved", "code": "changed"})
     except custom_loadouts.Unreadable as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
         raise HTTPException(503, str(e))
@@ -1589,6 +1595,8 @@ def loadout_catalog():
         "skipped": {**custom_loadouts.skipped(),
                     **{f"service {n}": e["unusable"]
                        for n, e in catalog.items() if "unusable" in e}},
+        # About the custom loadouts file; nothing here is left out.
+        "notes": custom_loadouts.notes(),
     }
 
 
@@ -1603,8 +1611,10 @@ def create_loadout(body: Dict):
 
 @app.put("/loadouts/{name}")
 def update_loadout(name: str, body: Dict):
-    spec = {k: v for k, v in body.items() if k != "name"}
-    return _write_loadout("update", name, spec, actor="user")
+    """``version`` (optional): the one GET /loadouts gave. A loadout changed since
+    then is not saved over (409, code "changed"); without it, the last save wins."""
+    spec = {k: v for k, v in body.items() if k not in ("name", "version")}
+    return _write_loadout("update", name, spec, actor="user", version=body.get("version"))
 
 
 @app.delete("/loadouts/{name}")
@@ -2034,6 +2044,11 @@ def render_metrics() -> str:
            [] if _scheduled_switch_last_failure is None
            else [({}, _scheduled_switch_last_failure)])
 
+    metric("loadout_schedule_file_usable",
+           "0 while the schedule file cannot be used, so no scheduled switch runs "
+           "(alert ScheduleFileUnusable), else 1.",
+           [({}, int(not _schedule_unreadable))])
+
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
     metric("loadout_backup_data_available",
@@ -2253,22 +2268,61 @@ def _is_schedule_entry(entry) -> bool:
     return True
 
 
+_SCHEDULE_UNUSABLE = "the switch schedule file cannot be used"
+
+
+def _schedule_lines() -> list:
+    """The Activity feed's entries about the schedule file, newest first. The
+    feed outlives restarts, so what is compared with it is not repeated by one."""
+    return [e for e in list(activity_log) if e["type"] == "loadout"
+            and e["detail"].startswith("the switch schedule file ")]
+
+
+def _schedule_trouble_reported() -> bool:
+    """Has the feed been told the file is unusable, and not since that it is
+    usable again?"""
+    lines = _schedule_lines()
+    return _schedule_unreadable or bool(lines) and lines[0]["detail"].startswith(_SCHEDULE_UNUSABLE)
+
+
+def _report_schedule_trouble(why: str) -> None:
+    """Tell the feed, unless its last line about the file says the same. A read
+    that fails after another reason was given adds nothing: a failing disk can
+    alternate the two on every pass."""
+    text = (f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs until it is "
+            "fixed, and it is not changed")
+    lines = _schedule_lines()
+    last = lines[0]["detail"] if lines else ""
+    if last == text or (why == "it cannot be read" and last.startswith(_SCHEDULE_UNUSABLE)):
+        return
+    log_event("loadout", text)
+
+
 def load_schedule() -> None:
     """Read the schedule file, all of it or nothing: with one entry unusable,
     running the others could leave the wrong loadout up."""
     global schedule, _schedule_unreadable
+    why = "it cannot be read"           # for the Activity feed: no path, no content
     try:
         raw = SCHEDULE_PATH.read_bytes()
+        why = "it is not a list of schedule entries"
         if not raw.strip():
             logger.warning("The schedule file %s is empty: no switch is scheduled", SCHEDULE_PATH)
         loaded = json.loads(raw) if raw.strip() else []
-        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+        if not isinstance(loaded, list):
             raise ValueError("not a list of schedule entries")
+        for number, entry in enumerate(loaded, 1):
+            why = f"entry number {number} cannot be used"
+            if not _is_schedule_entry(entry):
+                raise ValueError("not a schedule entry")
     except FileNotFoundError:
+        if _schedule_trouble_reported():
+            log_event("loadout", "the switch schedule file is gone: no switch is scheduled")
         _schedule_unreadable = False
         return
     except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _report_schedule_trouble(why)
         _schedule_unreadable = True
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
@@ -2304,6 +2358,13 @@ def load_schedule() -> None:
         except Exception as e:
             logger.warning(f"Could not persist schedule: {e}")
         _count_interrupted_runs(interrupted)
+    # The app writes "[]" for no entries: an empty file was emptied by something else.
+    if not raw.strip() and schedule_missed.entries_last_seen(SCHEDULE_PATH):
+        log_event("loadout", "the switch schedule file is empty, although switches were "
+                  "scheduled: none runs now; add them again or restore the file")
+    elif _schedule_trouble_reported():
+        log_event("loadout", "the switch schedule file can be used again: "
+                  f"{len(loaded)} scheduled switch(es) loaded")
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")

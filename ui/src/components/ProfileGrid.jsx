@@ -70,7 +70,8 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
   // What the server left out: stored loadouts that no longer validate, entries
   // of profiles.yaml it cannot use and compose services it cannot read.
   const [skipped, setSkipped] = useState({});
-  const loadoutCount = profiles?.length ?? 0;
+  // About the custom loadouts file, with nothing left out: a copy it keeps.
+  const [notes, setNotes] = useState([]);
   // Set when the Retry of a failed first load had the focus as the list arrived:
   // the focus then goes to the toolbar (or the list) instead of being dropped.
   const focusAfterRetry = useRef(false);
@@ -85,9 +86,16 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
     (toolbar.current?.querySelector('button') ?? listBox.current)?.focus();
   });
 
+  // After every read of the list: an edit can change these too, not only the number of loadouts.
   useEffect(() => {
-    getCatalog().then((c) => setSkipped(c.skipped || {})).catch(() => {});
-  }, [loadoutCount]);
+    let current = true;
+    getCatalog().then((c) => {
+      if (!current) return;
+      setSkipped(c.skipped || {});
+      setNotes(c.notes || []);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [profiles]);
 
   const handleDelete = async (profile) => {
     if (deleting.isBusy(profile.name)) return;
@@ -221,6 +229,14 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
         </div>
       </div>
     )}
+    <LiveStatus className="profile-grid-notes">
+      {notes.length > 0 && (
+        <>
+          About the custom loadouts file:
+          <ul>{notes.map((note) => <li key={note}>{note}</li>)}</ul>
+        </>
+      )}
+    </LiveStatus>
     {editing && (
       <LoadoutEditor profile={editing.name ? editing : null}
                      onClose={(unconfirmed) => { setEditing(null); if (unconfirmed) onChanged?.(); }}

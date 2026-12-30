@@ -20,6 +20,23 @@
   text-align: center;
 }
 
+/* Something to know, nothing wrong with a loadout: calmer than the error box. */
+.profile-grid-notes {
+  background-color: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: var(--radius);
+  padding: 10px 16px;
+  margin-top: 8px;
+  font-size: var(--fs-sm);
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+.profile-grid-notes ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
 .profile-grid-empty {
   background-color: var(--surface);
   border: 1px solid var(--border);

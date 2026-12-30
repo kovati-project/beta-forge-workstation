@@ -164,6 +164,13 @@ def test_mock_refuses_a_loadout_write_as_the_api(lm, method, url, body):
     same(lm.client, method, url, body)
 
 
+def test_mock_refuses_a_stale_loadout_version_as_the_api(lm):
+    assert lm.client.post("/loadouts", json={
+        "name": "my-coder-pair", "description": "d", "services": ["comfyui"],
+        "vram_required_gb": 8}).status_code == 201
+    same(lm.client, "PUT", "/loadouts/my-coder-pair", {"version": "stale"})
+
+
 def test_mock_refuses_a_model_without_a_slot_as_the_api(api):
     same(api.client, "POST", "/api/models/vllm/activate", {"model": "m"})
 

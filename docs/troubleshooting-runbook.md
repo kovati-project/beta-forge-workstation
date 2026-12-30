@@ -73,6 +73,25 @@ records what is running; it does not finish or undo the switch.
 **Fix:** press **Stop All**, then activate the loadout you want. Until the manager
 has checked what was left (up to 2 minutes after its start), activating is refused.
 
+### A Custom Loadout Is Missing
+
+**Symptom:** a loadout you made is gone, or the Loadout page says `About the custom
+loadouts file:`, or `Left out, cannot be used:` with `(custom loadouts file)`.
+
+**Cause:** the custom loadouts file, `/data/loadout-manager/custom-profiles.yaml`,
+was edited by hand or damaged: it was emptied or removed, it has a name or a
+`loadouts:` block twice (only the last one counts), or it has entries outside
+`loadouts:`. A save writes back only what was read, so before the first save that
+would lose something the Loadout Manager keeps the file that still holds it as
+`custom-profiles.yaml.damaged` (then `.damaged-2`, `.damaged-3`): the file itself,
+or for an emptied or removed file the previous version, `custom-profiles.yaml.bak`.
+With all three names taken, saves are refused until you move a copy away.
+
+**Fix:** look at the file the page names (`sudo cat`, in `/data/loadout-manager/`)
+and create the missing loadouts again on the Loadout page, or repair
+`custom-profiles.yaml` by hand. Then remove the `.damaged` copy: the page stops
+naming it.
+
 ### Services Start But Don't Respond
 
 **Symptom:** Container running but HTTP checks timeout

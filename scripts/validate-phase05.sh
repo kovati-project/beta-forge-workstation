@@ -15,6 +15,8 @@ vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
 when the Loadout Manager does not say what should run. The loadout's other vllm-*
 services must have a healthy container. During a loadout switch the check fails:
 run it again.
+The test search of SearXNG needs internet access: a search for which the engines
+give nothing is a warning.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
@@ -57,6 +59,24 @@ warn() {
     WARN=$((WARN + 1))
 }
 
+# 0 when a search finds something. SearXNG also answers 200 when the engines it asks
+# give nothing: it then lists them as unresponsive_engines, and that is 2.
+searxng_search() {
+    local url='http://localhost:8080/search?q=test&format=json' body
+    ANSWER_WHY=""
+    body=$(curl -sf --max-time 30 --noproxy '*' "$url") || return 1
+    if [[ ! "$body" =~ \"results\":[[:space:]]*\[ ]]; then
+        ANSWER_WHY="$url does not answer with search results (an empty answer, or another program on :8080?)"
+    elif [[ ! "$body" =~ \"results\":[[:space:]]*\[[[:space:]]*\] ]]; then
+        return 0
+    elif [[ "$body" =~ \"unresponsive_engines\":[[:space:]]*\[[[:space:]]*\[ ]]; then
+        return 2
+    else
+        ANSWER_WHY="SearXNG runs and reports no failing search engine, but its search found nothing (check the engines in configs/searxng/settings.yml)"
+    fi
+    return 1
+}
+
 echo "=== Phase 05 Validation ==="
 echo ""
 
@@ -65,9 +85,19 @@ need_tools curl || check "$TOOLS_WHY" false
 
 # Services
 docker_check "Open WebUI container running"  "container_running open-webui"
-http_check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
+# the page, and /api/config as lib/first-owner.sh reads it
+ANSWER_WHY=""
+http_check "Open WebUI HTTP responding"    "http_answer http://localhost:3000/ && http_answer http://localhost:3000/api/config '\"status\": ?true'"
+[[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
 docker_check "SearXNG container running"     "container_running searxng"
-http_check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
+ANSWER_WHY="" SEARCH_RC=0
+tool_missing curl || searxng_search || SEARCH_RC=$?
+if (( SEARCH_RC == 2 )); then
+    warn "SearXNG answers, but its test search found nothing: the search engines did not answer or refused (rate limit, CAPTCHA, no internet; see: docker logs searxng)"
+else
+    http_check "SearXNG API responding"    "(( SEARCH_RC == 0 ))"
+    [[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+fi
 
 # Backends reachable from Open WebUI's perspective
 echo ""
@@ -82,7 +112,7 @@ else
     (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
     if wanted vllm-4gpu; then
         VLLM4=1
-        http_check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+        answer_check "vllm-4gpu reachable at :8002"  http://localhost:8002/v1/models '"data": ?\['
     else
         warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
@@ -98,9 +128,9 @@ fi
 COMFYUI=0
 (( ! DOCKER_ANSWERS )) || { container_running comfyui && COMFYUI=1; }
 if (( COMFYUI )); then
-    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
 elif (( ! DOCKER_ANSWERS && LOADOUT_RC == 0 )) && loadout_expects comfyui; then
-    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
 elif (( ! DOCKER_ANSWERS )); then
     warn "SKIP ComfyUI checks: cannot query docker"
 elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then
