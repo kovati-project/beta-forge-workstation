@@ -163,7 +163,7 @@ if [[ -n "${STUB_KEY:-}" ]]; then
 fi
 case "$url" in
   *:6333/health) exit 22 ;;
-  *:6333/healthz) exit "${STUB_QDRANT_HEALTH_RC:-0}" ;;
+  *:6333/healthz) [[ "${STUB_QDRANT_HEALTH_RC:-0}" == 0 ]] || exit "$STUB_QDRANT_HEALTH_RC"; echo "healthz check passed" ;;
   *:8800/metrics)  cat "$WWW/metrics" ;;
   *:8800/loadouts) cat "$WWW/loadouts" ;;
   *:8800/status)   cat "$WWW/status" ;;
@@ -174,7 +174,18 @@ case "$url" in
     cat "$WWW/targets"
     [[ ! -f "$WWW/targets.later" ]] || cp "$WWW/targets.later" "$WWW/targets" ;;
   *:9091/api/v1/rules)   cat "$WWW/rules" ;;
+  # what the other services of a healthy workstation send
+  *:8800/health) echo '{"status":"ok","gpus":[]}' ;;
+  *:3000/api/config) echo '{"status":true,"name":"Open WebUI"}' ;;
+  *'/search?'*) echo '{"query": "test", "results": [{"url": "https://example.org"}], "unresponsive_engines": []}' ;;
+  *:8002/v1/models) echo '{"object":"list","data":[{"id":"qwen3.8-27b"}]}' ;;
+  *:6333/collections) echo '{"result":{"collections":[]},"status":"ok"}' ;;
+  *:3002/api/public/health) echo '{"status":"OK","version":"2"}' ;;
+  *:3001/api/health) printf '{\n  "database": "ok"\n}\n' ;;
+  *:9091/metrics|*:9100/metrics|*:9400/metrics) echo '# TYPE up gauge' ;;
+  *) echo '<html>page</html>' ;;
 esac
+[[ "$*" != *'-w \n%{http_code}'* ]] || printf '\n200'
 exit 0
 STUBEOF
 # the host need not have the PostgreSQL client: using it fails here

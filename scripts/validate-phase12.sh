@@ -86,6 +86,19 @@ request() {
     return 1
 }
 
+# healthy <url> [<regex>]: 0 on HTTP 200 with a body that matches, else SEEN.
+healthy() {
+    request "$AUDIO/health" 10 "$1" || return 1
+    if [[ ! -s "$AUDIO/health" ]]; then
+        SEEN="an empty answer"
+    elif [[ -n "${2:-}" ]] && ! grep -Eq "$2" "$AUDIO/health"; then
+        SEEN="HTTP 200, but not as this service answers"
+    else
+        return 0
+    fi
+    return 1
+}
+
 # speech <WAV file> <request JSON>: 0 when the answer is audio, else SEEN.
 # No voice is named: Piper then uses the one it was started with (PIPER_VOICE).
 speech() {
@@ -167,7 +180,7 @@ if (( CHECK_WHISPER )) && lacks_tool "Whisper API on :9099" curl; then
     WHISPER_SKIPPED=$NO_TOOL
 fi
 if (( CHECK_WHISPER )); then
-    if request /dev/null 10 http://localhost:9099/health; then
+    if healthy http://localhost:9099/health; then
         check_pass "Whisper API responding on :9099"
         WHISPER_UP=1
     else
@@ -183,7 +196,7 @@ fi
 # 4. Piper API responding (piper-openai /health is 200 only if Wyoming answers)
 if lacks_tool "Piper API on :5000" curl; then
     :
-elif request /dev/null 10 http://localhost:5000/health; then
+elif healthy http://localhost:5000/health '"status": ?"ok"'; then
     check_pass "Piper API responding on :5000"
 else
     check_fail "Piper API not responding on :5000: $SEEN (check: docker logs piper-openai)"

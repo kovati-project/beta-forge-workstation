@@ -57,6 +57,24 @@ warn() {
     WARN=$((WARN + 1))
 }
 
+# A search that finds something. SearXNG also answers 200 when none of the engines it
+# asks could be reached: it then lists them as unresponsive_engines.
+searxng_search() {
+    local url='http://localhost:8080/search?q=test&format=json' body
+    ANSWER_WHY=""
+    body=$(curl -sf --max-time 30 "$url") || return 1
+    if [[ ! "$body" =~ \"results\":[[:space:]]*\[ ]]; then
+        ANSWER_WHY="$url does not answer with search results (an empty answer, or another program on :8080?)"
+    elif [[ ! "$body" =~ \"results\":[[:space:]]*\[[[:space:]]*\] ]]; then
+        return 0
+    elif [[ "$body" =~ \"unresponsive_engines\":[[:space:]]*\[[[:space:]]*\[ ]]; then
+        ANSWER_WHY="SearXNG runs, but its search found nothing because search engines did not answer. It needs internet access (check the connection, and: docker logs searxng)"
+    else
+        ANSWER_WHY="SearXNG runs and reports no failing search engine, but its search found nothing (check the engines in configs/searxng/settings.yml)"
+    fi
+    return 1
+}
+
 echo "=== Phase 05 Validation ==="
 echo ""
 
@@ -65,9 +83,14 @@ need_tools curl || check "$TOOLS_WHY" false
 
 # Services
 docker_check "Open WebUI container running"  "container_running open-webui"
-http_check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
+# the page, and /api/config as lib/first-owner.sh reads it
+ANSWER_WHY=""
+http_check "Open WebUI HTTP responding"    "http_answer http://localhost:3000/ && http_answer http://localhost:3000/api/config '\"status\": ?true'"
+[[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
 docker_check "SearXNG container running"     "container_running searxng"
-http_check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
+ANSWER_WHY=""
+http_check "SearXNG API responding"        "searxng_search"
+[[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
 
 # Backends reachable from Open WebUI's perspective
 echo ""
@@ -82,7 +105,7 @@ else
     (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
     if wanted vllm-4gpu; then
         VLLM4=1
-        http_check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+        answer_check "vllm-4gpu reachable at :8002"  http://localhost:8002/v1/models '"data": ?\['
     else
         warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
@@ -98,9 +121,9 @@ fi
 COMFYUI=0
 (( ! DOCKER_ANSWERS )) || { container_running comfyui && COMFYUI=1; }
 if (( COMFYUI )); then
-    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
 elif (( ! DOCKER_ANSWERS && LOADOUT_RC == 0 )) && loadout_expects comfyui; then
-    http_check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
 elif (( ! DOCKER_ANSWERS )); then
     warn "SKIP ComfyUI checks: cannot query docker"
 elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then

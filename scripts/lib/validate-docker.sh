@@ -120,6 +120,35 @@ lacks_tool() {
 # http_check <description> <command>...: tool_check for one that asks with curl.
 http_check() { tool_check "curl" "$@"; }
 
+# http_answer <url> [<regex>] [<seconds>]: 0 when <url> answers with a body that is not
+# empty and matches <regex>. Without one, a redirect counts too (a page that sends to its
+# sign-in). Else returns 1: ANSWER_WHY says what was wrong with an answer, never quoting
+# it, and stays empty when the request itself failed.
+http_answer() {
+    local out code body
+    ANSWER_WHY=""
+    out=$(curl -sf --max-time "${3:-10}" -w '\n%{http_code}' "$1" 2>/dev/null) || return 1
+    code=${out##*$'\n'}
+    body=${out%$'\n'*}
+    [[ "$code" != 3?? || -n "${2:-}" ]] || return 0
+    if [[ "$body" != *[![:space:]]* ]]; then
+        ANSWER_WHY="$1 answers HTTP $code with an empty body"
+    elif [[ -n "${2:-}" && ! "$body" =~ $2 ]]; then
+        ANSWER_WHY="$1 answers HTTP $code, but not as this service does (is another program on that port?)"
+    else
+        return 0
+    fi
+    return 1
+}
+
+# answer_check <description> <url> [<regex>]: http_check with http_answer, and says what
+# was wrong with an answer.
+answer_check() {
+    ANSWER_WHY=""
+    http_check "$1" "http_answer $(printf '%q ' "${@:2}")"
+    [[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+}
+
 # repo_cd <repo root>: change to it, for checks that read the repo's files. A relative
 # path in the environment still means the folder the script was started in.
 repo_cd() {

@@ -78,7 +78,7 @@ if service_disabled label-studio && ! container_running label-studio 2>/dev/null
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
     docker_check "Label Studio container running" "container_running label-studio"
-    http_check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
+    answer_check "Label Studio HTTP responding" http://localhost:8081/
 fi
 # Without a readable docker/.env there is no saying whether it has a token.
 ENV_WHY=""
@@ -105,7 +105,7 @@ elif [[ -n "$JUPYTER_SKIP" ]]; then
 else
     docker_check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
-    http_check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
+    answer_check "JupyterLab HTTP responding" http://localhost:8888/jupyter/login
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
     if (( FAIL > JUPYTER_FAIL_BEFORE && DOCKER_ANSWERS )) && container_running jupyterlab; then

@@ -110,10 +110,12 @@ check_langfuse() {
     fi
     case "$state" in
         "running healthy"|"running none")
-            if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
+            # the page, and the health route of docker/compose.storage.yml
+            if http_answer http://localhost:3002 \
+                    && http_answer http://localhost:3002/api/public/health '"status": ?"OK"'; then
                 check_pass "Langfuse responding on :3002"
             else
-                check_fail "Langfuse not responding on :3002 ($(what_answered http://localhost:3002)$waited; check: docker logs langfuse)"
+                check_fail "${ANSWER_WHY:-Langfuse not responding on :3002 ($(what_answered http://localhost:3002)$waited; check: docker logs langfuse)}"
             fi ;;
         "running starting")
             check_fail "Langfuse is still starting after ${LANGFUSE_WAIT}s: wait a minute, then run this again (if it stays so: docker logs langfuse)" ;;
@@ -156,20 +158,21 @@ fi
 # 2. MinIO console responding
 if lacks_tool "MinIO Console on :9001" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9001 > /dev/null 2>&1; then
+elif http_answer http://localhost:9001; then
     check_pass "MinIO Console responding on :9001"
 else
-    check_warn "MinIO Console not responding (takes time to initialize)"
+    check_warn "${ANSWER_WHY:-MinIO Console not responding (takes time to initialize)}"
 fi
 
 # 3. Qdrant REST API responding
 if lacks_tool "Qdrant REST API on :6333" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
+elif http_answer http://localhost:6333/collections '"collections": ?\['; then
     check_pass "Qdrant REST API responding on :6333"
 else
     QDRANT_SAW=$(what_answered http://localhost:6333/collections)
     case "$QDRANT_SAW" in
+        "HTTP 2"*) check_fail "${ANSWER_WHY:-Qdrant REST API not responding on :6333 ($QDRANT_SAW; check: docker logs qdrant)}" ;;
         "HTTP 401"|"HTTP 403")
             check_fail "Qdrant REST API on :6333 gives no access ($QDRANT_SAW)"
             # as deploy-phase09.sh: no part of this stack sends Qdrant a key
@@ -183,10 +186,10 @@ fi
 # 4. Qdrant health check
 if lacks_tool "Qdrant health (:6333/healthz)" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:6333/healthz > /dev/null 2>&1; then
+elif http_answer http://localhost:6333/healthz; then
     check_pass "Qdrant health check passing"
 else
-    check_fail "Qdrant health check failing (:6333/healthz)"
+    check_fail "${ANSWER_WHY:-Qdrant health check failing (:6333/healthz)}"
 fi
 
 # 5. PostgreSQL responding: asked inside the container, as the host need not have

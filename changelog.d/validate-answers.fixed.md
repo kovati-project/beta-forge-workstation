@@ -1,0 +1,2 @@
+- The validate scripts no longer count every HTTP 200 as "responding". An empty body fails where the service always sends one, and where the answer has a fixed form (Loadout Manager, Open WebUI, vLLM, SearXNG, Qdrant, Langfuse, Prometheus metrics, Grafana, Piper, the overseer) another program's page on the port fails too.
+- `validate-phase05.sh` no longer passes SearXNG when its test search finds nothing, and says whether the search engines did not answer (no internet access, for example) or none reported a problem.

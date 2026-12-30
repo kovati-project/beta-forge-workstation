@@ -97,10 +97,11 @@ esac
 EOF
 cat > "$BIN/curl" <<'EOF'
 #!/usr/bin/env bash
-url="" fail=0 want_code=0
+url="" fail=0 want_code=0 discard=0
 for a in "$@"; do
     case "$a" in
         http*) url=$a ;;
+        /dev/null) discard=1 ;;
         -w) want_code=1 ;;
         --*) ;;
         -*f*) fail=1 ;;
@@ -113,9 +114,15 @@ case "$url" in
         code=$(next page ${STUB_PAGE:-200}) ;;
     */collections) code=${STUB_QDRANT:-200} ;;
 esac
+[[ "$code" != 000 ]] || { (( ! want_code )) || printf '%s' "$code"; exit 7; }
+if (( fail && code >= 400 )); then (( ! want_code )) || printf '%s' "$code"; exit 22; fi
+[[ "$discard" == 0 ]] || { (( ! want_code )) || printf '%s' "$code"; exit 0; }
+case "$url" in
+    */collections) echo '{"result":{"collections":[]},"status":"ok"}' ;;
+    */api/public/health) echo '{"status":"OK","version":"2"}' ;;
+    *) echo '<html>page</html>' ;;
+esac
 (( ! want_code )) || printf '%s' "$code"
-[[ "$code" != 000 ]] || exit 7
-(( ! fail || code < 400 )) || exit 22
 EOF
 cat > "$BIN/sleep" <<'EOF'
 #!/usr/bin/env bash

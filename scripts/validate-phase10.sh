@@ -82,55 +82,55 @@ need_tools curl jq || check_fail "$TOOLS_WHY"
 # 1. Prometheus responding
 if lacks_tool "Prometheus health on :9091" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
+elif http_answer http://localhost:9091/-/healthy; then
     check_pass "Prometheus health check passing on :9091"
 else
-    check_fail "Prometheus not responding on :9091"
+    check_fail "${ANSWER_WHY:-Prometheus not responding on :9091}"
 fi
 
 # 2. Prometheus metrics endpoint
 if lacks_tool "Prometheus /metrics endpoint" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9091/metrics > /dev/null 2>&1; then
+elif http_answer http://localhost:9091/metrics '# TYPE [a-zA-Z_:]'; then
     check_pass "Prometheus /metrics endpoint available"
 else
-    check_fail "Prometheus /metrics endpoint not responding"
+    check_fail "${ANSWER_WHY:-Prometheus /metrics endpoint not responding}"
 fi
 
 # 3. Alertmanager responding
 if lacks_tool "Alertmanager on :9093" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9093/-/healthy > /dev/null 2>&1; then
+elif http_answer http://localhost:9093/-/healthy; then
     check_pass "Alertmanager health check passing on :9093"
 else
-    check_fail "Alertmanager not responding on :9093: no alert is delivered (check: docker logs alertmanager)"
+    check_fail "${ANSWER_WHY:-Alertmanager not responding on :9093: no alert is delivered (check: docker logs alertmanager)}"
 fi
 
 # 4. Grafana responding
 if lacks_tool "Grafana on :3001" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
+elif http_answer http://localhost:3001/api/health '"database": ?"ok"'; then
     check_pass "Grafana API responding on :3001"
 else
-    check_fail "Grafana not responding on :3001"
+    check_fail "${ANSWER_WHY:-Grafana not responding on :3001}"
 fi
 
 # 5. DCGM exporter responding
 if lacks_tool "DCGM Exporter on :9400" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
+elif http_answer http://localhost:9400/metrics '# TYPE [a-zA-Z_:]'; then
     check_pass "DCGM Exporter metrics on :9400"
 else
-    check_fail "DCGM Exporter not responding on :9400"
+    check_fail "${ANSWER_WHY:-DCGM Exporter not responding on :9400}"
 fi
 
 # 6. Node exporter responding
 if lacks_tool "Node Exporter on :9100" curl; then
     :
-elif curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
+elif http_answer http://localhost:9100/metrics '# TYPE [a-zA-Z_:]'; then
     check_pass "Node Exporter metrics on :9100"
 else
-    check_fail "Node Exporter not responding on :9100"
+    check_fail "${ANSWER_WHY:-Node Exporter not responding on :9100}"
 fi
 
 # 7. cAdvisor responding (slow to start: waited for, like the deploy scripts do)

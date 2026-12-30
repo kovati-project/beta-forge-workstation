@@ -121,7 +121,7 @@ docker_check "Ollama container removed"         "docker ps -aq >/dev/null && ! c
 echo ""
 if (( LOADOUT_RC != 2 )) && { { (( DOCKER_ANSWERS )) && container_running vllm-pair-a; } || { (( LOADOUT_RC == 0 )) && loadout_expects vllm-pair-a; }; }; then
     docker_check "vLLM pair A container running"  "container_running vllm-pair-a"
-    http_check "vLLM pair A API responding"     "curl -sf --max-time 10 http://localhost:8000/v1/models"
+    answer_check "vLLM pair A API responding"   http://localhost:8000/v1/models '"data": ?\['
     docker_check "vLLM pair A using GPU 0+3"      "output_has '^0,3\$' reserved_gpus vllm-pair-a"
     warn "First-token latency <2s for 32B — test: curl -s http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{\"model\":\"current-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":5}'"
     warn "GPU0+GPU3 VRAM consumed — check: nvidia-smi"
