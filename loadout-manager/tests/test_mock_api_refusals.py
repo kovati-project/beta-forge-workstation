@@ -173,6 +173,7 @@ def test_mock_refuses_a_model_without_a_slot_as_the_api(api):
 @pytest.mark.parametrize("method,url,body", [
     ("POST", "/api/stack/rollback/nosuch", None),
     ("POST", "/api/voice/synthesize", {"text": " "}),
+    ("POST", "/api/voice/synthesize", {"text": "\U0001f50a" * 4097}),    # over MAX_SPEECH_CHARS
     ("PATCH", "/api/admin/users/1", {}),
     ("POST", "/api/admin/users", {"username": "a", "email": "a@b"}),
 ])

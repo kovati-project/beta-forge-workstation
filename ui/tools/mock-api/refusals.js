@@ -359,9 +359,18 @@ export function refuseTranscribe({ active, switching }) {
   return error(409, `Whisper unavailable: ${where}; switch to one that includes it: ${owners.join(', ')}`);
 }
 
-// POST /api/voice/synthesize
-export const refuseSynthesize = (body) => (String(body?.text ?? '').trim()
-  ? null : error(400, 'text must not be empty'));
+// POST /api/voice/synthesize. The limit is api/limits.py MAX_SPEECH_CHARS, what
+// the piper-openai adapter takes; it counts characters as Python does.
+const MAX_SPEECH_CHARS = 4096;
+export function refuseSynthesize(body) {
+  const text = String(body?.text ?? '');
+  if (!text.trim()) return error(400, 'text must not be empty');
+  const length = [...text].length;
+  if (length > MAX_SPEECH_CHARS) {
+    return error(422, `text is too long to speak: ${length} characters, the limit is ${MAX_SPEECH_CHARS}`);
+  }
+  return null;
+}
 
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 

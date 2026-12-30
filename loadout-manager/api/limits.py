@@ -34,8 +34,10 @@ MAX_EMAIL = 320
 MAX_DISPLAY_NAME = 512
 MAX_PASSWORD = 4096
 
-# Text to speak. Piper's adapter has its own, lower, default (MAX_INPUT_CHARS).
-MAX_SPEECH_CHARS = 100_000
+# Text to speak: what the piper-openai adapter takes (its MAX_INPUT_CHARS default,
+# docker/piper-openai/piper_openai.py). /voice/synthesize refuses a longer text
+# itself, naming this limit, instead of passing on the adapter's bare 400.
+MAX_SPEECH_CHARS = 4096
 
 # PATCH /operations/alert-routing: route, receivers and inhibit_rules as JSON.
 MAX_ALERT_ROUTING_CHARS = 1_000_000
