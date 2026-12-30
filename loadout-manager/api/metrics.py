@@ -17,6 +17,8 @@ from . import operations, runtime
 from .env_number import env_number
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
+from .log_limit import warn_occasionally
+from .upstream import SSL_CONTEXT, PrometheusUnavailable, ask_prometheus, no_answer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -173,20 +175,95 @@ async def get_system_metrics() -> Dict:
     }
 
 
+# One answer for all clients of the container list, as with the CPU reading above. A
+# failure is handed out again too. The page asks every 15 s.
+_CONTAINERS_REUSE_SECONDS = 5.0
+_CONTAINERS_QUERY_SECONDS = 5.0     # for the whole answer to each query
+_containers_reading: Optional[asyncio.Task] = None      # running, or the last one
+_containers_read_at = 0.0                               # time.monotonic() at its end
+
+
 async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, float]:
-    """{container name: value} for a Prometheus instant query. Raises on any failure."""
-    r = await client.get(f"{PROMETHEUS_URL}/api/v1/query", params={"query": query})
-    r.raise_for_status()
-    body = r.json()
-    if body.get("status") != "success":
-        raise ValueError(f"Prometheus query failed ({body.get('errorType') or 'error'})")
+    """{container name: value} for a Prometheus instant query. Raises PrometheusUnavailable."""
+    result = await ask_prometheus(client, f"{PROMETHEUS_URL}/api/v1/query", {"query": query},
+                                  "vector", _CONTAINERS_QUERY_SECONDS)
     out: Dict[str, float] = {}
-    for item in body["data"]["result"]:
-        name = (item.get("metric") or {}).get("name") or "unknown"
-        value = float(item["value"][1])
-        if math.isfinite(value):
-            out[name] = value
+    try:
+        for item in result:
+            name = (item.get("metric") or {}).get("name") or "unknown"
+            value = float(item["value"][1])
+            if math.isfinite(value):
+                out[name] = value
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError) as e:
+        raise PrometheusUnavailable("Prometheus returned an unexpected response") from e
     return out
+
+
+async def _query_containers() -> Tuple[Dict[str, float], Optional[Dict[str, float]]]:
+    """(memory, cpu) by container name; cpu is None when only its query failed."""
+    # connect: shorter than the whole, so that "unreachable" is not taken for "timed out"
+    timeout = httpx.Timeout(_CONTAINERS_QUERY_SECONDS, connect=_CONTAINERS_QUERY_SECONDS * 0.6)
+    async with httpx.AsyncClient(timeout=timeout, verify=SSL_CONTEXT) as client:
+        memory, cpu = await asyncio.gather(
+            _instant_by_name(client, 'max by (name) (container_memory_usage_bytes{name!=""})'),
+            # percent of one core over the last minute
+            _instant_by_name(
+                client, '100 * sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[1m]))'),
+            return_exceptions=True)
+    if isinstance(memory, BaseException):
+        raise memory
+    if isinstance(cpu, BaseException):
+        warn_occasionally(logger, "Container CPU query failed: %s", cpu)
+        cpu = None
+    return memory, cpu
+
+
+async def _read_containers() -> Tuple[List[Dict], Optional[str]]:
+    """(containers, None), or ([], why there are none)."""
+    global _containers_read_at
+    try:
+        try:
+            memory, cpu = await _query_containers()
+        except Exception as e:
+            if isinstance(e, PrometheusUnavailable):
+                reason = str(e)
+            else:
+                logger.warning("Container metrics: %s: %s", type(e).__name__, e)
+                reason = no_answer("Prometheus", e)
+            warn_occasionally(logger, "Container metrics query failed: %s", reason)
+            return [], reason
+        try:
+            # Only the containers Prometheus reported are looked up: inspecting
+            # every container on the host cost one Docker API call each.
+            states: Dict[str, Dict] = await runtime.container_states(set(memory))
+        except runtime.DockerUnavailable as e:
+            logger.warning("Container restart counts unavailable: %s", e)
+            states = {}
+        containers = []
+        for name, mem_bytes in memory.items():
+            st = states.get(name) or {}
+            containers.append({
+                "name": name,
+                "memory_mb": round(mem_bytes / 1024 ** 2, 1),    # MiB
+                "cpu_percent": round(cpu[name], 1) if cpu is not None and name in cpu else None,
+                "restarts": st.get("restarts"),
+                "oom_killed": st.get("oom_killed"),
+            })
+        return containers, None
+    finally:
+        _containers_read_at = time.monotonic()
+
+
+async def _containers() -> Tuple[List[Dict], Optional[str]]:
+    """_read_containers(), shared: requests that arrive while it runs wait for the same
+    reading, and one that has just ended is handed out again."""
+    global _containers_reading
+    reading = _containers_reading
+    if (reading is None or reading.get_loop() is not asyncio.get_running_loop()
+            or (reading.done() and (reading.cancelled() or reading.exception() is not None
+                or time.monotonic() - _containers_read_at >= _CONTAINERS_REUSE_SECONDS))):
+        reading = _containers_reading = asyncio.create_task(_read_containers())
+    return await asyncio.shield(reading)    # a client that leaves does not end it for the others
 
 
 @router.get("/metrics/containers")
@@ -202,39 +279,10 @@ async def get_container_metrics() -> Dict:
     #289, 200 {"available": false, "reason": ...}).
 
     `memory_mb` is MiB (bytes / 1024**2) despite the name.
+
+    All clients share one reading, reused for _CONTAINERS_REUSE_SECONDS.
     """
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            memory = await _instant_by_name(
-                client, 'max by (name) (container_memory_usage_bytes{name!=""})')
-            try:   # percent of one core over the last minute
-                cpu: Optional[Dict[str, float]] = await _instant_by_name(
-                    client,
-                    '100 * sum by (name) (rate(container_cpu_usage_seconds_total{name!=""}[1m]))')
-            except Exception as e:
-                logger.warning("Container CPU query failed: %s", e)
-                cpu = None
-    except Exception as e:
-        logger.warning("Container metrics query failed: %s", e)
-        raise unavailable(
-            f"Prometheus could not be queried for container metrics ({type(e).__name__})")
-
-    try:
-        # Only the containers Prometheus reported are looked up: inspecting
-        # every container on the host cost one Docker API call each.
-        states: Optional[Dict[str, Dict]] = await runtime.container_states(set(memory))
-    except runtime.DockerUnavailable as e:
-        logger.warning("Container restart counts unavailable: %s", e)
-        states = None
-
-    containers = []
-    for name, mem_bytes in memory.items():
-        st = (states or {}).get(name) or {}
-        containers.append({
-            "name": name,
-            "memory_mb": round(mem_bytes / 1024 ** 2, 1),    # MiB
-            "cpu_percent": round(cpu[name], 1) if cpu is not None and name in cpu else None,
-            "restarts": st.get("restarts"),
-            "oom_killed": st.get("oom_killed"),
-        })
+    containers, reason = await _containers()
+    if reason is not None:
+        raise unavailable(reason)
     return {"available": True, "containers": containers}

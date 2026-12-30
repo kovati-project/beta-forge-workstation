@@ -87,6 +87,7 @@ if [[ "$1" == inspect && "${!#}" == langfuse ]]; then
 fi
 case "$*" in
     "ps -q") echo 0123456789ab ;;
+    "compose version") ;;
     "ps --format {{.Names}}") for n in ${STUB_RUNNING:-}; do echo "$n"; done ;;
     "exec postgres pg_isready -h 127.0.0.1 -U admin") ;;
     "compose -f docker/compose.storage.yml config") ;;

@@ -10,7 +10,7 @@ Usage: bash scripts/validate-phase12.sh [-h|--help]
 
 Checks Phase 12: Piper, Whisper and their directories. Sends test requests to
 both (which loads their models); the test audio goes to a temporary folder that
-is removed at the end. Run it from the repository root.
+is removed at the end.
 
 Piper is always checked: speech that fails or is not WAV audio fails the check.
 Whisper is checked when the active loadout has it, and skipped when it does not.
@@ -23,15 +23,26 @@ the model). After a transcription that did not answer, no other is sent.
 
 Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
 check failed, 2 a bad argument.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, loadout_read_scope
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"  # container_running, loadout_read_scope
 # shellcheck source=lib/env-file.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
+source "$REPO_ROOT/scripts/lib/env-file.sh"       # env_file_value
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+# The compose and config files below are the repo's, wherever this is run from.
+repo_cd "$REPO_ROOT"
 
 # A folder of its own: a fixed name in /tmp may be another user's file, which can't be
 # written, and the test would then blame Piper.
@@ -104,12 +115,14 @@ transcribe() {
 echo "Automated checks:"
 echo ""
 
+docker_ask || check_fail "$DOCKER_WHY"
+compose_ask || check_fail "$COMPOSE_WHY"
+need_tools curl python3 || check_fail "$TOOLS_WHY"
+
 # 1. Whisper container running. It is a loadout member (#250), so the active loadout
 # says whether it should be; when that is not known, one that runs is checked.
 LOADOUT_RC=0
 loadout_read_scope || LOADOUT_RC=$?
-DOCKER_ANSWERS=1
-docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
 CHECK_WHISPER=0                               # send it requests
 WHISPER_SKIPPED="Whisper is not running"      # else why not
 if (( LOADOUT_RC == 2 )); then
@@ -118,7 +131,7 @@ if (( LOADOUT_RC == 2 )); then
 elif (( LOADOUT_RC == 0 )) && ! loadout_expects whisper; then
     check_warn "Whisper not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
     WHISPER_SKIPPED="Whisper is not part of the active loadout"
-elif container_running whisper; then
+elif (( DOCKER_ANSWERS )) && container_running whisper; then
     check_pass "Whisper container running"
     CHECK_WHISPER=1
 elif (( LOADOUT_RC == 1 && DOCKER_ANSWERS )); then
@@ -137,7 +150,9 @@ fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
 for c in piper piper-openai; do
-    if container_running "$c"; then
+    if (( ! DOCKER_ANSWERS )); then
+        check_fail "$c container not checked: cannot query docker"
+    elif container_running "$c"; then
         check_pass "$c container running"
     else
         check_fail "$c container not running"
@@ -146,6 +161,11 @@ done
 
 # 3. Whisper API responding
 WHISPER_UP=0
+# without curl nothing can be asked: no "no response" for the round trip below
+if (( CHECK_WHISPER )) && lacks_tool "Whisper API on :9099" curl; then
+    CHECK_WHISPER=0
+    WHISPER_SKIPPED=$NO_TOOL
+fi
 if (( CHECK_WHISPER )); then
     if request /dev/null 10 http://localhost:9099/health; then
         check_pass "Whisper API responding on :9099"
@@ -161,14 +181,18 @@ if (( CHECK_WHISPER )); then
 fi
 
 # 4. Piper API responding (piper-openai /health is 200 only if Wyoming answers)
-if request /dev/null 10 http://localhost:5000/health; then
+if lacks_tool "Piper API on :5000" curl; then
+    :
+elif request /dev/null 10 http://localhost:5000/health; then
     check_pass "Piper API responding on :5000"
 else
     check_fail "Piper API not responding on :5000: $SEEN (check: docker logs piper-openai)"
 fi
 
 # 5. Docker compose file valid
-if docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
+if (( ! COMPOSE_ANSWERS )); then
+    check_fail "docker/compose.voice.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.voice.yml is valid"
 else
     check_fail "docker/compose.voice.yml syntax error"
@@ -205,7 +229,9 @@ STT_TIMED_OUT=0
 if (( WHISPER_UP )); then
     echo ""
     echo "Testing Whisper transcription (the first request loads the model: up to 10 minutes)..."
-    if python3 -c "
+    if lacks_tool "Whisper transcription" python3; then
+        :
+    elif python3 -c "
 import sys, wave, struct, math
 # Generate 1 second of 440Hz sine wave
 with wave.open(sys.argv[1], 'w') as f:
@@ -230,7 +256,9 @@ fi
 # 10. Test Piper TTS with a request
 echo ""
 echo "Testing Piper TTS (up to 2 minutes)..."
-if speech "$AUDIO/tts.wav" '{"model":"piper","input":"Test"}'; then
+if lacks_tool "Piper TTS" curl; then
+    :
+elif speech "$AUDIO/tts.wav" '{"model":"piper","input":"Test"}'; then
     check_pass "Piper TTS API working"
 else
     check_fail "Piper TTS request failed: $SEEN (check: docker logs piper-openai, docker logs piper)"

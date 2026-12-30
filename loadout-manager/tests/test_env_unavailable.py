@@ -438,6 +438,15 @@ def test_llm_endpoint_refuses_everyone_when_its_keys_were_never_read(lm, access,
         assert r.json()["error"]["message"] == access.UNAVAILABLE_MESSAGE
 
 
+def test_llm_endpoint_does_not_ask_to_retry_what_a_person_must_fix(lm, access, break_env):
+    """Only fixing docker/.env ends this 503: no Retry-After, so that an SDK client
+    shows it at once instead of after a minute of retries."""
+    break_env("undecodable", "LLM_PROXY_API_KEY=sk-fake-docker\n")
+    r = _llm(lm)
+    assert r.status_code == 503
+    assert "retry-after" not in r.headers and r.headers["x-should-retry"] == "false"
+
+
 @pytest.mark.parametrize("kind", BROKEN)
 def test_llm_endpoint_keeps_asking_for_the_last_read_key(lm, access, break_env, kind):
     text = "LLM_PROXY_API_KEY=sk-fake-docker\n"
