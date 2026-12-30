@@ -50,6 +50,12 @@ if not COMPOSE_DIR.exists():
 HOST_COMPOSE_DIR = os.getenv("HOST_COMPOSE_DIR", "")
 
 COMMAND_TIMEOUT = 180  # seconds; `up --force-recreate` of one service
+# seconds a read-only `docker compose ps` gets: it answers in well under a second
+# when Docker is up. A config save or a rotation asks it about every service while
+# it holds the switch slot, so Stop, every loadout switch and every rotation are
+# refused (409) meanwhile. With COMMAND_TIMEOUT for each, a hung Docker
+# held them for 180 s per service (api-failure-run B2).
+QUERY_TIMEOUT = 15
 STOP_GRACE = 10  # seconds a command being stopped gets after SIGTERM, and after SIGKILL
 # seconds `docker version` gets before a rotation; a busy daemon can be slow to answer
 DAEMON_CHECK_TIMEOUT = 30
@@ -701,6 +707,25 @@ def _compose(compose_file: str, profile: Optional[str] = None) -> List[str]:
 HELD_BACK = "held back"
 
 
+class DockerNotAnswering(Exception):
+    """A read-only `docker compose ps` did not answer within QUERY_TIMEOUT."""
+
+
+def _not_answered(compose_file: str, service: str, asked: bool) -> Dict:
+    """The result for a service left as it is because Docker did not answer: the
+    one whose `ps` timed out (``asked``), or one after it, which is not asked at
+    all, as each would only wait for the same timeout. The hint is the one that
+    looks at no container (db_gate.how_to_recreate): Docker is not answering."""
+    from . import db_gate  # db_gate imports this module
+
+    why = (f"Docker did not answer `docker compose ps` within {QUERY_TIMEOUT}s" if asked
+           else "Docker did not answer for a service before it, so it was not asked")
+    hint = db_gate.how_to_recreate(COMPOSE_DIR, compose_file, service, [])
+    return {"service": service, "status": "error",
+            "detail": f"not recreated: {why}. Its container, if any, may still have the old "
+                      f"value; once Docker answers, {hint}"}
+
+
 async def _still_busy(compose_file: str, service: str, running: str,
                       not_recreated: Set[str]) -> Dict:
     """The held back result for a service that stayed busy. What to do about it
@@ -728,15 +753,24 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     The new value is already saved, so a service another action is running on is
     waited for, not refused (api/service_locks.py), and held back only if it stays
     busy. The claim covers the "is it running" check, the database wait and the
-    `up`, so a stop or start cannot slip in between and be undone."""
+    `up`, so a stop or start cannot slip in between and be undone.
+
+    A `ps` that times out (QUERY_TIMEOUT) means Docker is not answering: that
+    service and every one after it get an error result, and Docker is not asked
+    about the rest, which would each only wait for the same timeout."""
     from . import db_gate  # db_gate imports this module
 
     unhealthy, not_recreated, results = set(), set(), []
+    silent = False          # a `ps` timed out: Docker is not asked again
     # Redis first, so that what reads its password finds the new one there:
     # rotating everything lists Authentik (its database password) before its Redis.
     for compose_file, service, profile in sorted(
             consumers, key=lambda c: c[:2] not in db_gate.WAIT_ONLY):
         container = db_gate.container_of(COMPOSE_DIR, compose_file, service)
+        if silent:
+            not_recreated.add(container)
+            results.append(_not_answered(compose_file, service, asked=False))
+            continue
         try:
             release = await service_locks.claim_when_free(
                 "a recreate after a settings change", container, COMMAND_TIMEOUT, name=service)
@@ -747,6 +781,11 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
             try:
                 result = await _recreate_if_running(compose_file, service, profile,
                                                     unhealthy, not_recreated)
+            except DockerNotAnswering:
+                logger.error("%s not recreated: docker compose ps timed out after %ss; "
+                             "not asking Docker about the rest", service, QUERY_TIMEOUT)
+                silent = True
+                result = _not_answered(compose_file, service, asked=True)
             except EnvPendingError as e:
                 logger.warning("%s not recreated: %s", service, e)
                 hint = await _host_hint(compose_file, service, [])
@@ -769,6 +808,18 @@ async def recreate_consumers(consumers: List[Tuple[str, str, Optional[str]]]) ->
     return results
 
 
+async def _ps(compose_file: str, profile: Optional[str], service: str,
+              *states: str) -> Tuple[int, str]:
+    """`docker compose ps -q` of ``service`` in ``states``, with QUERY_TIMEOUT.
+    DockerNotAnswering when it times out."""
+    status = [arg for state in states for arg in ("--status", state)]
+    rc, out = await _run(_compose(compose_file, profile) + ["ps", "-q", *status, service],
+                         timeout=QUERY_TIMEOUT)
+    if rc == 124:
+        raise DockerNotAnswering(service)
+    return rc, out
+
+
 def _ps_failed(service: str, rc: int, out: str) -> Dict:
     logger.error("compose ps %s failed (exit %s): %s", service, rc, log_tail(out))
     return {"service": service, "status": "error",
@@ -784,8 +835,7 @@ async def _recreate_if_running(compose_file: str, service: str, profile: Optiona
     (_recreate_if_stopped)."""
     from . import db_gate  # db_gate imports this module
 
-    rc, out = await _run(_compose(compose_file, profile)
-                         + ["ps", "-q", "--status", "running", "--status", "restarting", service])
+    rc, out = await _ps(compose_file, profile, service, "running", "restarting")
     if rc != 0:
         return _ps_failed(service, rc, out)
     if not out:
@@ -824,8 +874,7 @@ async def _recreate_if_stopped(compose_file: str, service: str, profile: Optiona
     batch job's container is kept, as its log is what the last run left."""
     from . import db_gate  # db_gate imports this module
 
-    rc, out = await _run(_compose(compose_file, profile)
-                         + ["ps", "-q", "--status", "exited", "--status", "created", service])
+    rc, out = await _ps(compose_file, profile, service, "exited", "created")
     if rc != 0:
         return _ps_failed(service, rc, out)
     if not out:

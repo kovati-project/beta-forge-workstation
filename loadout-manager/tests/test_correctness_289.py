@@ -201,7 +201,7 @@ async def test_recreate_timeout_says_it_may_still_complete(main_module, monkeypa
     from api import secrets
     results = iter([(0, "abc123"), (124, "timed out")])
 
-    async def fake_run(argv, stdin=None, env=None):
+    async def fake_run(argv, stdin=None, env=None, timeout=None):
         return next(results)
 
     monkeypatch.setattr(secrets, "_run", fake_run)
