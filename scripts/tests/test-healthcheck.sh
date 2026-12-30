@@ -961,14 +961,31 @@ limit() { env DOCKER_CALL_TIMEOUT="$1" bash -c 'source "$0" 2>/dev/null; echo "$
 check "the limit can be set" test "$(limit 7)" = 7
 check "0 is not \"no limit\"" test "$(limit 0)" = 30
 check "a word is not a limit" test "$(limit soon)" = 30
+# lib_call LIMIT CODE: one docker call through the library, after CODE, which defines a
+# stand-in `timeout` for how long the call takes and how it ends
+lib_call() {
+    DOCKER_CALL_TIMEOUT=$1 bash -c 'set -u; source "$0"
+        docker_gave_up() { echo "gave up"; }
+        eval "$1"
+        docker exec x true
+        echo "rc=$?"' "$HERE/../lib/docker-limit.sh" "$2" 2>&1
+}
 # A call of a few ms can span the turn of a second, so $SECONDS says nothing about how
 # long it took. Here it moves on by the whole limit during a call that returns at once.
-quick=$(DOCKER_CALL_TIMEOUT=10 bash -c 'source "$0"
-    docker_gave_up() { echo "gave up"; }
-    timeout() { SECONDS=$((SECONDS + 10)); return 137; }
-    docker exec x true
-    echo "rc=$?"' "$HERE/../lib/docker-limit.sh" 2>&1)
-check "a quick 137 is not timed in whole seconds" test "$quick" = "rc=137"
+check "a quick 137 is not timed in whole seconds" \
+    test "$(lib_call 1 'timeout() { SECONDS=$((SECONDS + 1)); return 137; }')" = "rc=137"
+check "a 137 after a short while, under the limit: not a hang" \
+    test "$(lib_call 10 'timeout() { sleep 0.1; return 137; }')" = "rc=137"
+check "a little short of the limit, as after a step back of the clock: a hang" \
+    test "$(lib_call 1 'timeout() { sleep 0.7; return 124; }')" = "gave up"
+check "the time is read with a point or a comma" \
+    test "$(bash -c 'source "$0"
+        for t in 12.000345 12,000345; do docker_now "$t"; echo "$DOCKER_NOW"; done' \
+        "$HERE/../lib/docker-limit.sh")" = $'12000345\n12000345'
+# bash before 5.0 has no EPOCHREALTIME; unsetting it stands in for that
+old_bash='unset EPOCHREALTIME; timeout() { SECONDS=$((SECONDS + STEP)); return 137; }'
+check "no EPOCHREALTIME: a hang is still seen" test "$(lib_call 10 "STEP=10; $old_bash")" = "gave up"
+check "no EPOCHREALTIME: an early 137 is not one" test "$(lib_call 10 "STEP=0; $old_bash")" = "rc=137"
 
 # Ctrl-C while a docker call runs, on a terminal of its own.
 echo "Ctrl-C while docker is busy"

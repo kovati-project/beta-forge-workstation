@@ -29,16 +29,23 @@ trap 'exit 1' USR1
 # Ctrl-C ends the script also when the docker CLI catches it and exits by itself.
 trap 'exit 130' INT
 
+# docker_now "${EPOCHREALTIME:-}": DOCKER_NOW in microseconds, whatever the locale's decimal
+# sign. Not $SECONDS: in whole seconds, a call of a few ms can count as 1 s. Only bash
+# before 5.0, which has no EPOCHREALTIME, falls back to it.
+docker_now() { local t=${1:-$SECONDS.000000}; DOCKER_NOW=${t//[!0-9]/}; }
+
 docker() {
-    # microseconds, whatever the locale's decimal point. Not $SECONDS: whole seconds, so
-    # a call of a few ms that spans the turn of a second would count as 1 s.
-    local rc=0 started=${EPOCHREALTIME//[!0-9]/}
+    docker_now "${EPOCHREALTIME:-}"
+    local rc=0 started=$DOCKER_NOW
     if [[ -n "$DOCKER_MARK" && -s /dev/fd/$DOCKER_MARK ]]; then exit 1; fi
     # --foreground: docker stays in the script's process group, so Ctrl-C reaches it.
     # timeout runs the docker on PATH, not this function. -k: kill one that ignores TERM.
     timeout --foreground -k 5 "$DOCKER_LIMIT" docker "$@" || rc=$?
     # 124 and 137 can also come from the command of a `docker exec`: only after the limit
-    if (( (rc == 124 || rc == 137) && ${EPOCHREALTIME//[!0-9]/} - started >= DOCKER_LIMIT * 1000000 )); then
+    # Half a second short counts as reached: after a real hang the time is only a few ms
+    # over the limit, so a small step back of the clock would hide the hang.
+    docker_now "${EPOCHREALTIME:-}"
+    if (( (rc == 124 || rc == 137) && DOCKER_NOW - started >= DOCKER_LIMIT * 1000000 - 500000 )); then
         [[ -z "$DOCKER_MARK" ]] || echo gone >&"$DOCKER_MARK"
         docker_gave_up "$1" >&"$DOCKER_OUT"
         kill -s USR1 $$      # the script itself, from a subshell too
