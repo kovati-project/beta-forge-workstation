@@ -11,12 +11,29 @@ Usage: bash scripts/validate-phase09.sh [-h|--help]
 
 Checks Phase 09: MinIO, Qdrant, PostgreSQL, Langfuse, the compose file and the
 directories. Changes nothing. Run it from the repository root.
+Langfuse has to have a running container that is not unhealthy and answer on
+:3002. One that is still starting, or is unhealthy while its page already
+answers, is waited for; the check fails if that does not change in time.
+
+Environment:
+  PHASE09_TIMEOUT    seconds to wait for Langfuse (default 120)
+  DISABLED_SERVICES  with langfuse in it, Langfuse is not checked unless its
+                     container is running (default: the value in docker/.env)
+
 Exit status: 1 if a check failed.
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+
+# shellcheck source=lib/wait-helpers.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"        # wait_seconds, wait_for_url
+# shellcheck source=lib/loadout-state.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"       # container_running
+# shellcheck source=lib/optional-services.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
+LANGFUSE_WAIT=$(wait_seconds "${PHASE09_TIMEOUT:-120}" 120 PHASE09_TIMEOUT)   # as deploy-phase09.sh
 
 echo "=== Phase 09 Validation ==="
 echo ""
@@ -37,6 +54,75 @@ check_fail() {
 
 check_warn() {
     echo "⊘ $1"
+}
+
+# what_answered <url>: for a failed check, what the url answers with
+what_answered() {
+    local code
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$1" 2>/dev/null) || true
+    case "$code" in
+        [1-9][0-9][0-9]) echo "HTTP $code" ;;
+        *) echo "no answer" ;;
+    esac
+}
+
+# "<status> <health, or none>"; fails without the container or an answer from docker
+langfuse_state() {
+    docker inspect --type container -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' langfuse 2>/dev/null
+}
+
+check_langfuse() {
+    local state waited="" elapsed=0 started said=""
+    # Just after a start (deploy-all.sh --validate) the health state lags behind the
+    # page: "starting" until the first check has run, and "unhealthy" after a long first
+    # start until a check passes again. Wait for it, within one limit.
+    while :; do
+        started=$SECONDS
+        state=$(langfuse_state) || state=""
+        case "$state" in
+            "running starting") ;;
+            "running unhealthy")
+                curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1 || break ;;
+            *) break ;;
+        esac
+        elapsed=$(( elapsed + SECONDS - started ))
+        (( elapsed < LANGFUSE_WAIT )) || break
+        [[ -n "$said" ]] || echo "  Langfuse is ${state#running }: waiting up to ${LANGFUSE_WAIT}s for its health check"
+        said=1
+        sleep 2
+        elapsed=$(( elapsed + 2 ))
+    done
+    # Without a health check only the page tells; then look at the container again.
+    if [[ "$state" == "running none" ]]; then
+        wait_for_url http://localhost:3002 "$LANGFUSE_WAIT" 2 || waited=" after ${LANGFUSE_WAIT}s"
+        state=$(langfuse_state) || state=""
+    fi
+    case "$state" in
+        "running healthy"|"running none")
+            if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
+                check_pass "Langfuse responding on :3002"
+            else
+                check_fail "Langfuse not responding on :3002 ($(what_answered http://localhost:3002)$waited; check: docker logs langfuse)"
+            fi ;;
+        "running starting")
+            check_fail "Langfuse is still starting after ${LANGFUSE_WAIT}s: wait a minute, then run this again (if it stays so: docker logs langfuse)" ;;
+        "running unhealthy")
+            check_fail "Langfuse is unhealthy: its container fails its health check (check: docker logs --tail 50 langfuse)" ;;
+        restarting\ *)
+            check_fail "Langfuse keeps restarting (check: docker logs --tail 50 langfuse)" ;;
+        "")
+            if docker ps -q > /dev/null 2>&1; then
+                check_fail "Langfuse container is missing (deploy it: bash scripts/deploy-phase09.sh)"
+            else
+                check_fail "Langfuse not checked: cannot query docker (try: docker ps)"
+            fi ;;
+        "created "*)   # never started: it has no log
+            check_fail "Langfuse container is created, not running (deploy it: bash scripts/deploy-phase09.sh)" ;;
+        "paused "*)
+            check_fail "Langfuse container is paused, not running (run: docker unpause langfuse)" ;;
+        *)
+            check_fail "Langfuse container is ${state%% *}, not running (check: docker logs --tail 50 langfuse)" ;;
+    esac
 }
 
 # ========== AUTOMATED CHECKS ==========
@@ -61,7 +147,16 @@ fi
 if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     check_pass "Qdrant REST API responding on :6333"
 else
-    check_fail "Qdrant REST API not responding on :6333"
+    QDRANT_SAW=$(what_answered http://localhost:6333/collections)
+    case "$QDRANT_SAW" in
+        "HTTP 401"|"HTTP 403")
+            check_fail "Qdrant REST API on :6333 gives no access ($QDRANT_SAW)"
+            # as deploy-phase09.sh: no part of this stack sends Qdrant a key
+            echo "  It wants an API key. This stack sets none, and its scripts can't send one: look for"
+            echo "  QDRANT__SERVICE__API_KEY, ...READ_ONLY_API_KEY or ...ALT_API_KEY in the container's"
+            echo "  settings, or api_key in its config file. Or another server uses that port" ;;
+        *) check_fail "Qdrant REST API not responding on :6333 ($QDRANT_SAW; check: docker logs qdrant)" ;;
+    esac
 fi
 
 # 4. Qdrant health check
@@ -79,11 +174,18 @@ else
     check_fail "PostgreSQL not accepting connections (check: docker logs postgres)"
 fi
 
-# 6. Langfuse responding
-if curl -sf --max-time 10 http://localhost:3002 > /dev/null 2>&1; then
-    check_pass "Langfuse responding on :3002"
+# 6. Langfuse: its container, the container's health check and its page. Opted out
+# and not running: nothing to check (as healthcheck.sh and validate-phase07.sh).
+LANGFUSE_SKIP=0
+if service_disabled langfuse && ! container_running langfuse 2> /dev/null; then
+    LANGFUSE_SKIP=1
+    echo "-  Langfuse is in DISABLED_SERVICES; not checked"
 else
-    check_warn "Langfuse not responding (might still be initializing)"
+    FAILED_BEFORE=$FAILED
+    check_langfuse
+    if service_disabled langfuse && (( FAILED > FAILED_BEFORE )); then
+        echo "  It is in DISABLED_SERVICES but its container runs; after \"docker stop langfuse\" it is not checked"
+    fi
 fi
 
 # 7. Docker compose file valid
@@ -137,10 +239,12 @@ echo "[ ] Qdrant collections created:"
 echo "    - curl http://localhost:6333/collections | jq"
 echo "    - Should list: documents, code, research, security"
 echo ""
-echo "[ ] Langfuse accessible:"
-echo "    - Open https://langfuse.ai.local in browser"
-echo "    - Should show the sign-in page (sign-up is off by default, #474)"
-echo ""
+if (( ! LANGFUSE_SKIP )); then
+    echo "[ ] Langfuse accessible:"
+    echo "    - Open https://langfuse.ai.local in browser"
+    echo "    - Should show the sign-in page (sign-up is off by default, #474)"
+    echo ""
+fi
 echo "[ ] Document ingestion working:"
 echo "    - python3 scripts/setup-qdrant.py (initialize collections)"
 echo "    - python3 -m venv ~/.local/share/beta-forge/ingest-venv"

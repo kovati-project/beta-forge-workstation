@@ -271,6 +271,8 @@ case "$1 ${2:-}" in
         [[ " $* " != *" config --services "* ]] \
             || awk '/^[a-z]/ { s = /^services:/ } s && /^  [a-z0-9_-]+:/ { sub(/:.*/, ""); print $1 }' "$file" ;;
     "inspect "*)
+        # STUB_LANGFUSE: state and health of a Langfuse container (validate-phase09)
+        if [[ "${!#}" == langfuse && -n "${STUB_LANGFUSE:-}" ]]; then echo "$STUB_LANGFUSE"; exit 0; fi
         grep -q '^docker compose .* up ' "$CALL_LOG" || exit 1
         case "$*" in
             "inspect authentik "*) echo "${STUB_AUTHENTIK:-healthy}" ;;
@@ -349,9 +351,10 @@ limit_was 10 :8081/
 limit_was '10 5' :8888/jupyter/login    # the check, then the 404 question
 run . validate-phase08.sh
 expect "phase 08" fail '✗ n8n HTTP responding' 'Phase 08 NOT READY'
-run . validate-phase09.sh
+run . validate-phase09.sh STUB_LANGFUSE="running healthy"
 expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not responding' \
-    '⊘ Langfuse not responding' 'Phase 09 has '
+    '✗ Langfuse not responding on :3002 (no answer' 'Phase 09 has '
+limit_was 10 :3002
 run . validate-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not responding' \
     '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '

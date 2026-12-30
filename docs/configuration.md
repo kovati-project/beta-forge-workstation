@@ -207,7 +207,7 @@ naming the setting, and uses the default in the last column.
 | `PHASE05_SEARXNG_TIMEOUT` | `deploy-phase05.sh` | SearXNG on :8080, after Open WebUI | `60` |
 | `PHASE07_TIMEOUT` | `deploy-phase07.sh` | Label Studio on :8081 and JupyterLab on :8888, this long for each | `300` |
 | `PHASE08_TIMEOUT` | `deploy-phase08.sh` | the started containers to run, then n8n on :5678, this long for each | `120` |
-| `PHASE09_TIMEOUT` | `deploy-phase09.sh` | MinIO, Qdrant and PostgreSQL to answer, this long for each | `120` |
+| `PHASE09_TIMEOUT` | `deploy-phase09.sh`, `validate-phase09.sh` | MinIO, Qdrant, PostgreSQL and Langfuse (deploy), this long for each; the health check or page of a Langfuse that just started (validate) | `120` |
 | `PHASE09_PG_TIMEOUT` | `deploy-phase09.sh` | PostgreSQL on its first start, while `init.sql` is applied; also this script's default for `DB_WAIT_TIMEOUT`. From 0 to 3600: more is cut to 3600, anything else gives a warning and `180` | `180` |
 | `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus, Alertmanager and Grafana (deploy), cAdvisor (validate), this long for each | `120` |
 | `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
