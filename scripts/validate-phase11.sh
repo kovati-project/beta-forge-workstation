@@ -11,8 +11,10 @@ Usage: bash scripts/validate-phase11.sh [-h|--help]
 
 Checks Phase 11: the coding model (vllm-4gpu) and the embeddings (vllm-embed),
 OpenHands, the OpenHands overseer when docker/.env has OVERSEER_API_TOKEN, the
-compose and editor config files and the directories. Sends the model one
-completion request and changes nothing.
+compose and editor config files and the directories. Changes nothing.
+When the server lists qwen3.8-27b, it is sent one completion request: no answer
+in 60 s, an HTTP error or an answer that is not a completion is a failed check,
+a completion without the expected "return" (an empty one too) a warning.
 vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
 the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
 runs). During a loadout switch the check fails: run it again.
@@ -87,9 +89,11 @@ else
 fi
 
 # 1. Coding model (vllm-4gpu) serving qwen3.8-27b
+CODER_LISTED=0
 if (( CHECK_4GPU )); then
     if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
         check_pass "vllm-4gpu serving qwen3.8-27b on :8002"
+        CODER_LISTED=1
     else
         check_fail "vllm-4gpu not serving qwen3.8-27b on :8002"
     fi
@@ -163,14 +167,46 @@ for dir in /data/openhands /data/code-cache; do
     fi
 done
 
-# 8. Fill-in-the-middle completion (Continue tab autocomplete path)
-if (( CHECK_4GPU )); then
+# 8. Fill-in-the-middle completion (Continue tab autocomplete path). The name is
+# the one compose serves and the editor configs ask for. Not asked when check 1
+# did not find it listed: that has failed already, and a request would report the
+# same fault again.
+if (( CHECK_4GPU && ! CODER_LISTED )); then
+    echo "-  vllm-4gpu completion not tried: qwen3.8-27b is not listed on :8002 (check: docker logs --tail 50 vllm-4gpu)"
+elif (( CHECK_4GPU )); then
     FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
-    if curl -sf --max-time 60 -X POST http://localhost:8002/v1/completions \
-        -H "Content-Type: application/json" -d "$FIM_BODY" 2>/dev/null | grep -q "return"; then
+    # No -f: the HTTP code is read from the last line, after the answer.
+    FIM_RC=0
+    # The group's 2>/dev/null hides bash's own warning about a NUL byte in the answer.
+    { FIM_OUT=$(curl -s --max-time 60 -w '\n%{http_code}' -X POST http://localhost:8002/v1/completions \
+        -H "Content-Type: application/json" -d "$FIM_BODY") || FIM_RC=$?; } 2>/dev/null
+    FIM_CODE=${FIM_OUT##*$'\n'}
+    FIM_ANSWER=${FIM_OUT%$'\n'*}
+    # "return" or "other" for a completion (an empty text is one: the model may
+    # end at once), empty for anything else. The answer must be read as JSON: an
+    # error page can contain "return" too.
+    FIM_KIND=$(jq -r '.choices[0].text | strings
+        | if contains("return") then "return" else "other" end' <<< "$FIM_ANSWER" 2>/dev/null) || FIM_KIND=""
+    FIM_FAULT=""
+    if (( FIM_RC == 28 )); then
+        FIM_FAULT="no answer within 60 s"
+    elif (( FIM_RC != 0 )); then
+        FIM_FAULT="the request failed or the answer broke off (curl exit $FIM_RC, HTTP $FIM_CODE)"
+    elif [[ "$FIM_CODE" != 200 ]]; then
+        FIM_FAULT="HTTP $FIM_CODE"
+    elif [[ -z "$FIM_ANSWER" ]]; then
+        FIM_FAULT="an empty answer (HTTP 200)"
+    fi
+    if [[ -z "$FIM_FAULT" ]] && ! command -v jq > /dev/null; then
+        check_fail "vllm-4gpu completion not checked: jq is not installed (sudo apt install jq)"
+    elif [[ -z "$FIM_FAULT" && "$FIM_KIND" == return ]]; then
         check_pass "vllm-4gpu completes fill-in-the-middle requests"
+    elif [[ -z "$FIM_FAULT" && "$FIM_KIND" == other ]]; then
+        # The server works; what a model writes is not for this script to judge,
+        # and the large slot can hold another one.
+        check_warn "vllm-4gpu completes fill-in-the-middle requests, but without the expected \"return\": try tab autocomplete"
     else
-        check_warn "FIM completion test failed (might be loading model)"
+        check_fail "vllm-4gpu fill-in-the-middle completion failed: ${FIM_FAULT:-the answer is not a completion (no text in choices[0])} (check: docker logs --tail 50 vllm-4gpu)"
     fi
 fi
 

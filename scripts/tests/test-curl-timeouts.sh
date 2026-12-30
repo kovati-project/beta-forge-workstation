@@ -367,7 +367,10 @@ expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not res
     '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
 run . validate-phase11.sh STUB_PS="openhands"
 expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
-    '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
+    'vllm-4gpu completion not tried' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
+run ':8002/v1/completions' validate-phase11.sh STUB_PS="openhands"
+expect "phase 11, only the completion hangs" fail '✓ vllm-4gpu serving qwen3.8-27b' \
+    '✗ vllm-4gpu fill-in-the-middle completion failed: no answer within 60 s' 'Phase 11 has '
 limit_was 60 :8002/v1/completions
 run . validate-phase12.sh STUB_PS="whisper piper piper-openai"
 expect "phase 12" fail '✗ Piper API not responding' '✗ Whisper API not responding' \
