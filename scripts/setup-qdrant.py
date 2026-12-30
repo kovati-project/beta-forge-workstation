@@ -72,10 +72,11 @@ def _request(method, url, body, timeout):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read() or b"null")
     except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read() or b"null")
-        except ValueError:
-            return e.code, None
+        with e:     # an unclosed one is a warning on stderr with Python 3.14
+            try:
+                return e.code, json.loads(e.read() or b"null")
+            except ValueError:
+                return e.code, None
 
 
 def dig(answer, *keys):
