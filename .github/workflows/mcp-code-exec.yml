@@ -69,6 +69,10 @@ jobs:
         id: unit
         run: |
           node --version
+          # The real filesystem server, for test_read_limits.py, at the image's version.
+          version="$(sed -n 's/^ARG SERVER_FILESYSTEM_VERSION=//p' docker/mcp/filesystem/Dockerfile)"
+          npm install --silent --ignore-scripts --prefix "$RUNNER_TEMP/filesystem" "@modelcontextprotocol/server-filesystem@$version"
+          export FILESYSTEM_PACKAGE="$RUNNER_TEMP/filesystem/node_modules/@modelcontextprotocol/server-filesystem"
           python -m pytest -v --cov --cov-config=docker/mcp/.coveragerc --cov-report= --cov-fail-under=0 \
             docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
             docker/mcp/code-exec/tests/test_sweep.py docker/mcp/code-exec/tests/test_run_limits.py \
@@ -127,7 +131,9 @@ jobs:
         env:
           MCP_FILESYSTEM_URL: http://127.0.0.1:3100/mcp
           MCP_BROWSER_URL: http://127.0.0.1:3101/mcp
+          MCP_FILESYSTEM_DATASETS: /data/datasets
         run: |
+          sudo chown "$(id -u)" /data/datasets      # Docker made it; the tests put files there
           python -m pytest -v docker/mcp/filesystem/tests docker/mcp/browser/tests/test_browser_container.py
           # nothing but the test client's loopback ports is published
           docker port mcp-filesystem; docker port mcp-relay; docker port mcp-code-exec

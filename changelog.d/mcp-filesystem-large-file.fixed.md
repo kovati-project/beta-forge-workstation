@@ -1,0 +1,1 @@
+- `mcp-filesystem`: reading a large file no longer makes the server restart. One call can read 1 MB of text, or an image or sound file of 3 MB. Above that the answer says how large the file is and to read a part of it with `head` or `tail`, which stop at the same limit. Named pipes, sockets and devices are refused.

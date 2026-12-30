@@ -5,6 +5,10 @@
 request needs `Authorization: Bearer <token>`. Each server has its own token
 (#215), so a client that only reads files cannot run code.
 
+One call to `mcp-filesystem` can read 1 MB of text, or an image or sound file of 3 MB
+(`docker/mcp/filesystem/limited.mjs`). For a larger text file, ask `read_text_file` for a part
+with `head` or `tail`.
+
 ## Which token
 
 | Server | Variable in `docker/.env` |
