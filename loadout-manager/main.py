@@ -1305,8 +1305,8 @@ def get_status():
     `health` is about the start of the active loadout (api/switch_outcome.py):
     null, or {state, services} with state "waiting" (started, not healthy yet),
     "not_healthy" (a service keeps restarting or has exited) or "unknown"
-    (Docker did not answer). Later "job_finished" or "job_failed" say how its
-    training job ended (api/job_watch.py). null says that there is nothing to report: all were
+    (Docker did not answer). Later "job_finished", "job_stopped" or "job_failed"
+    say how its training job ended (api/job_watch.py). null says that there is nothing to report: all were
     healthy when last looked, or nothing is watched, as after a restart of
     loadout-manager. It is what the watch last saw; nothing is asked for here.
     """

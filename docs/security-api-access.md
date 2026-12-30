@@ -711,7 +711,7 @@ Meanwhile `GET /status` has `health`: `{"state": "waiting" | "not_healthy" |
 "unknown", "services": [...]}`, with the services that state is about. It is null
 when there is nothing to report: all were healthy when last looked (a later crash
 is for the [alerts](runbooks/alerts.md#loadoutservicedegraded) to say), nothing
-was started, or loadout-manager has restarted since.
+was started, or loadout-manager has restarted since (except for a training job, below).
 
 The watch ends without a line when a switch or Stop takes the containers down, or
 loadout-manager stops. It leaves a training job (`axolotl`) that has ended to the
@@ -723,10 +723,12 @@ change) is no longer watched; the line then names the others. None of this sets
 **How a training job ended.** While the active loadout has a job (`axolotl`),
 loadout-manager looks at its container every 15 seconds and writes one line per run:
 `loadout 'training-lora-text': axolotl finished after 3 h 12 min`, or `failed (exit
-code 1)`, `failed (out of memory)`, `was stopped or killed (exit code 137)`, or that
-it has no container any more. This goes on after a restart of loadout-manager; a job
+code 1)`, `failed (out of memory)`, `was stopped` (Stop on Tools), `was stopped or
+killed (exit code 137)`, or that it has no container any more. "Out of memory" is the
+host's memory; a run that ran out of GPU memory shows as `failed (exit code 1)`, and
+its container log says why. This goes on after a restart of loadout-manager; a job
 that ended meanwhile is reported then. `health` is then `{"state": "job_finished" |
-"job_failed", "services": ["axolotl"]}` until the next switch or Stop, and Tools shows
+"job_stopped" | "job_failed", "services": ["axolotl"]}` until the next switch or Stop, and Tools shows
 the same reason on the service's card. The loadout stays active: press Stop, or
 switch, to free its GPUs for another one.
 

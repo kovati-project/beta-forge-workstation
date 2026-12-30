@@ -7,7 +7,9 @@ finished, failed (exit code, out of memory), was killed, or lost its container.
 
 It reads the active loadout on each look, so it goes on after a restart of
 loadout-manager. A run that ended meanwhile is reported then, unless the feed
-already has its line. A run that is stopped through the API is not reported.
+already has its line. One that was stopped with Stop on Tools is said to be
+stopped, not to have failed. While a switch or Stop of the loadout takes the
+containers down (switch_in_progress, api/switch_recovery.py) nothing is judged.
 
 /status and the feed are readable without credentials: fixed text, names and exit
 codes only.
@@ -38,10 +40,18 @@ GONE_AFTER_S = 60
 _sleep = asyncio.sleep      # seams for tests
 _now = time.monotonic
 
+# SIGKILL and SIGTERM: also what the old run of a restart by hand ends with.
+KILLED = (137, 143)
+STOPPED = "was stopped"
+
 Run = Tuple[str, str]               # container id, StartedAt
 
 _last: Dict[str, Run] = {}          # job -> its run at the last look
-_told: Dict[str, Run] = {}          # job -> the run whose end needs no line any more
+_ran: Dict[str, Run] = {}           # job -> the run that was last seen running
+_told: Dict[str, Run] = {}          # job -> the run whose end has been told
+_said: Dict[str, str] = {}          # job -> what _look_at returned for that end
+_killed: Dict[str, Run] = {}        # job -> a run that was seen killed once
+_stopped: set = set()               # jobs that Stop was pressed for since the last look
 _gone_since: Dict[str, float] = {}
 # (loadout, state, jobs) for /status. Rebound whole: it is read from a worker thread.
 _health: Optional[Tuple[str, str, tuple]] = None
@@ -63,11 +73,11 @@ def how_it_ended(container) -> Optional[Tuple[bool, str]]:
         return None
     state = (container.attrs or {}).get("State") or {}
     code = state.get("ExitCode")
+    if code == 0:       # first: OOMKilled is also set when only a helper process was killed
+        return True, "finished"
     if state.get("OOMKilled") is True:
         return False, "failed (out of memory)"
-    if code == 0:
-        return True, "finished"
-    if code in (137, 143):
+    if code in KILLED:
         return False, f"was stopped or killed (exit code {code})"
     return False, f"failed (exit code {code})" if isinstance(code, int) else "failed"
 
@@ -86,7 +96,7 @@ def _took(state: Dict) -> str:
 def _in_feed(line: str, ended: Optional[datetime]) -> bool:
     """Whether the feed has this line from after the job's end: written before a
     restart of loadout-manager."""
-    since = ended.timestamp() - 5 if ended else 0
+    since = ended.timestamp() if ended else 0
     return any(e["detail"] == line and e["ts"] >= since for e in list(activity.activity_log))
 
 
@@ -104,28 +114,43 @@ def _look_at(profile: str, job: str, container) -> Optional[str]:
         if _now() - _gone_since.setdefault(job, _now()) < GONE_AFTER_S:
             return None
         if _told.get(job) != _last[job]:
-            _told[job] = _last[job]
+            _told[job], _said[job] = _last[job], "job_failed"
             _say(f"{prefix} has no container any more; how the job ended is not known")
-        return "job_failed"
+        return _said[job]
     _gone_since.pop(job, None)
     state = (container.attrs or {}).get("State") or {}
     run = (str(container.id), str(state.get("StartedAt")))
-    first, _last[job] = job not in _last, run
+    _last[job] = run
+    pressed = job in _stopped
+    _stopped.discard(job)
     end = how_it_ended(container)
     if end is None:
+        _ran[job] = run
         return None
     worked, said = end
-    if _told.get(job) != run:
-        _told[job] = run
-        line = f"{prefix} {said}{_took(state)}"
-        if not (first and _in_feed(line, _time(state.get("FinishedAt")))):
-            _say(line)
-    return "job_finished" if worked else "job_failed"
+    took, ended = _took(state), _time(state.get("FinishedAt"))
+    unseen = _ran.get(job) != run       # it may have been told before a restart
+    by_stop = f"{prefix} {STOPPED}{took}"
+    if _told.get(job) == run:
+        return _said.get(job)
+    if not worked and (pressed or unseen and _in_feed(by_stop, ended)):
+        line, result = by_stop, "job_stopped"
+    else:
+        line, result = f"{prefix} {said}{took}", "job_finished" if worked else "job_failed"
+        killed = (state.get("ExitCode") in KILLED and state.get("OOMKilled") is not True)
+        if killed and _killed.get(job) != run:
+            _killed[job] = run          # a restart by hand passes through this
+            return None
+    _told[job], _said[job] = run, result
+    if not (unseen and _in_feed(line, ended)):
+        _say(line)
+    return result
 
 
 def _active(lm) -> Tuple[Optional[str], List[str]]:
-    """The active loadout and its jobs; none while a switch or Stop runs."""
-    if lm is None or lm.state["switching"]:
+    """The active loadout and its jobs; none while a switch or Stop takes them down,
+    or one that a restart cut off is still being checked."""
+    if lm is None or lm.state["switch_in_progress"]:
         return None, []
     return lm.state["active_profile"], [s for s in lm.state["running_services"]
                                         if s in config.BATCH_SERVICES]
@@ -136,8 +161,6 @@ async def check_once() -> None:
     global _health
     lm = services_api._loadout_main()
     profile, jobs = _active(lm)
-    for job in [j for j in _last if j not in jobs]:
-        _forget(job)
     if not profile or not jobs:
         _health = None
         return
@@ -147,7 +170,7 @@ async def check_once() -> None:
         return                      # a switch or Stop began: it takes the job down
     states = {job: _look_at(profile, job, found.get(names[job])) for job in jobs
               if service_locks.current(names[job]) is None}
-    for state in ("job_failed", "job_finished"):
+    for state in ("job_failed", "job_stopped", "job_finished"):
         ended = tuple(j for j, s in states.items() if s == state)
         if ended:
             _health = (profile, state, ended)
@@ -155,17 +178,21 @@ async def check_once() -> None:
     _health = None
 
 
-def _forget(job: str) -> None:
-    for known in (_last, _told, _gone_since):
-        known.pop(job, None)
+def seen(job: str) -> bool:
+    """Whether this watch has seen a run of the job, and so says when it is gone."""
+    return job in _last
 
 
 def _claimed(containers: Tuple[str, ...]) -> None:
-    """Told of every claim: what is stopped through the API has not failed. The
-    next run is another one and is reported again."""
-    for job, run in _last.items():
-        if config.SERVICE_MAP.get(job, job) in containers:
-            _told[job] = run
+    """Told of every claim (api/service_locks.py): a stop explains the end of the run
+    it was for, which the next look finds. If the job still runs then, it does not."""
+    for job in config.BATCH_SERVICES:
+        name = config.SERVICE_MAP.get(job, job)
+        if name in containers:
+            if service_locks.current(name) == "a stop":
+                _stopped.add(job)
+            else:
+                _stopped.discard(job)
 
 
 service_locks.listeners.append(_claimed)

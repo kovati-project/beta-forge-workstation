@@ -255,7 +255,8 @@ def _look(w: _Watch, found: Optional[Dict]) -> bool:
         waiting = list(w.containers)
     else:
         for service in [s for s, c in w.containers.items() if s in config.BATCH_SERVICES
-                        and job_watch.how_it_ended(found.get(c))]:
+                        and (job_watch.how_it_ended(found.get(c))
+                             or found.get(c) is None and job_watch.seen(s))]:
             del w.containers[service]
             w.taken_over = True
         if not w.containers:
