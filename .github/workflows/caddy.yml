@@ -80,6 +80,10 @@ jobs:
       - name: response header tests
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_security_headers.py
         working-directory: loadout-manager
+      # The whole file, global options included. One test stalls for over a minute on purpose.
+      - name: time limit tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_time_limits.py
+        working-directory: loadout-manager
 
   non-root:
     # #68: compose runs Caddy as 10080 with no capabilities. Start it the way the host

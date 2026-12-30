@@ -21,6 +21,30 @@
 
 	# Per-request metrics (caddy_http_*), served by the :2021 site at the end.
 	metrics
+
+	# How long a client may stall while it sends a request body or takes an answer.
+	# Caddy's default for both is 1 minute, which cuts a paused browser download, or
+	# a large upload over a network that drops for a moment. Each limit starts again
+	# with every read or write that gets through, so it does not bound how long a
+	# transfer, an SSE stream, a WebSocket or a slow model answer lasts; a client
+	# that is gone or stuck is still let go when it runs out. Reading the request
+	# headers keeps the default (1 minute).
+	# docs/runbooks/caddy-subpaths.md, "Time limits".
+	servers {
+		timeouts {
+			# an upload has no pause button: a stall is the network (sleep, Wi-Fi)
+			read_body_idle 10m
+			# a download has one, in every browser
+			write_idle 1h
+		}
+	}
+
+	# On stop or restart, wait this long for open requests, then exit. Without it one
+	# open stream keeps Caddy running, refusing new connections, until Docker kills it
+	# (10 s). Keep it below that stop time. A reload is not affected: Caddy logs
+	# "server graceful shutdown 5s timeout", as an error, for the old config and lets
+	# its requests finish.
+	grace_period 5s
 }
 
 (authentik_forward_auth) {
@@ -31,6 +55,12 @@
 		trusted_proxies private_ranges
 		# Send original URI so Authentik can redirect post-auth
 		header_up X-Authentik-Redirect-Uri {http.request.uri}
+		# An Authentik that accepts the connection and never answers would leave every
+		# page loading for ever. After this the request gets an empty 504 and stays
+		# refused. Well above a slow check on a busy Authentik.
+		transport http {
+			response_header_timeout 90s
+		}
 	}
 }
 
