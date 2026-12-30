@@ -117,15 +117,28 @@ export function busyText(error, name = '') {
 // endpoint on auth.ai.local. fetch() would follow it to that other origin, which
 // sends no CORS headers, and reject with the same TypeError as a network error. A
 // read sent with NO_FOLLOW gets the redirect back instead, as an 'opaqueredirect'
-// response. The API's own 401 (no identity, api/access.py) means the same. A 403
-// is a signed-in user without the role (Admin only): the server's reason says so.
+// response. Reloading the page then leads to the sign-in: SIGNED_OUT.
+//
+// The API's own 401 (no identity, api/access.py unauthorized()) is different: no
+// forward_auth stood in front of the request. That is the UI opened directly on the
+// manager's port (http://<host>:8800) with LOADOUT_REQUIRE_AUTH on, where there is no
+// sign-in to reload into: a browser can only use the UI through
+// https://ai.local/loadout/ (docs/security-api-access.md). It is shown as
+// NOT_SIGNED_IN with the API's reason, which says how to sign in. A 401 without the
+// API's error body (not the API's) is taken as the sign-in's.
+//
+// A 403 is a signed-in user without the role (Admin only): the server's reason says so.
 export const SIGNED_OUT = 'You may be signed out. Reload the page to sign in.';
+export const NOT_SIGNED_IN = 'The API refused the request as not signed in';
+// A 200 whose body could not be read as JSON, and was not the sign-in page.
+export const NOT_JSON = "The API answered with something that isn't JSON";
 export const NO_FOLLOW = { redirect: 'manual' };
 
 const isJson = (response) => /\bjson\b/i.test(response.headers?.get?.('content-type') || '');
 
-// Whether `response` is the sign-in instead of the API's answer: the redirect not
-// followed, a 401, or a redirect that was followed to a page that is not JSON.
+// Whether `response` is not the API's answer because a sign-in is wanted: the
+// redirect not followed, a 401, or a redirect that was followed to a page that is
+// not JSON.
 export function isSignedOut(response) {
   if (response.type === 'opaqueredirect' || response.status === 401) return true;
   return Boolean(response.redirected) && !isJson(response);
@@ -136,24 +149,32 @@ export function isSignedOut(response) {
 // {kind, reason, status}: `reason` is the server's message (detail.message) or null.
 // - 'unanswered': no answer. That is also a gateway's 502/504 without the API's
 //   error body: Caddy's own, when it got no answer from the API.
-// - 'signed-out': isSignedOut.
+// - 'signed-out': the sign-in's redirect, or a 401 that is not the API's.
+// - 'not-signed-in': the API's own 401 (no sign-in in front of it), with its reason.
+// - 'unreadable': the answer's body was not JSON (response.json() threw a
+//   SyntaxError). A followed redirect to the sign-in page never gets here: the
+//   caller sees isSignedOut before it reads the body.
 // - 'answered': any other answer.
 export async function readFailure(failure) {
+  if (failure?.name === 'SyntaxError') return { kind: 'unreadable', reason: null, status: null };
   if (typeof failure?.ok !== 'boolean') return { kind: 'unanswered', reason: null, status: null };
   const { status } = failure;
   if (failure.type === 'opaqueredirect') return { kind: 'signed-out', reason: null, status };
   const reason = await errorDetail(failure, null);
+  if (status === 401 && reason) return { kind: 'not-signed-in', reason, status };
   if (isSignedOut(failure)) return { kind: 'signed-out', reason, status };
   if (!reason && (status === 502 || status === 504)) return { kind: 'unanswered', reason, status };
   return { kind: 'answered', reason, status };
 }
 
 // The line to show for readFailure()'s result: `unreachable` (the caller's words)
-// for no answer, SIGNED_OUT, or `answered` followed by the server's reason, or by
-// "HTTP <status>" when there is none.
+// for no answer, SIGNED_OUT, NOT_SIGNED_IN with the API's reason, NOT_JSON, or
+// `answered` followed by the server's reason, or by "HTTP <status>" when there is none.
 export function failureLine({ kind, reason, status }, unreachable, answered = '') {
   if (kind === 'unanswered') return unreachable;
   if (kind === 'signed-out') return SIGNED_OUT;
+  if (kind === 'not-signed-in') return `${NOT_SIGNED_IN}: ${reason}`;
+  if (kind === 'unreadable') return NOT_JSON;
   return `${answered}${reason || `HTTP ${status}`}`;
 }
 
@@ -161,6 +182,10 @@ export const failureText = async (failure, unreachable, answered = '') => (
   failureLine(await readFailure(failure), unreachable, answered)
 );
 
-// A poll's failure as one line: it is tried again, except that signing in again
-// is up to the user.
-export const retryNote = (text) => (text === SIGNED_OUT ? `⚠ ${text}` : `⚠ ${text} — retrying…`);
+// Whether a line from failureLine asks the user to sign in: trying the read
+// again does not help until they do.
+export const needsSignIn = (text) => text === SIGNED_OUT || String(text ?? '').startsWith(`${NOT_SIGNED_IN}:`);
+
+// A poll's failure as one line: it is tried again, except that signing in is up
+// to the user.
+export const retryNote = (text) => (needsSignIn(text) ? `⚠ ${text}` : `⚠ ${text} — retrying…`);

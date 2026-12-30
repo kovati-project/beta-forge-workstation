@@ -3,6 +3,7 @@ import { useApp } from '../context/useApp';
 import { nvlinkBridges } from '../utils/gpus';
 import { Unavailable } from './Unavailable';
 import './NVLinkTopology.css';
+import { asSentence } from '../utils/apiErrors';
 
 // The drawing as rows of GPU indices: first one per bridge (nvlinkBridges),
 // then the other GPUs two per row without one.
@@ -199,7 +200,7 @@ export function NVLinkTopology() {
     <div className="nvlink-topology">
       {/* The sidebar announces a failed /status; this says what the diagram shows. */}
       {state.statusError && (
-        <Unavailable what="GPU status refresh" reason={`${state.statusError}. The diagram shows the last reading received.`} />
+        <Unavailable what="GPU status refresh" reason={`${asSentence(state.statusError)} The diagram shows the last reading received.`} />
       )}
       <svg viewBox={`0 0 680 ${20 + rows.length * ROW_HEIGHT}`} className="nvlink-svg" role="img" aria-label={summary}>
         {rows.map(renderRow)}

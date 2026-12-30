@@ -5,7 +5,7 @@ export const PAGES = [
     id: 'Dashboard', route: '/dashboard', title: 'Dashboard',
     normal: [/GPU 0/, /GPU 3/, /ACTIVITY/i, /inference-4gpu/],
     unavailable: [/Telemetry unavailable/, /No active loadout/],
-    failed: [/⚠ (API unreachable|API error: |You may be signed out)/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
+    failed: [/⚠ (API unreachable|API error: |You may be signed out|The API refused the request as not signed in)/, /Unavailable: services/, /Telemetry unavailable/, /Unavailable: active loadout/],
   },
   {
     id: 'Loadout', route: '/loadout', title: 'Loadout',
