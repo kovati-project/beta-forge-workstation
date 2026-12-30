@@ -612,6 +612,23 @@ groups:
           description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
 
+  # A switch or Stop that a restart of loadout-manager cut off
+  # (api/switch_recovery.py). The gauge stays 1 until the next successful switch or
+  # a Stop, over further restarts too: after such a restart no loadout may be
+  # recorded, and then ProfileServiceDown has nothing to watch.
+  - name: switch_alerts
+    interval: 30s
+    rules:
+      - alert: SwitchInterrupted
+        expr: loadout_switch_interrupted == 1
+        labels:
+          severity: warning
+          component: loadout
+        annotations:
+          summary: "A loadout switch was interrupted by a restart"
+          description: "A loadout switch or Stop was cut off by a restart, so the loadout that should be running may be missing or only partly started. Nothing was started or stopped to repair it. /status on loadout-manager says which switch; the alert ends with the next successful switch or a Stop."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#switchinterrupted"
+
   # Alertmanager itself (job alertmanager). These alerts go out through
   # Alertmanager too, so while every channel fails they show only in Prometheus
   # (/alerts). A stopped Alertmanager is ServiceDown's.

@@ -30,6 +30,56 @@ _SUMMARY_FANOUT_LIMIT = 8
 _COLLECTION_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9_.-]{1,64}$")
 
 
+INVALID_ANSWER = "Qdrant returned an invalid response"
+
+
+def result_of(response: httpx.Response, kind: type):
+    """``result`` of a Qdrant answer. ValueError when the body is not Qdrant's (a
+    proxy's page, other JSON) or ``result`` is not a ``kind``: an answer that makes
+    no sense must not read as "nothing there"."""
+    body = response.json()
+    result = body.get("result") if isinstance(body, dict) else None
+    if not isinstance(result, kind):
+        raise ValueError(f"Qdrant's answer has no {kind.__name__} in result")
+    return result
+
+
+def collection_names(response: httpx.Response) -> List[str]:
+    """The names in an answer to GET /collections; ValueError as for result_of."""
+    listed = result_of(response, dict).get("collections")
+    if not isinstance(listed, list):
+        raise ValueError("Qdrant's answer has no list of collections")
+    names = [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+    if listed and not names:
+        raise ValueError("Qdrant's list of collections has no names")
+    return names
+
+
+def says_not_found(response: httpx.Response) -> bool:
+    """Qdrant's own 404 ({"status": {"error": ...}}): no such collection. The 404 page
+    of another server at Qdrant's address says nothing about the collection."""
+    if response.status_code != 404:
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and isinstance(body.get("status"), dict) and "error" in body["status"]
+
+
+def point_count(info: Dict):
+    """The number of points in a collection's info; None when it does not say."""
+    count = info.get("points_count")
+    return count if isinstance(count, int) else None
+
+
+def collection_params(info: Dict) -> Dict:
+    """``config.params`` of a collection's info; {} when it has none."""
+    config = info.get("config")
+    params = config.get("params") if isinstance(config, dict) else None
+    return params if isinstance(params, dict) else {}
+
+
 def _vector_size(vectors):
     """The vector dimension from a collection's `config.params.vectors`, or None.
 
@@ -42,9 +92,10 @@ def _vector_size(vectors):
     if "size" in vectors:
         size = vectors["size"]
         return size if isinstance(size, int) else None
-    sizes = {v.get("size") for v in vectors.values() if isinstance(v, dict)}
-    only = next(iter(sizes)) if len(sizes) == 1 else None
-    return only if isinstance(only, int) else None
+    sizes = [v.get("size") for v in vectors.values() if isinstance(v, dict)]
+    if not sizes or not isinstance(sizes[0], int):
+        return None
+    return sizes[0] if all(size == sizes[0] for size in sizes) else None
 
 
 async def _collection_summary(client: httpx.AsyncClient, name: str) -> Dict:
@@ -56,13 +107,11 @@ async def _collection_summary(client: httpx.AsyncClient, name: str) -> Dict:
     try:
         response = await client.get(f"{QDRANT_URL}/collections/{quote(name, safe='')}")
         response.raise_for_status()
-        info = response.json().get("result") or {}
-    except (httpx.HTTPError, ValueError, AttributeError):
+        info = result_of(response, dict)
+    except (httpx.HTTPError, ValueError):
         return summary
-    count = info.get("points_count")
-    summary["count"] = count if isinstance(count, int) else None
-    params = (info.get("config") or {}).get("params") or {}
-    summary["dimension"] = _vector_size(params.get("vectors"))
+    summary["count"] = point_count(info)
+    summary["dimension"] = _vector_size(collection_params(info).get("vectors"))
     return summary
 
 
@@ -78,8 +127,7 @@ async def list_collections() -> Dict:
         async with httpx.AsyncClient() as client:
             response = await client.get(f"{QDRANT_URL}/collections")
             response.raise_for_status()
-            listed = (response.json().get("result") or {}).get("collections") or []
-            names = [c["name"] for c in listed if isinstance(c, dict) and isinstance(c.get("name"), str)]
+            names = collection_names(response)
             limit = asyncio.Semaphore(_SUMMARY_FANOUT_LIMIT)
 
             async def _bounded_summary(name: str) -> Dict:
@@ -88,6 +136,9 @@ async def list_collections() -> Dict:
 
             return {"collections": list(await asyncio.gather(
                 *(_bounded_summary(name) for name in names)))}
+    except ValueError as e:
+        logger.error("Qdrant's list of collections cannot be used: %s", e)
+        raise HTTPException(status_code=502, detail=INVALID_ANSWER)
     except Exception as e:
         # The UI renders the 503 detail as-is, so it stays fixed and the real
         # error (which may include Qdrant's URL) goes to the log.
@@ -113,9 +164,9 @@ async def delete_collection(name: str) -> Dict:
             # Sent, but no answer came: Qdrant may have deleted it.
             log_event("vector", "delete of a collection may have failed: no answer from Qdrant")
         raise HTTPException(status_code=503, detail="Qdrant unavailable")
-    if response.status_code == 404:
+    if says_not_found(response):
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
-    if response.status_code >= 400:
+    if response.status_code >= 400 and response.status_code != 404:
         # Qdrant's text is its own (it can name storage paths): log it (#364).
         logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
                      name, response.status_code, response.text[:200])
@@ -131,16 +182,18 @@ async def delete_collection(name: str) -> Dict:
                             detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
                                    "see the loadout-manager log")
     try:
-        deleted = response.json().get("result")
-    except (ValueError, AttributeError):
+        if response.status_code == 404:
+            raise ValueError("HTTP 404 that is not Qdrant's")
+        deleted = result_of(response, bool)
+    except ValueError as e:
         # Not Qdrant's answer, so nothing says the collection is gone.
-        logger.error("Qdrant delete of %s returned a body that is not a JSON object", name)
+        logger.error("Qdrant delete of %s: the answer cannot be used: %s", name, e)
         log_event("vector", "delete of a collection may have failed: "
                             "Qdrant returned an invalid response")
-        raise HTTPException(status_code=502, detail="Qdrant returned an invalid response; reload "
+        raise HTTPException(status_code=502, detail=f"{INVALID_ANSWER}; reload "
                                                     "the list to see whether the collection is gone")
     # Qdrant answers 200 with result false for a collection that does not exist.
-    if deleted is False:
+    if not deleted:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
     log_event("vector", "deleted a collection")
     return {"status": "deleted", "collection": name}
@@ -167,15 +220,19 @@ async def search_vectors(collection: str, query: List[float],
     except httpx.HTTPError as e:
         logger.error("Qdrant search failed for collection %s: %s", collection, e)
         raise HTTPException(status_code=502, detail="Qdrant unreachable")
-    if response.status_code == 404:
+    if says_not_found(response):
         raise HTTPException(status_code=404, detail=f"Collection {collection} not found")
+    if response.status_code == 404:
+        logger.error("Qdrant search for collection %s: HTTP 404 that is not Qdrant's", collection)
+        raise HTTPException(status_code=502, detail=INVALID_ANSWER)
     if response.status_code >= 400:
         logger.error("Qdrant search for collection %s returned HTTP %s: %s",
                      collection, response.status_code, response.text[:200])
         raise HTTPException(status_code=502,
                             detail=f"Qdrant search failed (HTTP {response.status_code})")
     try:
+        result_of(response, list)
         return response.json()
-    except ValueError:
-        logger.error("Qdrant search for collection %s returned a non-JSON body", collection)
-        raise HTTPException(status_code=502, detail="Qdrant returned an invalid response")
+    except ValueError as e:
+        logger.error("Qdrant search for collection %s: the answer cannot be used: %s", collection, e)
+        raise HTTPException(status_code=502, detail=INVALID_ANSWER)

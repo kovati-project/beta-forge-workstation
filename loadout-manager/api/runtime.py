@@ -423,6 +423,22 @@ def running_names(timeout: float) -> Set[str]:
             pass
 
 
+def container_statuses() -> Dict[str, str]:
+    """{container name: status} of every container, running or not: one list
+    call, nothing inspected. Raises DockerUnavailable. Blocking."""
+    client = _client()
+    try:
+        return {listed_name(c): c.status
+                for c in client.containers.list(all=True, sparse=True)}
+    except Exception as e:
+        raise _unavailable("cannot list containers", e)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def inspected(names: Set[str]) -> Dict[str, object]:
     """{container name: container} of those in ``names`` that exist, running or
     not, each inspected. Raises DockerUnavailable. Blocking."""

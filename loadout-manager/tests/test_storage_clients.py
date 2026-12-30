@@ -12,6 +12,7 @@
 
 import socket
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -79,7 +80,8 @@ def test_a_hanging_minio_is_given_up_after_one_short_try(api, monkeypatch):
     monkeypatch.setattr(storage, "MINIO_ENDPOINT", "127.0.0.1:%d" % server.getsockname()[1])
     monkeypatch.setenv("MINIO_SECRET_KEY", "not-a-real-one")
     monkeypatch.setattr(storage, "_MINIO_CONNECT_TIMEOUT", 0.2, raising=False)
-    monkeypatch.setattr(storage, "_MINIO_READ_TIMEOUT", 0.2, raising=False)
+    # The list of buckets has a limit of its own: the long one would fail the join below.
+    monkeypatch.setattr(storage, "_MINIO_FIRST_TIMEOUT", 0.2)
     storage._minio_cache.clear()
     outcome = []
 
@@ -177,6 +179,33 @@ def test_a_listing_that_answers_late_but_in_time_is_counted(minio_like, monkeypa
     rows = storage._get_minio_collections([])
     assert [(r["name"], r["size_bytes"], r.get("error")) for r in rows] == [
         ("aaa", 5, None), ("bbb", 5, None), ("ccc", 5, None)]
+
+
+def test_an_object_listing_does_not_have_the_short_limit(minio_like, monkeypatch):
+    storage, server = minio_like
+    server.delay = 0.6
+    monkeypatch.setattr(storage, "_MINIO_FIRST_TIMEOUT", 0.3)
+    monkeypatch.setattr(storage, "_MINIO_READ_TIMEOUT", 5.0)
+    assert [r.get("error") for r in storage._get_minio_collections([])] == [None] * 3
+
+
+def test_a_bucket_of_a_hanging_minio_is_given_up_soon(api, monkeypatch):
+    """The detail page asks for the bucket's region first, not for the list of buckets."""
+    from api import storage
+    if storage.Minio is None:
+        pytest.skip("minio is not installed")
+    server = socket.create_server(("127.0.0.1", 0))
+    monkeypatch.setattr(storage, "MINIO_ENDPOINT", "127.0.0.1:%d" % server.getsockname()[1])
+    monkeypatch.setenv("MINIO_SECRET_KEY", "not-a-real-one")
+    monkeypatch.setattr(storage, "_MINIO_FIRST_TIMEOUT", 0.2)
+    storage._minio_cache.clear()
+    started = time.monotonic()
+    try:
+        r = api.client.get("/api/storage/detail", params={"type": "minio", "name": "docs"})
+        assert r.status_code == 503 and time.monotonic() - started < 10
+    finally:
+        server.close()
+        storage._minio_cache.clear()
 
 
 @pytest.mark.parametrize("route", ["summary", "buckets"])

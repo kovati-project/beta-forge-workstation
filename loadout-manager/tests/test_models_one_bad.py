@@ -305,8 +305,13 @@ def test_a_failed_download_keeps_a_folder_it_made_that_is_not_empty(m, monkeypat
                          json={"repo_id": "Qwen/Qwen3-8B",
                                "local_name": "qwen3"}).status_code == 200
     m.started[-1]()
-    assert _status(m)["status"] == "error"
+    s = _status(m)
+    assert s["status"] == "error"
     assert (m.vllm / "qwen3" / "copied-in.txt").exists()
+    # It says so: Delete under Incomplete downloads would remove that file too.
+    assert s["error"] == (str(m.models.NoFiles("Qwen/Qwen3-8B")) + ". "
+                          + m.models.LEFT_OTHER_FILES.format(name="qwen3"))
+    assert m.client.get("/api/models/vllm/local").json()["incomplete"] == ["qwen3"]
 
 
 # ── a failed download keeps what was there before (review of #997) ───────────
@@ -338,9 +343,13 @@ def test_a_failed_download_keeps_a_folder_that_was_there_before(m, monkeypatch, 
     assert r.status_code == 200, r.text
     assert r.json()["new_folder"] is False
     m.started[-1]()
-    assert _status(m)["status"] == "error"
+    s = _status(m)
+    assert s["status"] == "error"
     assert d.is_dir()
     assert {p.name: p.read_text() for p in d.iterdir()} == before
+    # Said for the one listed under Incomplete downloads, whose Delete removes it all.
+    left = m.models.LEFT_WAS_THERE.format(name="qwen3")
+    assert s["error"].endswith(left) is (".downloading" in before), s["error"]
 
 
 def test_a_download_that_fails_after_the_listing_keeps_its_folder_as_incomplete(m, monkeypatch):
@@ -386,3 +395,155 @@ def test_register_of_a_path_that_is_too_long_is_404(m, monkeypatch):
     r = m.client.post("/api/models/local/register",
                       json={"path": str(m.models_root / "x"), "name": "x"})
     assert r.status_code == 404, r.text
+
+
+# ── review of #997, items 2, 3, 4 and 7 (models-follow-ups) ──────────────────
+
+def _assert_unreadable_refused(m, r, slot_before):
+    assert r.status_code == 409, r.text
+    assert set(r.json()["detail"]) == {"message"}
+    assert m.models.SKIP_UNREADABLE in r.json()["detail"]["message"]
+    assert str(m.tmp) not in r.text and "PermissionError" not in r.text
+    assert m.started == []
+    slot = m.vllm / "current"
+    assert (os.readlink(slot) if slot.is_symlink() else None) == slot_before
+
+
+def _download_and_activate_refused(m, symlinks_ok):
+    """The entry ``locked`` is listed under ``skipped``: a download into it is
+    refused (it was a bare 500) and so is loading it (it answered 200 and
+    pointed the slot at it)."""
+    _model(m.vllm / "qwen")
+    slot_before = None
+    if symlinks_ok:
+        (m.vllm / "current").symlink_to("qwen", target_is_directory=True)
+        slot_before = "qwen"
+    local = m.client.get("/api/models/vllm/local").json()
+    assert {"name": "locked", "reason": m.models.SKIP_UNREADABLE} in local["skipped"]
+    for overwrite in (False, True):
+        r = m.client.post("/api/models/vllm/download", json={
+            "repo_id": "Qwen/Qwen3-8B", "local_name": "locked", "overwrite": overwrite})
+        _assert_unreadable_refused(m, r, slot_before)
+    r = m.client.post("/api/models/vllm/activate", json={"slot": "pair-a", "model": "locked"})
+    _assert_unreadable_refused(m, r, slot_before)
+    assert "slot is left as it is" in r.text
+
+
+def test_an_unreadable_entry_cannot_be_downloaded_into_or_loaded(m, monkeypatch, request):
+    symlinks_ok = os.name != "nt"
+    if symlinks_ok:
+        request.getfixturevalue("symlinks")
+    _model(m.vllm / "locked")
+    _cannot_list(monkeypatch, m.vllm / "locked")
+    _download_and_activate_refused(m, symlinks_ok)
+
+
+@real_posix_permissions
+def test_a_really_unreadable_entry_cannot_be_downloaded_into_or_loaded(m, locked):
+    _model(m.vllm / "locked")
+    locked(m.vllm / "locked")
+    _download_and_activate_refused(m, True)
+
+
+@real_posix_permissions
+def test_an_entry_that_cannot_be_searched_cannot_be_downloaded_into_or_loaded(m):
+    """Readable but without search (x) permission: listed, but nothing in it can
+    be opened."""
+    d = _model(m.vllm / "locked")
+    d.chmod(0o644)
+    try:
+        _download_and_activate_refused(m, True)
+    finally:
+        d.chmod(0o755)
+
+
+def test_a_folder_that_was_removed_before_the_start_is_not_unreadable(m):
+    """_entry_problem says nothing for a name that is not there: a new download."""
+    r = m.client.post("/api/models/vllm/download",
+                      json={"repo_id": "Qwen/Qwen3-8B", "local_name": "fresh"})
+    assert r.status_code == 200, r.text
+
+
+def _deep(m):
+    deep = m.models_root / "a" / "b" / "c" / "d"      # depth 4, the scan's limit
+    _model(deep / "model")
+    return deep
+
+
+def test_an_unreadable_folder_at_the_depth_limit_is_named(m, monkeypatch):
+    """It was left out without a word: the scan does not list below that depth."""
+    _model(m.models_root / "run1")
+    deep = _deep(m)
+    _cannot_list(monkeypatch, deep)
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert [x["name"] for x in r.json()["models"]] == ["run1"]
+    assert r.json()["skipped"] == [{"name": "models/a/b/c/d",
+                                    "reason": m.models.SKIP_UNREADABLE}]
+
+
+def test_a_readable_folder_at_the_depth_limit_is_not_named(m):
+    _deep(m)
+    r = m.client.get("/api/models/local")
+    assert r.json()["models"] == [] and r.json()["skipped"] == []
+
+
+@real_posix_permissions
+def test_a_really_unreadable_folder_at_the_depth_limit_is_named(m, locked):
+    deep = _deep(m)
+    locked(deep)
+    r = m.client.get("/api/models/local")
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"name": "models/a/b/c/d",
+                                    "reason": m.models.SKIP_UNREADABLE}]
+
+
+@pytest.mark.parametrize("what", ["file", "empty file", "empty subfolder"])
+def test_what_is_copied_in_while_a_failed_download_is_cleaned_up_is_kept(m, monkeypatch, what):
+    """Between _holds_nothing and the removal: only the download's own files
+    go, then rmdir, which fails; the marker is written back, so the folder is
+    an incomplete download (not a model, not a folder without weights)."""
+    _listed_late(m, monkeypatch, [])
+    d = m.vllm / "qwen3"
+    real = m.models.hf_download.forget_record
+
+    def copy_in(folder):
+        if what == "empty subfolder":
+            (d / "sub").mkdir()
+        else:
+            (d / "config.json").write_text("{}" if what == "file" else "")
+        real(folder)
+    monkeypatch.setattr(m.models.hf_download, "forget_record", copy_in)
+    assert m.client.post("/api/models/vllm/download",
+                         json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"}).status_code == 200
+    m.started[-1]()
+    s = _status(m)
+    assert s["status"] == "error"
+    assert s["error"].endswith(m.models.LEFT_OTHER_FILES.format(name="qwen3"))
+    assert sorted(p.name for p in d.iterdir()) == sorted(
+        [m.models.DOWNLOADING_MARKER, "sub" if what == "empty subfolder" else "config.json"])
+    assert (d / m.models.DOWNLOADING_MARKER).read_text() == "Qwen/Qwen3-8B\n"
+    local = m.client.get("/api/models/vllm/local").json()
+    assert local["incomplete"] == ["qwen3"] and local["models"] == [] and local["not_ready"] == []
+
+
+def test_a_failed_download_whose_folder_cannot_be_removed_says_so(m, monkeypatch, caplog):
+    _listed_late(m, monkeypatch, [])
+    d = m.vllm / "qwen3"
+    real = Path.rmdir
+
+    def rmdir(self):
+        if self == d:
+            raise PermissionError(13, "denied")
+        return real(self)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    assert m.client.post("/api/models/vllm/download",
+                         json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"}).status_code == 200
+    m.started[-1]()
+    s = _status(m)
+    assert s["error"].endswith(m.models.LEFT_NOT_REMOVED.format(name="qwen3"))
+    assert str(m.tmp) not in s["error"] and "denied" not in s["error"]
+    assert sorted(p.name for p in d.iterdir()) == [m.models.DOWNLOADING_MARKER]
+    assert m.client.get("/api/models/vllm/local").json()["incomplete"] == ["qwen3"]
+    assert "could not be removed" in caplog.text
+
