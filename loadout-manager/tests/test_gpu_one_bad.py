@@ -48,7 +48,8 @@ def test_status_shows_the_others_and_names_the_lost_one(lm, lose):
     body = lm.client.get("/status").json()
     assert [g["index"] for g in body["gpus"]] == [0, 1, 3]
     assert body["gpu_telemetry"] == {"available": True, "error": None,
-                                     "unreadable": [{"index": 2, "error": LOST}]}
+                                     "unreadable": [{"index": 2, "error": LOST,
+                                                     "nvlink_bridge": "Bridge B"}]}
 
 
 def test_a_handle_that_cannot_be_had_is_the_same(lm, lose, monkeypatch):
@@ -59,7 +60,7 @@ def test_a_handle_that_cannot_be_had_is_the_same(lm, lose, monkeypatch):
     monkeypatch.setattr(pynvml, "nvmlDeviceGetHandleByIndex", handle)
     body = lm.client.get("/status").json()
     assert [g["index"] for g in body["gpus"]] == [1, 2, 3]
-    assert body["gpu_telemetry"]["unreadable"] == [{"index": 0, "error": LOST}]
+    assert [(u["index"], u["error"]) for u in body["gpu_telemetry"]["unreadable"]] == [(0, LOST)]
 
 
 def test_all_lost_is_unavailable(lm, lose):
@@ -119,6 +120,21 @@ def test_it_is_logged_once_and_so_is_its_return(lm, lose, caplog):
     assert f"incomplete: GPU 2: {LOST}" in caplog.records[0].getMessage()
 
 
+def test_the_driver_text_of_each_lost_gpu_is_in_the_log(lm, lose, monkeypatch, caplog):
+    from api import gpu
+    monkeypatch.setattr(gpu, "_optional_warned", {})
+
+    def handle(i):
+        if i in (1, 2):
+            raise RuntimeError(f"text-of-{i}")
+        return i
+    monkeypatch.setattr(pynvml, "nvmlDeviceGetHandleByIndex", handle)
+    with caplog.at_level(logging.INFO, logger="api.gpu"):
+        said = lm.client.get("/status").text
+    assert "text-of-1" in caplog.text and "text-of-2" in caplog.text
+    assert "text-of" not in said
+
+
 # ── Sensors ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("call,field,metric", [
@@ -134,6 +150,24 @@ def test_a_sensor_the_card_does_not_have_is_unknown(lm, lose, monkeypatch, call,
     r = lm.client.get("/api/metrics/gpu")
     assert r.status_code == 200, r.text
     assert r.json()["GPU1"][metric] is None and r.json()["GPU1"]["active"] is False
+    assert lm.activate("inference-pair-b").status_code == 200
+
+
+@pytest.mark.parametrize("call", ["nvmlDeviceGetUtilizationRates", "nvmlDeviceGetTemperature",
+                                  "nvmlDeviceGetPowerUsage", "nvmlDeviceGetName"])
+def test_a_sensor_that_says_the_card_is_gone_counts_as_lost(lm, lose, monkeypatch, call):
+    """The memory was still read a moment before."""
+    real = getattr(pynvml, call)
+
+    def read(handle, *args):
+        if handle == 0:
+            raise GpuIsLost()
+        return real(handle, *args)
+    monkeypatch.setattr(pynvml, call, read)
+    body = lm.client.get("/status").json()
+    assert [g["index"] for g in body["gpus"]] == [1, 2, 3]
+    assert body["gpu_telemetry"]["unreadable"][0]["error"] == LOST
+    assert lm.activate("inference-pair-a").status_code == 409
     assert lm.activate("inference-pair-b").status_code == 200
 
 

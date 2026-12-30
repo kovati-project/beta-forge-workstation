@@ -14,7 +14,7 @@ const status = (change = (g) => g) => ({ ...d.status(), gpus: d.status().gpus.ma
 const lostStatus = () => ({
   ...d.status(),
   gpus: d.status().gpus.filter((g) => g.index !== 2),
-  gpu_telemetry: { available: true, error: null, unreadable: [{ index: 2, error: LOST }] },
+  gpu_telemetry: { available: true, error: null, unreadable: [{ index: 2, error: LOST, nvlink_bridge: 'Bridge B' }] },
 });
 const READING = { vram_used_gb: 1, vram_total_gb: 24, utilization: 3, temp: 40, power_w: 20, power_limit_w: 230, active: false };
 const EMPTY = { vram_used_gb: null, vram_total_gb: null, utilization: null, temp: null, power_w: null, power_limit_w: null, active: false };
@@ -48,6 +48,7 @@ describe('a GPU that cannot be read', () => {
   it('is known from the first answer on', () => {
     const state = appReducer(initialState, { type: 'SET_GPU_STATUS', payload: lostStatus() });
     expect(state.knownGpus).toEqual([0, 1, 2, 3]);
+    expect(state.gpuBridges[2]).toBe('Bridge B');
   });
 });
 
@@ -67,6 +68,6 @@ describe('a sensor that cannot be read', () => {
     const row = container.querySelectorAll('.hs-gpu')[2];
     expect(row.textContent).toMatch(/—°C.*—%.*1\.0 \/ 24 GiB/);
     const tile = [...container.querySelectorAll('.mt-tile')].find((t) => t.textContent.startsWith('GPU 2'));
-    expect(tile.textContent).toBe('GPU 2—%idle · 1.0 / 24 GiB');
+    expect(tile.textContent).toBe('GPU 2—%load unknown · 1.0 / 24 GiB');
   });
 });

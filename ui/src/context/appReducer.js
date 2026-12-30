@@ -19,7 +19,7 @@ export const initialState = {
   gpus: [],                  // GPU status array from /status
   knownGpus: [],             // indices of every GPU /status has listed since the page was loaded
   gpuBridges: {},            // { [index]: nvlink_bridge } as each of those GPUs was last listed
-  gpuTelemetry: null,        // { available, error, unreadable: [{index, error}] } from /status; null until first poll
+  gpuTelemetry: null,        // { available, error, unreadable: [{index, error, nvlink_bridge}] } from /status; null until first poll
   switchTarget: null,        // { name, since, confirmed } for a switch this UI started
   services: {},              // { [name]: { status, port, gpus, uptime, cpu, mem } }
   servicesLoaded: false,     // bool — GET /api/services has answered at least once
@@ -114,7 +114,7 @@ export function appReducer(state, action) {
           ? mergeGpuIndices(state.knownGpus, [...p.gpus, ...(gpuTelemetry?.unreadable || [])].map((g) => g.index))
           : state.knownGpus,
         gpuBridges: Array.isArray(p.gpus)
-          ? { ...state.gpuBridges, ...Object.fromEntries(p.gpus.map((g) => [g.index, g.nvlink_bridge ?? null])) }
+          ? { ...state.gpuBridges, ...Object.fromEntries([...p.gpus, ...(gpuTelemetry?.unreadable || [])].map((g) => [g.index, g.nvlink_bridge ?? null])) }
           : state.gpuBridges,
         gpuTelemetry: gpuTelemetry !== undefined ? gpuTelemetry : state.gpuTelemetry,
         runningServices: Array.isArray(runningServices) ? runningServices : state.runningServices,

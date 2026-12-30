@@ -90,6 +90,9 @@ _NVML_CAUSES = {
 }
 
 
+_CARD_GONE = (15, 16)       # lost, needs a reset
+
+
 def _cause(exc: Optional[BaseException]) -> str:
     """/status and /health return this without credentials (#434): fixed words and
     the error's class, never its text, which goes to the log with the traceback."""
@@ -166,7 +169,10 @@ def _read_nvml() -> Dict:
                 gpus.append(_read_gpu(i))
             except Exception as e:
                 unreadable.append({"index": i, "error": _cause(e)})
-                first = first or e
+                if first is None:
+                    first = e               # logged below, with its traceback
+                else:
+                    _warn_occasionally(f"GPU {i} cannot be read", e)
         if not gpus:
             return _gpu_unavailable(f"query GPU {unreadable[0]['index']}", first)
     except Exception as e:
@@ -189,10 +195,13 @@ def _read_nvml() -> Dict:
 
 def _optional(what: str, i: int, read: Callable[[], Any]) -> Any:
     """What `read` returns, None (unknown) when it fails: one sensor that a card
-    does not have must not hide the card."""
+    does not have must not hide the card. Raises when the answer is that the card
+    itself is gone: its memory may have been read a moment before."""
     try:
         return read()
     except Exception as e:
+        if getattr(e, "value", None) in _CARD_GONE:
+            raise
         _warn_occasionally(f"{what} of GPU {i} is unknown", e)
         return None
 

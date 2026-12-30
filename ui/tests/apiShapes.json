@@ -310,7 +310,8 @@
    "unreadable": [
     {
      "error": "value",
-     "index": "value"
+     "index": "value",
+     "nvlink_bridge": "value"
     }
    ]
   },
