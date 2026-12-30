@@ -85,7 +85,7 @@ bash scripts/deploy-all.sh --validate         # run validate-phaseNN.sh after ea
 bash scripts/deploy-all.sh --dry-run          # list phases that would run, no exec
 ```
 
-It exits 1 if a phase failed, failed `--validate`, or was skipped or not validated because its script is missing from the checkout. Phase 14 has no validate script.
+It exits 1 if a phase failed, failed `--validate`, or was skipped or not validated because its script is missing from the checkout. Phase 14 has no validate script. A run that stops at a failed phase, or is interrupted (Ctrl-C, closed terminal), names the phases that did not run and the command to go on; after a failed phase no service addresses are listed.
 
 ### Per-phase deploy + validate
 
@@ -144,7 +144,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `update-system.sh` | `images` (pull the unprofiled services plus the active loadout; `--all-profiles` for everything), `check` (dry run of every stack), `driver` (stops the loadout first; keeps the open / proprietary kernel module flavour unless `--open` / `--proprietary`, `--dry-run` prints the package), `model-add` / `model-remove` |
 | `setup-systemd-service.sh` | Install systemd units for auto-start, daily backup, and 6-hourly health check *(sudo)* |
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, secret exposure, Authentik and Caddy |
-| `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch or other work a restart would cut off is running (an image update, a secret rotation, ...) |
+| `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch or other work a restart would cut off is running (an image update, a secret rotation, ...). Run as your own user, not root; except with `--build-only` it checks `docker/.env` first, and `--docker-only` needs the UI build. If it ends between stopping and starting the container, it says so and gives the command |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
 | `overseer.py` | Client of the OpenHands overseer API, from any machine (opt-in service, off by default; see `docs/runbooks/openhands-overseer.md`) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
