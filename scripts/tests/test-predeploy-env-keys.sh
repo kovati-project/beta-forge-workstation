@@ -359,7 +359,7 @@ check "--env-file \"\": exit 2, the same message" '[ "$rc" = 2 ] && grep -q "^--
 cp "$TMP/bin/docker" "$TMP/docker.keep"
 cat > "$TMP/bin/docker" <<STUB
 #!/bin/sh
-echo "\$*" >> "$TMP/docker.log"
+echo "\$*" >> "\$STUB_DOCKER_LOG"
 [ -z "\${STUB_PS_FAIL:-}" ] || { [ "\$1" != ps ] || exit 1; }
 [ "\${STUB_HANG:-}" != "\$1" ] && [ "\${STUB_HANG:-}" != all ] || exec sleep 300
 [ "\$1" != version ] || echo 28.0.1
@@ -367,26 +367,40 @@ echo "\$*" >> "$TMP/docker.log"
 exit 0
 STUB
 printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
-hung() {
-    : > "$TMP/docker.log"
-    out="$(env -u LC_ALL PATH="$TMP/bin" DOCKER_CALL_TIMEOUT=1 "$@" \
-        "$(command -v timeout)" 60 bash "$TMP/repo/scripts/predeploy-check.sh" 2>&1)"; rc=$?
+# The limit per docker call here. Every call that is meant to answer has to do so in
+# it, also on a busy machine; the runs go side by side, so it is waited for only once.
+# start NAME VAR=val...: one run in the background. took NAME: check that one now.
+start() {
+    local name=$1; shift
+    : > "$TMP/$name.calls"
+    {
+        env -u LC_ALL PATH="$TMP/bin" STUB_DOCKER_LOG="$TMP/$name.calls" DOCKER_CALL_TIMEOUT=5 "$@" \
+            "$(command -v timeout)" 60 bash "$TMP/repo/scripts/predeploy-check.sh" > "$TMP/$name.out" 2>&1
+        echo "$?" > "$TMP/$name.rc"
+    } &
 }
-hung STUB_HANG=all
+took() { out=$(<"$TMP/$1.out"); rc=$(<"$TMP/$1.rc"); cp "$TMP/$1.calls" "$TMP/docker.log"; }
+start all STUB_HANG=all
+start compose STUB_HANG=compose
+start inspect STUB_HANG=inspect
+# nothing hangs here: a limit that no call of a busy machine reaches
+start psfail STUB_PS_FAIL=1 DOCKER_CALL_TIMEOUT=30
+wait
+took all
 check "hung: exit 1"           '[ "$rc" = 1 ]'
-check "hung: NOT-CHECKED"      'grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker ps. within 1s)" <<<"$out"'
+check "hung: NOT-CHECKED"      'grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker ps. within 5s)" <<<"$out"'
 check "hung: asked only once"  '[ "$(wc -l < "$TMP/docker.log")" = 1 ]'
 check "hung: no table, nothing claimed" '! grep -qE "^STATUS |unchanged|^Database role" <<<"$out"'
 check "hung: says it stopped"  'grep -q "stopped here, the rest was not checked" <<<"$out"'
-hung STUB_HANG=compose
-check "compose hangs later: exit 1, names the time limit" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker compose. within 1s)" <<<"$out"'
+took compose
+check "compose hangs later: exit 1, names the time limit" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: Docker does not answer (no reply to .docker compose. within 5s)" <<<"$out"'
 check "compose hangs later: not called a file that does not render" '! grep -q "does not render" <<<"$out"'
 check "compose hangs later: the later files are not waited for" '[ "$(grep -c "^compose " "$TMP/docker.log")" = 1 ]'
 # a call inside the lib loop that reads from <(first_owner_rows)
-hung STUB_HANG=inspect
+took inspect
 check "a later inspect hangs: exit 1, said once" '[ "$rc" = 1 ] && [ "$(grep -c "does not answer" <<<"$out")" = 1 ]'
 check "a later inspect hangs: one inspect, not one per check" '[ "$(grep -c "^inspect " "$TMP/docker.log")" = 1 ]'
-hung STUB_PS_FAIL=1
+took psfail
 check "docker ps fails at once: the report goes on" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: cannot list containers" <<<"$out" && grep -q "^Owner accounts" <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
 

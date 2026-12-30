@@ -30,13 +30,15 @@ trap 'exit 1' USR1
 trap 'exit 130' INT
 
 docker() {
-    local rc=0 started=$SECONDS
+    # microseconds, whatever the locale's decimal point. Not $SECONDS: whole seconds, so
+    # a call of a few ms that spans the turn of a second would count as 1 s.
+    local rc=0 started=${EPOCHREALTIME//[!0-9]/}
     if [[ -n "$DOCKER_MARK" && -s /dev/fd/$DOCKER_MARK ]]; then exit 1; fi
     # --foreground: docker stays in the script's process group, so Ctrl-C reaches it.
     # timeout runs the docker on PATH, not this function. -k: kill one that ignores TERM.
     timeout --foreground -k 5 "$DOCKER_LIMIT" docker "$@" || rc=$?
     # 124 and 137 can also come from the command of a `docker exec`: only after the limit
-    if (( (rc == 124 || rc == 137) && SECONDS - started >= DOCKER_LIMIT )); then
+    if (( (rc == 124 || rc == 137) && ${EPOCHREALTIME//[!0-9]/} - started >= DOCKER_LIMIT * 1000000 )); then
         [[ -z "$DOCKER_MARK" ]] || echo gone >&"$DOCKER_MARK"
         docker_gave_up "$1" >&"$DOCKER_OUT"
         kill -s USR1 $$      # the script itself, from a subshell too
