@@ -11,7 +11,8 @@ the started services are watched in the background, without the switch slot:
 * LIMIT_S has passed: the line names what is not healthy yet, or says that it
   could not be told, when Docker did not answer.
 
-After either of the last two the watch goes on for /status, with no further line.
+After either of the last two the watch goes on for /status, and writes one more line
+only if everything becomes healthy after all.
 It ends silently when a switch or Stop takes the containers down, and a service
 that is started, stopped or recreated through the API (every such path claims it,
 api/service_locks.py) is no longer watched. last_error is never set from here:
@@ -59,7 +60,7 @@ class _Watch:
         self.started = _now()
         self.down_since: Dict[str, float] = {}
         self.taken_over = False             # a service is no longer watched
-        self.said = False                   # the line about the outcome is written
+        self.said = False                   # the line about a problem is written
         self.task: Optional[asyncio.Task] = None
 
 
@@ -261,9 +262,8 @@ def _look(w: _Watch, found: Optional[Dict]) -> bool:
 
     name, took = f"loadout '{w.profile}'", _duration(now - w.started)
     if not waiting and not problems:
-        if not w.said:
-            what = ", ".join(w.containers) if w.taken_over else "all services"
-            _say(f"{name}: {what} healthy after {took}")
+        what = ", ".join(w.containers) if w.taken_over else "all services"
+        _say(f"{name}: {what} healthy after {took}")
         return True
     if not w.said:
         line = None

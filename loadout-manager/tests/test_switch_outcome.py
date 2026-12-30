@@ -151,7 +151,8 @@ async def test_past_the_limit_it_says_not_healthy_yet_once_and_keeps_looking(wat
     watched.healthy("vllm-pair-a")
     await watched.look()
 
-    assert watched.lines() == [STARTED, line]           # one line about the end
+    assert watched.lines() == [STARTED, line,
+                               f"loadout '{PAIR}': all services healthy after 40 min 20 s"]
     assert watched.health() is None and not watched.watching()
 
 
@@ -177,7 +178,7 @@ async def test_a_crash_loop_is_reported_when_it_is_clear(watched):
     watched.healthy("vllm-pair-a", "vllm-embed")        # it got over it
     await watched.look()
 
-    assert len(watched.lines()) == 2
+    assert watched.lines()[2:] == [f"loadout '{PAIR}': all services healthy after 40 s"]
     assert watched.health() is None
 
 
