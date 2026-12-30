@@ -134,6 +134,7 @@ describe('appliance mode', () => {
     const { container, api } = await open();
     const rows = [...section(container).querySelectorAll('.config-key')].map((c) => c.textContent);
     expect(rows).toEqual(['KOVATI_OS_MODE']);
+    expect(pageText(section(container))).toMatch(/As an admin you can change the system mode here/);
     const row = () => within(section(container)).getByText('KOVATI_OS_MODE').closest('tr');
     await click(api, within(row()).getByRole('button', { name: 'Edit' }));
     await act(async () => {
