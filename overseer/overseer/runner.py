@@ -5,7 +5,6 @@ conversation mounts the same /workspace, so two concurrent runs would edit the
 same files and each one's git changes (and verdict) would include the other's."""
 
 import asyncio
-import difflib
 import logging
 import sqlite3
 import time
@@ -18,9 +17,10 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import (IDLE_STATES, Signals, is_pause, is_sent_message, is_state, mask_private_keys, one_line,
-                     redact, render, scan, visible)
+from .digest import (IDLE_STATES, Flags, Signals, is_pause, is_sent_message, is_state, one_line, redact,
+                     render, scan, visible)
 from .openhands import UnusableAnswer
+from .report import UNREAD, Changes, compose, file_line, file_list, read_changes, short_report
 from .store import Store
 from .supervisor import REVIEW_TIMEOUT, Decision, ModelRefused, ModelUnreachable, ReviewInput
 
@@ -45,6 +45,10 @@ RESUME = "The review is done. Go on with your task."
 NOT_PAUSED = "the agent did not pause, and it cannot be reviewed"
 START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
 CLOSED = ("STOPPED", "ARCHIVED", "ERROR")  # conversation statuses: no agent runs, no message is taken
+# A working agent that has written no event for this long is asked after, and no more
+# often than this; an answer is waited for no longer than STATUS_TIMEOUT.
+QUIET_SECONDS = 60
+STATUS_TIMEOUT = 5
 # OpenHands errors (timeouts, restarts, 5xx) while watching: back off, and fail
 # the task only after this many polls in a row have failed.
 MAX_OPENHANDS_ERRORS = 5
@@ -59,6 +63,13 @@ CREATE_BACKOFF_MAX = 300
 CREATE_DEADLINE = 1200    # seconds from the first attempt
 SHUTDOWN_SECONDS = 8      # for that cleanup; Docker kills the container after 10
 STOP_CHECK_SECONDS = 3    # a stop takes effect within this long during a backoff
+# To read what a conversation changed, for the report, before it is stopped: the agent may
+# still be working, so a stop waits no longer than this. After `done` it has finished.
+REPORT_SECONDS = 5
+REPORT_DONE_SECONDS = 20
+# For the events of the last seconds, read once the agent is stopped: from a file store.
+LAST_EVENTS_SECONDS = 2
+CLOSED_UNREAD = "the conversation was closed, and reading it can start its sandbox again"
 # The database cannot be used (disk full, locked, read-only): the call that failed is
 # tried again after this many seconds, doubling.
 DB_BACKOFF = 1
@@ -269,6 +280,7 @@ class Overseer:
             if t["status"] == "running":
                 run = self.runs[t["id"]]
                 run.live, run.started = t["conversation"], run._started(t)
+                run.rebuild = True  # its events are yet to be read
                 run._load(t)
 
     def _start(self, tid: str) -> None:
@@ -400,6 +412,15 @@ class Overseer:
         """Stop every remembered conversation, those added meanwhile too; raises if one
         cannot be stopped. With a damaged database, those this process remembers are stopped
         and then that is raised. Call it with `lock` held."""
+        try:
+            await self._stop_remembered()
+        except Exception:
+            # The caller may give up (a start out of tries), and then nothing else would
+            # look again while an agent works on unwatched. Nothing to do within the loop.
+            self.stop_leftovers_later()
+            raise
+
+    async def _stop_remembered(self) -> None:
         damaged = None
         try:
             await self.settle_start()
@@ -686,7 +707,15 @@ class TaskRun:
         self.pause_sent = False      # OpenHands was asked to pause the agent
         self.pause_asked: float | None = None  # ... and has not reported it since then
         self.pause_polls = 0
-        self.pause_report: str | None = None  # made by the guard before it stopped the agent
+        # For the report: what a conversation changed, read before it is stopped, and the
+        # commands flagged in all of the run, reviewed or not.
+        self.changes: Changes | None = None
+        # (conversation, lines) as last read for a digest or review: for when that fails.
+        self.seen_files: tuple[str, list[str]] | None = None
+        self.closed: str | None = None  # a conversation known to be closed: it is not read
+        self.flagged = Flags()
+        self.flags_before = False  # resumed: those of earlier conversations are not in it
+        self.flags_missed = False  # the events of its last seconds could not be read
         self.oh_errors = 0    # OpenHands errors in a row
         self.undelivered = 0  # tries in a row to carry out a decision that failed
         self.delivery: Delivery | None = None  # as in the store: a decision being carried out
@@ -695,6 +724,9 @@ class TaskRun:
         self.db_failed: float | None = None
         self.reviewed_state: str | None = None
         self.last_review = self.last_activity = 0.0
+        self.heard = 0.0         # when the last new event came (at first: the watch began)
+        self.status_asked = 0.0  # when a quiet agent was last asked after
+        self.seen_closed: str | None = None  # ... and its conversation read as closed, once
         # After a message to the agent, its state flips back to running a few
         # seconds later; don't treat the stale idle state as a new stop.
         self.grace_until = 0.0
@@ -718,7 +750,7 @@ class TaskRun:
                 ends = [d["reason"] for d in await self.ov.db(self.store.decisions, self.tid)
                         if d["action"] == "end"]
                 if ends:
-                    await self._finish_end(ends[-1])
+                    await self._finish_end(ends[-1], t["report"])
                     return
                 self._load(t)
                 if self.delivery and self.delivery.after < t["last_event_id"]:
@@ -757,11 +789,14 @@ class TaskRun:
                 if self.review:  # a shutdown: close the connection
                     self.review.call.cancel()
 
-    async def _finish_end(self, recorded: str) -> None:
+    async def _finish_end(self, recorded: str, report: str | None) -> None:
         """The `end` is on record and the status is not: an older version wrote them apart
         and was killed in between. The task is over, as recorded."""
         status, _, outcome = recorded.partition(": ")
-        await self.ov.db(self.store.update, self.tid, status=status, outcome=outcome,
+        report = report or short_report(
+            self.tid, status, outcome, "The end was recorded by an earlier run of the overseer and completed "
+            "at a restart. What the task changed in the workspace was not read.")
+        await self.ov.db(self.store.update, self.tid, status=status, outcome=outcome, report=report,
                          delivery=None, paused_since=None)
         self.ended = True
         self.due_event.set()
@@ -770,6 +805,7 @@ class TaskRun:
         self.unreviewed_since = t["unreviewed_since"]
         self.paused_since, self.paused_total = t["paused_since"], t["paused_total"]
         self.pause_recorded = self.paused_since is not None
+        self.flags_before = len(t["conversations"]) > 1
         dv = t["delivery"]
         self.delivery = Delivery(**dv) if dv and dv["cid"] == t["conversation"] else None
         self.undelivered = self.delivery.tries if self.delivery else 0
@@ -865,10 +901,8 @@ class TaskRun:
         await self._halt_paused(cid, NOT_PAUSED)
 
     async def _halt_paused(self, cid: str, reason: str) -> None:
-        """From the guard: stop a paused run that its runner cannot end now. The report is
-        made first, while the sandbox is there."""
+        """From the guard: stop a paused run that its runner cannot end now."""
         self.halted = (reason, "limit")
-        self.pause_report = await self._pause_report(cid, reason)
         await self._stop_once(cid)
 
     def _pause_spent(self, now: float) -> str | None:
@@ -883,13 +917,64 @@ class TaskRun:
         pause = now - self.paused_since if self.paused_since is not None else 0
         return now - started - self.paused_total - pause
 
-    async def _stop_once(self, cid: str) -> bool:
+    async def _stop_once(self, cid: str, seconds: float | None = None) -> bool:
         """_stop_quietly, unless it has already been stopped: the runner and the watch over
-        a failing database can both come to it."""
+        a failing database can both come to it. What the conversation changed is read
+        first, within `seconds` (None: REPORT_SECONDS; 0: not at all)."""
         async with self.stopping:
-            if cid != self.stopped and await self._stop_quietly(cid):
-                self.stopped = cid
+            if cid != self.stopped:
+                if seconds != 0:
+                    await self._read_changes(cid, seconds or REPORT_SECONDS)
+                if await self._stop_quietly(cid):
+                    self.stopped = cid
             return cid == self.stopped
+
+    async def _read_changes(self, cid: str, seconds: float) -> None:
+        """Read what `cid` changed, for the report, while it still answers (see report.py):
+        within `seconds`, and within REPORT_SECONDS of a stop that is asked for meanwhile.
+        Raises nothing but a cancellation. Call it with `stopping` held."""
+        before = self.changes if self.changes and self.changes.cid == cid else None
+        if cid == self.stopped or (before and before.final):
+            return
+        if cid == self.closed:  # asking could start its old sandbox again
+            if before and before.files is not None:
+                before.stale = CLOSED_UNREAD
+            return
+        got, hurry = Changes(cid), None
+        try:
+            async with asyncio.timeout(seconds) as limit:
+                if seconds > REPORT_SECONDS:  # a stop that comes meanwhile shortens the wait
+                    hurry = asyncio.create_task(self._hurry(limit))
+                await read_changes(self.oh, got)
+        except TimeoutError:
+            pass
+        finally:
+            if hurry:
+                hurry.cancel()
+        if got.files is None:
+            got.why = got.why or "no answer in time"
+            log.warning("task %s: the changed files could not be read for the report: %s", self.tid, got.why)
+        if got.files is not None or before is None or before.files is None:
+            self.changes = got
+        else:  # an earlier reading is better than none, but the agent may have gone on since
+            before.stale = got.why
+
+    async def _read_last_events(self, cid: str) -> None:
+        """What the agent did since the last poll, so that the report lists the commands flagged
+        in that too. OpenHands answers from its file store and starts nothing for it."""
+        if self.rebuild:  # none were read at all, which the report says
+            return
+        try:
+            async with asyncio.timeout(LAST_EVENTS_SECONDS):
+                self._add_events(await self.oh.events_since(cid, self.seen_id), self.ov.clock())
+        except Exception as e:  # noqa: BLE001 - it must not fail the end
+            self.flags_missed = True
+            log.warning("task %s: its last events could not be read: %s", self.tid, type(e).__name__)
+
+    async def _hurry(self, limit: asyncio.Timeout) -> None:
+        await self.stop_event.wait()
+        if not limit.expired():
+            limit.reschedule(min(limit.when(), asyncio.get_running_loop().time() + REPORT_SECONDS))
 
     @staticmethod
     def _started(t: dict) -> float:
@@ -959,7 +1044,7 @@ class TaskRun:
                 await self.ov.db(self.store.delete_meta, START_KEY)
                 await self._wait_running(cid)
             except BaseException:  # failed, timed out, stopped or cancelled: don't leak it
-                if await self._stop_once(cid):
+                if await self._stop_once(cid, 0):  # it did not get to run: nothing to read
                     self.live = None
                     with suppress(sqlite3.OperationalError):  # only when cancelled
                         await self.ov.db(self.store.update, self.tid, conversation=None)
@@ -990,21 +1075,22 @@ class TaskRun:
             await self.ov.sleep(3)
         raise RuntimeError(f"conversation {cid} did not start within {START_TIMEOUT}s")
 
-    async def _end(self, status: str, reason: str, source: str, stop_conversation: bool,
-                   report: str | None = None) -> None:
+    async def _end(self, status: str, reason: str, source: str, stop_conversation: bool) -> None:
         db = self.ov.db
         if self.review:
             self.review.call.cancel()
         try:
             # From memory where possible: the agent is stopped before the database is needed.
             cid = self.live or (await db(self.store.task, self.tid))["conversation"]
-            if self.paused_since is not None and report is None and cid:
-                # while the sandbox is there
-                report = self.pause_report or await self._pause_report(cid, reason)
-            if stop_conversation and cid and not await self._stop_once(cid):
-                await db(self.ov.remember_unstopped, cid)
-                self.ov.stop_leftovers_later()
-                reason += "; its conversation could not be stopped yet, retrying"
+            seconds = REPORT_DONE_SECONDS if status == "done" else None
+            if stop_conversation and cid:
+                stopped = await self._stop_once(cid, seconds)
+                if not stopped:
+                    await db(self.ov.remember_unstopped, cid)
+                    self.ov.stop_leftovers_later()
+                    reason += "; its conversation could not be stopped yet, retrying"
+                await self._read_last_events(cid)
+                self.flags_missed = self.flags_missed or not stopped  # it may still be working
             await self._drop_review(f"the run ended ({status})")  # after the agent is stopped
             row = await db(self.store.task, self.tid)
             recorded, fields = row["conversation"], {"delivery": None}
@@ -1021,6 +1107,7 @@ class TaskRun:
                               paused_total=self.paused_total + self.ov.clock() - self.paused_since)
             elif dv and dv.released:
                 fields.update(paused_since=None, paused_total=self.paused_total)
+            report = await self._report(status, reason, {**row, **fields}, cid)
             # One write: a kill cannot leave the record without the status.
             await db(self.store.end, self.tid, recorded, source, status, reason, report=report, **fields)
         except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
@@ -1029,6 +1116,7 @@ class TaskRun:
             self.ov.unrecorded = True
             log.error("task %s: its end cannot be recorded, the database is damaged: %s", self.tid, e)
         self.ended = True
+        self.changes = self.seen_files = None  # ended runs stay in `runs`; these need not
         self.due_event.set()  # wake anyone waiting on a digest
         log.info("task %s ended: %s (%s)", self.tid, status, one_line(redact(reason)))
 
@@ -1036,7 +1124,7 @@ class TaskRun:
 
     async def _watch(self) -> None:
         cfg, ov = self.cfg, self.ov
-        self.last_review = self.last_activity = self.reviewed_at = ov.clock()
+        self.last_review = self.last_activity = self.reviewed_at = self.heard = ov.clock()
         delay = cfg.poll_seconds
 
         while True:
@@ -1086,9 +1174,11 @@ class TaskRun:
         reviewed = [e for e in events if e["id"] <= reviewed_id]
         unreviewed = [e for e in events if e["id"] > reviewed_id]
         self.sig = scan(reviewed, Signals())
+        self.flagged.add(self.sig.risky)
         self.sig.risky = []  # flagged in a review that already happened
         self.reviewed_state = self.sig.agent_state if reviewed else None
         scan(unreviewed, self.sig)
+        self.flagged.add(self.sig.risky)
         self.pending = unreviewed
         self.seen_id = max([reviewed_id] + [e["id"] for e in events])
         if unreviewed:
@@ -1101,10 +1191,15 @@ class TaskRun:
         if self.rebuild:
             await self._rebuild(cid, t["last_event_id"], now)
             self.rebuild = False
-        new = await self.oh.events_since(cid, self.seen_id)
+        self._add_events(await self.oh.events_since(cid, self.seen_id), now)
+
+    def _add_events(self, new: list[dict], now: float) -> None:
         if new:
+            flagged = len(self.sig.risky)
             scan(new, self.sig)
+            self.flagged.add(self.sig.risky[flagged:])
             self.pending.extend(new)
+            self.heard, self.seen_closed = now, None
             if not all(map(is_pause, new)):
                 self.last_activity = now
             self.seen_id = new[-1]["id"]
@@ -1123,7 +1218,7 @@ class TaskRun:
         if cut:
             upto = log.cut_before - 1
             self.unshown = max(self.unshown, self.seen_id)
-        return log.text, upto, cut, [*self.sig.risky, *([log.flag] if log.flag else [])]
+        return log.text, upto, cut, Flags([*self.sig.risky, *([log.flag] if log.flag else [])]).listed()
 
     def _did_more_than(self, upto: int) -> bool:
         return visible([e for e in self.pending if e["id"] > upto and not is_pause(e)])
@@ -1178,12 +1273,15 @@ class TaskRun:
                             "limit", stop_conversation=True)
             return True
 
+        if await self._closed_unannounced(t, now):
+            return True
+
         await self._pause_if_due(now)
         if self.delivery:  # a decision that is kept: no review is bought meanwhile
             if not self._outdated():
                 return now >= self.retry_after and await self._retry(now)
             await self._give_up("discarded", "the agent did more meanwhile, so it is reviewed again")
-        if self.review:  # one is out already
+        if self.review or self.seen_closed == cid:  # one is out, or there may be no agent to review
             return False
 
         idle = self.sig.agent_state in IDLE_STATES
@@ -1272,8 +1370,8 @@ class TaskRun:
     # ── a decision that could not be carried out, or was cut off by a restart ──
 
     async def _undelivered(self, e: httpx.HTTPError) -> bool:
-        """Carrying out a decision failed. A message or an escalation is kept and tried again;
-        for `done` and `stop` the run is reviewed again. True when the run has ended."""
+        """Carrying out a decision failed. A message or an escalation is kept and tried again.
+        (`done` and `stop` do not fail on OpenHands: _end.) True when the run has ended."""
         # Counted apart from oh_errors, which the polls in between reset.
         self.undelivered += 1
         dv, refused, last = self.delivery, is_refusal(e), self.undelivered >= MAX_OPENHANDS_ERRORS
@@ -1526,29 +1624,65 @@ class TaskRun:
             self.pause_recorded = True
         return False
 
-    async def _status(self, cid: str) -> str:
-        """The conversation's status; one that OpenHands does not have is STOPPED."""
+    async def _closed_unannounced(self, t: dict, now: float) -> bool:
+        """An OpenHands that is killed writes no last event: the log ends in `running`, the
+        conversation reads STOPPED because its session was only in memory, and nothing starts
+        it again. So a working agent that is quiet is asked after. True when the run has ended.
+        (A paused run is asked after at every poll, and a delivery finds this out itself.)"""
+        cid = t["conversation"]
+        if self.delivery or self.paused_since is not None or self.sig.agent_state in IDLE_STATES:
+            self.seen_closed = None
+            return False
+        # Three polls apart at least: a request that fails cuts its poll short, and the one
+        # that follows the backoff (two intervals) must get to the reviews again.
+        every = max(QUIET_SECONDS, 3 * self.cfg.poll_seconds)
+        if now - self.heard < QUIET_SECONDS or now - self.status_asked < every:
+            return False
+        self.status_asked = now
+        # The events were just read, so no run of failures goes on: what fails from here is
+        # backed off from as any OpenHands error, and does not end the task by itself.
+        self.oh_errors = 0
         try:
-            return (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
+            async with asyncio.timeout(STATUS_TIMEOUT):  # a stop is not held up for long
+                status = await self._status(cid, unsaid="")
+        except TimeoutError:
+            raise httpx.ReadTimeout("no status of the conversation in time") from None
+        if status not in CLOSED:  # STARTING, RUNNING (a long command is quiet too) or not said
+            self.seen_closed = None
+            return False
+        seen = self.seen_id
+        await self._fetch(t, now)  # a last event may have arrived
+        if self.seen_id != seen:
+            return False
+        if self.seen_closed != cid:  # once may be a moment's: it is asked again a minute on
+            self.seen_closed = cid
+            return False
+        await self._end("stopped", "OpenHands closed the conversation", "limit", stop_conversation=True)
+        return True
+
+    async def _status(self, cid: str, unsaid: str = "STOPPED") -> str:
+        """The conversation's status; one that OpenHands does not have is STOPPED. Notes
+        whether OpenHands said that it is closed. `unsaid` is for an answer without a status."""
+        try:
+            info = await self.oh.conversation(cid)
         except httpx.HTTPStatusError as e:
             if e.response.status_code not in (404, 410):
                 raise
+            self.closed = cid
             return "STOPPED"
+        # null: no such conversation, or one that 0.59 failed to say anything about.
+        if not info:
+            return unsaid
+        status = info.get("status", unsaid)
+        if info.get("status") in CLOSED:
+            self.closed = cid
+        elif self.closed == cid:  # started again from elsewhere
+            self.closed = None
+        return status
 
     async def _end_paused(self, reason: str) -> bool:
         await self._end("stopped", reason, "limit", stop_conversation=True)
         return True
-
-    async def _pause_report(self, cid: str, reason: str) -> str | None:
-        notes = ""
-        with suppress(sqlite3.Error):  # not waited for: the agent is still to be stopped
-            notes = self.store.task(self.tid)["notes"]
-        d = Decision(action="stop", reason=reason, message_to_agent="", progress_summary=notes, risk_flags=[])
-        try:
-            return await asyncio.wait_for(self._report({"conversation": cid}, d), 60)
-        except (httpx.HTTPError, TimeoutError) as e:
-            log.warning("task %s: no report, OpenHands did not give one: %s", self.tid, redact(repr(e)))
-            return None
 
     def _due(self, now: float, idle: bool) -> list[str]:
         """Why a review is due now (empty: not due)."""
@@ -1589,9 +1723,9 @@ class TaskRun:
         nudged: the next review, which is due at once, sees the rest.
 
         If OpenHands fails meanwhile, what was to be reviewed stays unreviewed. A message
-        or an escalation of the supervisor is kept and tried again (_undelivered); after a
-        `done` or `stop` the run is reviewed again, and an operator, who gets the error,
-        decides again."""
+        or an escalation of the supervisor is kept and tried again (_undelivered), and an
+        operator, who gets the error, decides again. `done` and `stop` end the run all
+        the same (_end)."""
         waited = self.ov.db_waited
         # Reviewed: a pause not yet reported no longer has to be (see _carry_out).
         if not cut or d.action == "steer":
@@ -1737,6 +1871,8 @@ class TaskRun:
             return True
         await self.oh.send_message(cid, text)
         dv.out = True
+        if self.closed == cid:  # it took a message: it runs again
+            self.closed = None
         # At once: the records may have to wait for the database, and the agent works now.
         self._release_pause(dv)
         if dv.source == "operator":
@@ -1800,13 +1936,23 @@ class TaskRun:
             "log_stops_short": cut,  # newer activity comes in the digest after the decision
             "cursor": f"{cid}:{upto}" if cid else None,
         }
-        out["changed_files"] = await self._changed_files(cid) if cid else []
+        files = await self._changed_files(cid) if cid else []
+        # An entry that says so, and not an empty list: any client shows it as it is.
+        out["changed_files"] = [UNREAD] if files is None else files
         return out
 
-    async def _changed_files(self, cid: str) -> list[str]:
-        # one line each, whatever characters a file name holds
-        return [redact(one_line(f"{c.get('status', '?')} {c.get('path', '')}"))
-                for c in await self.oh.git_changes(cid)]
+    async def _changed_files(self, cid: str) -> list[str] | None:
+        """None: the list could not be read."""
+        try:
+            changes = await self.oh.git_changes(cid)
+        except httpx.HTTPError as e:
+            log.warning("task %s: the changed files could not be read: %s", self.tid, redact(repr(e)))
+            return None
+        if changes is None:
+            return None
+        if not self.ended:  # kept, shortened, for a report that cannot read the list itself
+            self.seen_files = (cid, file_list(changes))
+        return [file_line(c) for c in changes]
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -1837,17 +1983,15 @@ class TaskRun:
                 return True
             return await self._send(dv, cid, d.message_to_agent.strip() or NUDGE, steer=True)
         if action == "done":
-            report = await self._report(t, d)
-            await self._end("done", d.reason, source, stop_conversation=True, report=report)
+            await self._end("done", d.reason, source, stop_conversation=True)
             return True
         if action == "stop":
-            report = await self._report(t, d)
-            await self._end("stopped", d.reason, source, stop_conversation=True, report=report)
+            await self._end("stopped", d.reason, source, stop_conversation=True)
             return True
         if action == "escalate":
             if not self._can_escalate(t):
                 await self._end("stopped", f"escalation requested but unavailable: {d.reason}",
-                                "limit", stop_conversation=True, report=await self._report(t, d))
+                                "limit", stop_conversation=True)
                 return True
             await self._keep(dv, cid=cid)
             await self._escalate(t, d, dv)
@@ -1861,8 +2005,14 @@ class TaskRun:
         both would work in the same /workspace. If the new one does not reach
         RUNNING it is stopped too, and the task fails."""
         old = t["conversation"]
-        await self.oh.stop(old)
+        async with self.stopping:
+            # Read now: should the new one fail, this is what the report has to go by.
+            await self._read_changes(old, REPORT_SECONDS)
+            await self.oh.stop(old)
+            if self.changes and self.changes.cid == old:
+                self.changes.final = True
         dv.stopped = True
+        await self._read_last_events(old)
         token = await asyncio.to_thread(self.ov.mint_token)
         handoff = (
             f"{d.message_to_agent.strip()}\n\n"
@@ -1957,29 +2107,25 @@ class TaskRun:
         await self.ov.db(self.store.add_decision, self.tid, new, "supervisor", "escalated",
                          reason=f"restarted on {self.cfg.escalation_llm_model}", message=handoff)
 
-    async def _report(self, t: dict, d: Decision, max_chars: int = 40000) -> str:
-        cid = t["conversation"]
-        # Redacted piece by piece: a cut-off private key in one must not blank the next.
-        parts = [f"# Task {self.tid}: {d.action}", "", redact(d.reason), "", "## Supervisor notes",
-                 redact(d.progress_summary), "", "## Changed files"]
-        changes = await self.oh.git_changes(cid)
-        parts += [redact(one_line(f"- {c.get('status', '?')} {c.get('path', '')}"))
-                  for c in changes] or ["(none)"]
-        used = sum(len(p) for p in parts)
-        for c in changes:
-            path = c.get("path", "")  # as OpenHands knows it: for git_diff only
-            shown = redact(one_line(path))
-            try:
-                diff = await self.oh.git_diff(cid, path)
-            except Exception:  # noqa: BLE001
-                continue
-            original, modified = mask_private_keys(diff.get("original") or "", diff.get("modified") or "")
-            text = redact("".join(difflib.unified_diff(
-                original.splitlines(keepends=True), modified.splitlines(keepends=True),
-                fromfile=f"a/{shown}", tofile=f"b/{shown}")))
-            if used + len(text) > max_chars:
-                parts.append(f"\n(diffs truncated at {max_chars} characters)")
-                break
-            parts += ["", f"## {shown}", "```diff", text, "```"]
-            used += len(text)
-        return "\n".join(parts)
+    async def _report(self, status: str, reason: str, task: dict, cid: str | None) -> str:
+        """The report of the run that ends (report.py). It never fails the end: what cannot
+        be put into it is said to be missing."""
+        try:
+            records = await self.ov.db(self.store.decisions, self.tid)
+            changes = self.changes if self.changes and self.changes.cid == cid else None
+            unread = "it was not read" if cid else "no conversation was running"
+            if cid and cid == self.closed:
+                unread = CLOSED_UNREAD
+            older = self.seen_files[1] if self.seen_files and self.seen_files[0] == cid else None
+            missing = [note for note, applies in (
+                ("(those of conversations before a restart are not listed)", self.flags_before),
+                ("(what was run in the last seconds may be missing)", self.flags_missed)) if applies]
+            return compose(
+                self.tid, status, reason, task, records, self.cfg.max_steers,
+                None if self.rebuild else self.flagged.listed(), "\n".join(missing),
+                changes, unread, older)
+        except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("task %s: its report could not be made", self.tid)
+            return short_report(self.tid, status, reason, "The rest of the report could not be made.")
