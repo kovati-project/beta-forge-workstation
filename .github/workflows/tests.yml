@@ -390,7 +390,7 @@ jobs:
         run: |
           docker run --rm --entrypoint sh -v "$PWD/configs/prometheus:/etc/prometheus:ro" \
             prom/prometheus:v3.16.0 -c \
-            'cd /etc/prometheus && promtool check config prometheus.yml && promtool check config --syntax-only optional/minio.yml && promtool check rules alerts.yml && promtool test rules tests/alerts_test.yml'
+            'cd /etc/prometheus && promtool check config prometheus.yml && promtool check config --syntax-only optional/minio.yml && promtool check rules alerts.yml && promtool test rules tests/alerts_test.yml tests/history_test.yml'
       # #401: the shipped Alertmanager default, with the image compose runs.
       - name: check the Alertmanager config
         run: |

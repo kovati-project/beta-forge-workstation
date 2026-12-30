@@ -106,7 +106,11 @@ GPU_METRICS: Dict[str, Dict[str, Any]] = {
 
 # node-exporter. `group=None`: one series for the whole host, keyed "host".
 SYSTEM_METRICS: Dict[str, Dict[str, Any]] = {
-    "cpu":     _spec('100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[{rate_window}s])))',
+    # Idle as a share of all CPU time counted in the same window, not of the window's
+    # length: beside a gap only part of the window has samples, and the rest would
+    # count as load (configs/prometheus/tests/history_test.yml).
+    "cpu":     _spec('100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[{rate_window}s]))'
+                     " / sum(rate(node_cpu_seconds_total[{rate_window}s])))",
                      "%", "avg", "CPU"),
     "ram":     _spec("100 * max(1 - min_over_time(node_memory_MemAvailable_bytes[{step}s])"
                      " / node_memory_MemTotal_bytes)",

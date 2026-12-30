@@ -1,0 +1,119 @@
+# The CPU query of GET /api/metrics/system/history (loadout-manager/api/metrics_history.py),
+# with each window it uses. tests/test_metrics_history.py checks that these are its queries.
+#
+# Load is a constant 30 % throughout. The exporter is away from 10m to 30m, and the host
+# has just rebooted at 40m15s (the counters start again near 0). Without samples in the
+# window there is no point, and beside the gap and the reboot it still says 30 %.
+
+evaluation_interval: 15s
+
+tests:
+  - name: cpu_history_beside_a_gap_and_a_reboot
+    interval: 15s
+    input_series:
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", cpu="0", mode="idle"}'
+        values: '90000+10.5x40 _x80 90000+10.5x40 21+10.5x40'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", cpu="0", mode="user"}'
+        values: '9000+3x40 _x80 9000+3x40 6+3x40'
+      - series: 'node_cpu_seconds_total{instance="node-exporter:9100", cpu="0", mode="iowait"}'
+        values: '700+1.5x40 _x80 700+1.5x40 3+1.5x40'
+    promql_expr_test:
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 10m15s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 30m30s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 30m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 40m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 43m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[60s])) / sum(rate(node_cpu_seconds_total[60s]))), 0.01)'
+        eval_time: 11m
+        exp_samples: []
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 10m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 11m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 30m30s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 31m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 40m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 43m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[120s])) / sum(rate(node_cpu_seconds_total[120s]))), 0.01)'
+        eval_time: 12m30s
+        exp_samples: []
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 11m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 12m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 30m30s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 31m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 32m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 40m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[180s])) / sum(rate(node_cpu_seconds_total[180s]))), 0.01)'
+        eval_time: 14m
+        exp_samples: []
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 5m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 11m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 12m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 14m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 30m30s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 31m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 34m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 40m45s
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 43m
+        exp_samples: [{labels: '{}', value: 30}]
+      - expr: 'round(100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[300s])) / sum(rate(node_cpu_seconds_total[300s]))), 0.01)'
+        eval_time: 16m
+        exp_samples: []

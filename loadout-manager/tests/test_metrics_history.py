@@ -19,6 +19,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+import yaml
 
 from test_api_access import CADDY_IP, LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 
@@ -217,7 +218,7 @@ def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):
     for _, q in prom.requests:
         query = q["query"]
         assert "by (gpu)" in query or "by (mountpoint)" in query or query.startswith(
-            ("100 * max(", "100 * (1 - avg(")), query
+            ("100 * max(", "100 * (1 - sum(")), query
 
 
 def test_two_series_for_one_gpu_are_joined_not_dropped(prom):
@@ -340,6 +341,22 @@ def test_system_cpu_rate_window_is_never_shorter_than_two_scrapes(prom):
     prom.client.get("/api/metrics/system/history?range=1h")      # step 30 s
     cpu = next(q["query"] for _, q in prom.requests if "node_cpu_seconds_total" in q["query"])
     assert "[60s]" in cpu
+
+
+def test_promtool_runs_the_cpu_query_of_every_range(prom):
+    """What it answers beside a gap is in configs/prometheus/tests/history_test.yml;
+    promtool runs that in CI."""
+    from api import metrics_history
+    asked = set()
+    for name in metrics_history.RANGES:
+        prom.requests.clear()
+        prom.client.get(f"/api/metrics/system/history?range={name}")
+        asked |= {q["query"] for _, q in prom.requests if "node_cpu_seconds_total" in q["query"]}
+    repo = Path(__file__).resolve().parents[2]
+    doc = yaml.safe_load((repo / "configs/prometheus/tests/history_test.yml").read_text(encoding="utf-8"))
+    tested = {c["expr"] for t in doc["tests"] for c in t["promql_expr_test"]}
+    assert tested == {f"round({q}, 0.01)" for q in asked}
+    assert "tests/history_test.yml" in (repo / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 
 
 # ── thresholds follow configs/prometheus/alerts.yml ──────────────────────────
