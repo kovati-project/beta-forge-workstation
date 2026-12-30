@@ -7,7 +7,8 @@ request needs `Authorization: Bearer <token>`. Each server has its own token
 
 One call to `mcp-filesystem` can read 1 MB of text, or an image or sound file of 3 MB
 (`docker/mcp/filesystem/limited.mjs`). For a larger text file, ask `read_text_file` for a part
-with `head` or `tail`.
+with `head` or `tail`. A listing can show 10,000 files and folders and `search_files` can go
+through 50,000: name a smaller folder for more. `edit_file` works on files of up to 64 KB.
 
 ## Which token
 

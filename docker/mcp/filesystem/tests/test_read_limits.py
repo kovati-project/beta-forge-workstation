@@ -1,5 +1,5 @@
 """
-limited.mjs: no file can stop mcp-filesystem.
+limited.mjs: no file or folder can stop mcp-filesystem with one call.
 
 Starts the real filesystem server through limited.mjs and calls its tools over stdio.
 Needs Node and the package, installed at the version in the Dockerfile, in the folder that
@@ -30,6 +30,9 @@ MB = 1024 * 1024
 LINE = '{"text": "' + "made up words " * 70 + '"}\n'
 
 
+LISTINGS = [("list_directory", {}), ("list_directory_with_sizes", {}), ("directory_tree", {}), ("search_files", {"pattern": "**/*"})]
+
+
 def test_the_image_and_compose_start_the_limited_server():
     docker = HERE.parents[2]
     dockerfile = (docker / "mcp" / "filesystem" / "Dockerfile").read_text(encoding="utf-8")
@@ -56,13 +59,13 @@ def data(tmp_path):
 
 
 @contextlib.asynccontextmanager
-async def server(data, script="limited.mjs"):
+async def server(data, script="limited.mjs", node=()):
     """Calls the server's tools: `await call(tool, **arguments)` is (is it an error, its text)."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     dist = Path(PACKAGE) / "dist"
     shutil.copy(LIMITED, dist / "limited.mjs")
-    async with stdio_client(StdioServerParameters(command="node", args=[str(dist / script), str(data)])) as streams, \
+    async with stdio_client(StdioServerParameters(command="node", args=[*node, str(dist / script), str(data)])) as streams, \
             ClientSession(*streams) as session:
         await session.initialize()
 
@@ -87,6 +90,9 @@ def test_ordinary_calls_are_answered_as_by_the_package(data):
                 ("read_media_file", {"path": f"{data}/small.png"}), ("read_media_file", {"path": f"{data}/none.png"}),
                 ("read_multiple_files", {"paths": [f"{data}/a.txt", f"{data}/none.txt"]}),
                 ("get_file_info", {"path": f"{data}/large.jsonl"}), ("list_directory", {"path": f"{data}"}),
+                ("list_directory_with_sizes", {"path": f"{data}"}), ("directory_tree", {"path": f"{data}"}),
+                ("search_files", {"path": f"{data}", "pattern": "**/*.png"}),
+                *((tool, {"path": f"{data}/none", **more}) for tool, more in LISTINGS),
                 ("edit_file", {"path": f"{data}/a.txt", "edits": [{"oldText": "two", "newText": "2"}], "dryRun": True}))]
     limited, plain = asyncio.run(answers("limited.mjs")), asyncio.run(answers("index.js"))
     # get_file_info names the time of the last read
@@ -108,8 +114,12 @@ def test_reads_above_the_limit_are_refused_with_what_to_do(data):
             for part in ({"head": 1}, {"tail": 1}):
                 failed, text = await call("read_text_file", path=f"{data}/one-line.txt", **part)
                 assert failed and "more than 1.0 MB together" in text
+                assert "a single line longer than that cannot be read" in text
             failed, text = await call("read_media_file", path=f"{data}/large.png")
-            assert failed and "large.png has 4.0 MB, and one call can read a file of 3.0 MB" in text
+            assert failed and "large.png has 4.0 MB, and one call can read a file of 3.0 MB" in text and "smaller copy" in text
+            (data / "over.txt").write_bytes(b"x" * (MB + 1))
+            failed, text = await call("read_text_file", path=f"{data}/over.txt")
+            assert failed and "over.txt has 1.1 MB, and one call can read 1.0 MB" in text
             # the files of one call count together, and the next call starts afresh
             failed, text = await call("read_multiple_files", paths=[f"{data}/a.txt", f"{data}/fits.jsonl", f"{data}/fits.jsonl"])
             assert not failed and text.count("made up words") == (MB // len(LINE)) * 70 and "Read this one in another call" in text
@@ -130,6 +140,103 @@ def test_a_named_pipe_is_refused_and_blocks_nobody(data):
 
 
 @real
+def test_a_listing_stops_at_a_number_of_entries(data):
+    limit = int(re.search(r"MAX_ENTRIES = (\d+);", LIMITED.read_text(encoding="utf-8")).group(1))
+    searched = int(re.search(r"MAX_SEARCHED = (\d+);", LIMITED.read_text(encoding="utf-8")).group(1))
+    many = data / "many"
+    many.mkdir()
+    (many / "in").mkdir()
+
+    def fill(folder, start, end):
+        for n in range(start, end):
+            (folder / f"{n:06}").touch()
+    fill(many, 1, limit)                    # with the folder "in" exactly the limit
+
+    async def run():
+        async with server(data) as call:
+            for tool, more in LISTINGS:
+                failed, text = await call(tool, path=str(many), **more)
+                assert not failed and f"{limit - 1:06}" in text
+            fill(many / "in", 0, 1)         # one more, in a folder of its own
+            assert not (await call("list_directory", path=str(many)))[0]
+            failed, text = await call("directory_tree", path=str(many))
+            assert failed and f"More than {limit} files and folders to list" in text
+            fill(many, limit, limit + 1)
+            for tool in ("list_directory", "list_directory_with_sizes"):
+                failed, text = await call(tool, path=str(many))
+                assert failed and f"More than {limit} files and folders to list" in text and "search_files" in text
+            assert await call("search_files", path=str(many), pattern="000001") == (False, str(many / "000001"))
+            for tool, more in LISTINGS:     # looking for the name reads the large folder
+                failed, text = await call(tool, path=str(many / "none"), **more)
+                assert failed and "More than" not in text
+            fill(many / "in", 1, searched - limit)
+            failed, text = await call("search_files", path=str(many), pattern="000001")
+            assert failed and f"More than {searched} files and folders to search" in text       # and not a part of the matches
+    asyncio.run(run())
+
+
+@real
+def test_edit_file_takes_only_small_files_and_edits(data):
+    (data / "ticks.txt").write_text("`" * 300 * 1024 + "\nend\n", encoding="utf-8")
+    (data / "small.txt").write_text("a\n" * 30 * 1024, encoding="utf-8")
+
+    async def run():
+        async with server(data) as call:
+            async def edit(name, **change):
+                return await call("edit_file", path=f"{data}/{name}", edits=[change], dryRun=True)
+            failed, text = await edit("ticks.txt", oldText="end", newText="END")
+            assert failed and "ticks.txt has 301 KB, and edit_file can work on 64 KB" in text
+            failed, text = await edit("a.txt", oldText="two", newText="`" * 70 * 1024)
+            assert failed and "The edits have 71 KB, and edit_file can work on 64 KB" in text
+            failed, text = await edit("small.txt", oldText="a", newText="b" * 10 * 1024)        # together too large
+            assert failed and "small.txt has 60 KB" in text
+            assert not (await edit("small.txt", oldText="a", newText="b"))[0]
+    asyncio.run(run())
+
+
+PROBE = """
+// Loaded before limited.mjs: a line in the log for each read that begins and each answer that leaves.
+import fs from 'node:fs';
+const log = (what) => fs.appendFileSync(process.argv.at(-1) + '/../log', what + '\\n');
+for (const name of ['readFile', 'readdir']) {
+  const original = fs.promises[name];
+  fs.promises[name] = async (...args) => {
+    log('begin');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return original(...args);
+  };
+}
+const write = process.stdout.write.bind(process.stdout);
+let waiting = 0;                // as if mcp-proxy took 50 ms to fetch an answer
+Object.defineProperty(process.stdout, 'writableLength', { get: () => waiting });
+process.stdout.write = (chunk, ...rest) => {
+  if (String(chunk).includes('"result"')) {
+    waiting += 1;
+    setTimeout(() => { waiting -= 1; log('answer'); }, 50);
+  }
+  return write(chunk, ...rest);
+};
+"""
+
+
+@real
+def test_calls_take_turns_until_their_answer_has_left(data, tmp_path):
+    (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
+    log = tmp_path / "log"
+    edit = {"path": f"{data}/a.txt", "edits": [{"oldText": "two", "newText": "2"}], "dryRun": True}
+
+    async def run():
+        async with server(data, node=["--import", str(tmp_path / "probe.mjs")]) as call:
+            await call.session.list_tools()         # the client asks for them after its first call otherwise
+            await asyncio.sleep(0.2)
+            log.unlink()
+            asked = [("read_text_file", {"path": f"{data}/fits.jsonl"}), ("list_directory", {"path": str(data)}), ("edit_file", edit)] * 4
+            assert not any(failed for failed, _ in await asyncio.gather(*(call(tool, **a) for tool, a in asked)))
+    asyncio.run(run())
+    assert log.read_text().split() == ["begin", "answer"] * 12
+
+
+@real
 def test_many_reads_at_once_are_all_answered(data):
     async def run():
         async with server(data) as call:
@@ -139,11 +246,16 @@ def test_many_reads_at_once_are_all_answered(data):
 
 
 @pytest.mark.skipif(not (URL and DATASETS), reason="MCP_FILESYSTEM_URL and MCP_FILESYSTEM_DATASETS are not set")
-def test_a_large_file_does_not_stop_the_container():
+def test_large_files_and_folders_do_not_stop_the_container():
     from mcp import ClientSession
     from mcp.client.streamable_http import streamablehttp_client
     Path(DATASETS, "ci-large.jsonl").write_text(LINE * (60 * MB // len(LINE)), encoding="utf-8")
     Path(DATASETS, "ci-fits.jsonl").write_text(LINE * (MB // len(LINE)), encoding="utf-8")
+
+    many = Path(DATASETS, "ci-many")
+    many.mkdir()
+    for n in range(40000):
+        (many / f"{n:06}").touch()
 
     async def read(session, name, **part):
         result = await session.call_tool("read_text_file", {"path": f"/data/datasets/{name}", **part})
@@ -155,10 +267,14 @@ def test_a_large_file_does_not_stop_the_container():
             await session.initialize()
             for failed, text in await asyncio.gather(*(read(session, "ci-large.jsonl") for _ in range(5))):
                 assert failed and '"head" or "tail"' in text
-            assert not any(failed for failed, _ in await asyncio.gather(*(read(session, "ci-fits.jsonl") for _ in range(20))))
+            assert not any(failed for failed, _ in await asyncio.gather(*(read(session, "ci-fits.jsonl") for _ in range(40))))
+            for tool in ("list_directory", "list_directory_with_sizes"):
+                listed = await session.call_tool(tool, {"path": "/data/datasets/ci-many"})
+                assert listed.isError and "files and folders to list" in listed.content[0].text
             assert await read(session, "ci-large.jsonl", tail=1) == (False, LINE.rstrip("\n"))      # still the same session
     try:
         asyncio.run(asyncio.wait_for(run(), 120))
     finally:
         for name in ("ci-large.jsonl", "ci-fits.jsonl"):
             Path(DATASETS, name).unlink()
+        shutil.rmtree(many)

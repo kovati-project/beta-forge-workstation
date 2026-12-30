@@ -8,12 +8,15 @@
  * over: twice in the server's JSON and again in mcp-proxy. A data set of a few dozen MB
  * used up the container's memory, and every client lost its session. So a call that would
  * read more than MAX_TEXT (or, for an image or a sound file, MAX_MEDIA) is refused with a
- * message that says what to do, and calls that read take turns. head and tail stop
- * at the same limit: one line can be as long as the file. Named pipes, sockets and devices
- * are refused, because reading one may never end.
+ * message that says what to do. head and tail stop at the same limit: one line can be as
+ * long as the file. Named pipes, sockets and devices are refused, because reading one may
+ * never end. A listing stops at a number of entries, and edit_file takes only small files,
+ * because comparing the texts can block the server for minutes. All these calls take turns.
+ *
+ * What this cannot limit: mcp-proxy keeps the last answer of every session that is open.
  *
  * The Dockerfile puts this file next to the package's index.js, so that both use the same
- * copy of the MCP SDK. It replaces three functions of Node's fs before the package is
+ * copy of the MCP SDK. It replaces four functions of Node's fs before the package is
  * loaded, and McpServer.registerTool, to know which reads belong to one call. A package
  * that stops using them fails tests/test_read_limits.py.
  */
@@ -30,9 +33,19 @@ const MB = 1024 * 1024;
 export const MAX_TEXT = MB;           // for all files of one call; far more than a model can use
 export const MAX_MEDIA = 3 * MB;        // it is encoded, so the answer is longer
 
-const calls = new AsyncLocalStorage(); // {left}: the bytes of text the call under way may still read
+export const MAX_EDIT = 64 * 1024;      // the file and the edits of one edit_file call together
+export const MAX_ENTRIES = 10000;       // of all folders one listing shows
+export const MAX_SEARCHED = 50000;      // search_files answers with the matches only
 
-const size = (bytes) => (bytes < MB ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / MB).toFixed(1)} MB`);
+const LISTINGS = ['list_directory', 'list_directory_with_sizes', 'directory_tree', 'search_files'];
+
+// The call under way: {tool, left: the bytes of text it may still read, entries: how many
+// it may still list, refused: the error of a listing that was too long}
+const calls = new AsyncLocalStorage();
+
+// Rounded up, so that a file just above a limit does not seem to have exactly that size.
+const size = (bytes) => (bytes < MB ? `${Math.ceil(bytes / 1024)} KB` : `${(Math.ceil((bytes / MB) * 10) / 10).toFixed(1)} MB`);
+const tooLargeToEdit = (what) => new Error(`${what}, and edit_file can work on ${size(MAX_EDIT)}, the file and the edits together`);
 
 /** The size of an ordinary file; throws for what may never end. `stats` is undefined for a
  * file that cannot be looked at: then opening it fails too, with the package's own message. */
@@ -44,7 +57,7 @@ function sizeOf(file, stats) {
   return stats.size;
 }
 
-const { readFile, open } = fs.promises;
+const { readFile, open, readdir, opendir } = fs.promises;
 const look = (file) => fs.promises.stat(file).catch(() => undefined);
 const { createReadStream } = fs;
 
@@ -52,6 +65,7 @@ fs.promises.readFile = async (file, ...options) => {
   const call = calls.getStore();
   if (!call) return readFile(file, ...options);
   const bytes = sizeOf(file, await look(file));
+  if (call.tool === 'edit_file' && bytes > call.left) throw tooLargeToEdit(`${path.basename(file)} has ${size(bytes)}`);
   if (bytes > MAX_TEXT) {
     throw new Error(`${path.basename(file)} has ${size(bytes)}, and one call can read ${size(MAX_TEXT)} of text. ` +
       'Read a part of it with read_text_file and "head" or "tail" (a number of lines).');
@@ -74,11 +88,30 @@ fs.promises.open = async (file, flags, ...mode) => {
     const result = await read(...args);
     call.left -= result.bytesRead;
     if (call.left < 0) {
-      throw new Error(`These lines have more than ${size(MAX_TEXT)} together, the most that one call can read. Ask for fewer lines.`);
+      throw new Error(`These lines have more than ${size(MAX_TEXT)} together, the most that one call can read. ` +
+        'Ask for fewer lines; a single line longer than that cannot be read.');
     }
     return result;
   };
   return handle;
+};
+
+// Listings ask for the file types too; checking a path that does not exist reads a folder
+// without them. The entries are counted first, so that not even their names are kept.
+fs.promises.readdir = async (folder, ...options) => {
+  const call = calls.getStore();
+  if (!call || !LISTINGS.includes(call.tool) || !options[0]?.withFileTypes) return readdir(folder, ...options);
+  if (call.refused) throw call.refused;
+  const entries = await opendir(folder, { bufferSize: 1000 }).catch(() => []);     // then readdir fails too, and says why
+  for await (const _ of entries) {
+    if (--call.entries < 0) {
+      call.refused = new Error(call.tool === 'search_files'
+        ? `More than ${MAX_SEARCHED} files and folders to search. Search in a smaller folder.`
+        : `More than ${MAX_ENTRIES} files and folders to list. List a smaller folder, or look for names with search_files.`);
+      throw call.refused;
+    }
+  }
+  return readdir(folder, ...options);
 };
 
 // read_media_file
@@ -87,7 +120,7 @@ fs.createReadStream = (file, ...options) => {
   try {
     const bytes = sizeOf(file, fs.statSync(file, { throwIfNoEntry: false }));
     if (bytes > MAX_MEDIA) {
-      throw new Error(`${path.basename(file)} has ${size(bytes)}, and one call can read a file of ${size(MAX_MEDIA)} this way`);
+      throw new Error(`${path.basename(file)} has ${size(bytes)}, and one call can read a file of ${size(MAX_MEDIA)} this way. Make a smaller copy of it.`);
     }
   } catch (error) {
     return new Readable({ read() { this.destroy(error); } });
@@ -104,7 +137,7 @@ async function answered() {
   while (process.stdout.writableLength > 0);
 }
 
-/** Runs `work` after the reads before it, answers included: finished answers that wait
+/** Runs `work` after the calls before it, answers included: finished answers that wait
  * for mcp-proxy use as much memory as the reading does. */
 function inTurn(work) {
   const result = last.then(work);
@@ -114,8 +147,21 @@ function inTurn(work) {
 
 const { registerTool } = McpServer.prototype;
 McpServer.prototype.registerTool = function limited(name, config, handler) {
-  const call = (...args) => calls.run({ left: MAX_TEXT }, () => handler(...args));
-  return registerTool.call(this, name, config, name.startsWith('read_') ? (...args) => inTurn(() => call(...args)) : call);
+  const work = async (args, ...rest) => {
+    const call = calls.getStore();
+    if (name === 'edit_file') {
+      const edits = Buffer.byteLength(JSON.stringify(args.edits));
+      if (edits > MAX_EDIT) throw tooLargeToEdit(`The edits have ${size(edits)}`);
+      call.left = MAX_EDIT - edits;
+    }
+    const answer = await handler(args, ...rest);
+    if (call.refused) throw call.refused;       // search_files goes on after an error, and would answer with a part
+    return answer;
+  };
+  const call = (...args) => calls.run(
+    { tool: name, left: MAX_TEXT, entries: name === 'search_files' ? MAX_SEARCHED : MAX_ENTRIES }, () => work(...args));
+  const waits = name.startsWith('read_') || name === 'edit_file' || LISTINGS.includes(name);
+  return registerTool.call(this, name, config, waits ? (...args) => inTurn(() => call(...args)) : call);
 };
 
 const { main } = await import('./index.js');
