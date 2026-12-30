@@ -12,3 +12,5 @@
 - mcp-code-exec: a call that has to wait for other runs sends a progress
   notification ("Queued: N run(s) ahead"), if the client asked for progress, and
   its result has `queued_seconds`.
+- mcp-code-exec: the image has to be rebuilt for these: its tag is now
+  `mcp-code-exec:10`, so `up` builds it.

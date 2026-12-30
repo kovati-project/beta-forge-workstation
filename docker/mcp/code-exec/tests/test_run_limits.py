@@ -472,6 +472,33 @@ def test_a_queued_run_whose_caller_has_gone_never_starts(launcher, how):
     assert exits == []
 
 
+def test_the_queue_is_served_oldest_first(launcher):
+    lw, theirs, exits = launcher
+    peer = Peer(theirs)
+
+    async def go():
+        first = asyncio.ensure_future(lw.run("first", 30))
+        rid = (await peer.receive())["id"]
+        peer.reply("started", rid)
+        waiting = []
+        for n in range(4):
+            waiting.append(asyncio.ensure_future(lw.run(f"queued {n}", 30)))
+            await asyncio.sleep(0.01)
+        await _finish(peer, rid)
+        await first
+        order = []
+        for _ in waiting:
+            request = await peer.receive()
+            order.append(request["code"])
+            peer.reply("started", request["id"])
+            await _finish(peer, request["id"])
+        await asyncio.gather(*waiting)
+        return order
+
+    assert drive(lw, go()) == [f"queued {n}" for n in range(4)]
+    assert exits == []
+
+
 @pytest.mark.parametrize("how", ["disconnected", "cancelled", "cancel-scope"])
 def test_a_running_run_whose_caller_has_gone_is_stopped_and_swept_at_once(launcher, how):
     """"cancel-scope" is how the MCP SDK cancels a call (notifications/cancelled,
