@@ -31,8 +31,8 @@ from . import compose_deps
 from . import errors
 from . import rotation_times
 from . import service_locks
-from .envfile import (EnvFileError, EnvPendingError, EnvUnreadableError, check_env_values,
-                      compose_environment,
+from .envfile import (EnvFileError, EnvPendingError, EnvUncheckedError, EnvUnreadableError,
+                      check_env_values, compose_environment,
                       escape_line, every_assignment, multiline_values, read_env, read_text,
                       reference_line, refuse_pending, restore, set_env_values)
 from .filecache import FileCache
@@ -1268,6 +1268,10 @@ async def rotate_all_secrets() -> Dict:
             except EnvPendingError as e:       # a host write failed since the check above
                 logger.error("rotating %s refused: %s", key, e)
                 failed.append({"key": key, "detail": str(e)})
+            except OSError as e:    # so that the answer still names what was rotated
+                logger.exception("rotating %s failed (%s)", key, type(e).__name__)
+                failed.append({"key": key, "detail": str(e) if isinstance(e, EnvUncheckedError)
+                               else "An error; see the loadout-manager log"})
             except RotationError as e:
                 logger.exception("rotating %s failed: %s", key, e)
                 failed.append({"key": key, "detail": e.public})
