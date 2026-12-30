@@ -8,10 +8,15 @@ leaves it there.
 
     switch_in_progress  {from, to, holds, started}. `to` null: a Stop. `holds`:
                         the one loadout whose containers can exist at that moment.
-    switch_interrupted  {from, to, started, loadout, not_running}: what a start
+    switch_interrupted  {from, to, started, loadout, not_running, boot_restore,
+                        boot_services, boot_unless_running}: what a start
                         corrected, until the next successful switch or a Stop.
                         `loadout`: the one recorded then, or null; `not_running`:
-                        its services that did not run.
+                        its services that did not run. The boot_ fields are for
+                        scripts/start-all.sh: the loadout and services that were
+                        still on record when the restart came (so during a
+                        teardown; null and empty later), to be started again when
+                        nothing is active and none of boot_unless_running runs.
 
 A start that finds the mark records what Docker shows of `holds`. Without one (it
 could not be saved), a recorded loadout is given up when one of its GPU services
@@ -80,10 +85,10 @@ def usable_mark(value, is_text, is_timestamp) -> bool:
 
 
 def usable_interrupted(value, is_text, is_timestamp) -> bool:
-    return (_names(value, ("from", "to", "loadout"), is_text)
+    return (_names(value, ("from", "to", "loadout", "boot_restore"), is_text)
             and is_timestamp(value.get("started"))
-            and isinstance(value.get("not_running"), list)
-            and all(map(is_text, value["not_running"])))
+            and all(isinstance(value.get(k), list) and all(map(is_text, value[k]))
+                    for k in ("not_running", "boot_services", "boot_unless_running")))
 
 
 # ── what a look says (no I/O) ────────────────────────────────────────────────
@@ -143,14 +148,16 @@ def judge_record(recorded: str, profiles: Dict, found: Dict[str, str],
     return (verdict,), _stopped(found, outside)
 
 
-def nothing_lost(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabled) -> bool:
-    """The interrupted switch changed nothing: what it came from runs, all of it."""
+def nothing_lost(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabled,
+                 listed=()) -> bool:
+    """The interrupted switch changed nothing: what it came from runs, all of it,
+    and so does all that was on record (`listed`: an optional one too)."""
     if loadout != mark["from"]:
         return False
     if loadout is None:
         return mark["to"] is None       # a Stop with nothing to stop
-    wanted = set(_services(profiles.get(loadout))) - set(disabled)
-    return wanted - set(config.OPTIONAL_LOADOUT_SERVICES) <= set(running)
+    required = set(_services(profiles.get(loadout))) - set(config.OPTIONAL_LOADOUT_SERVICES)
+    return (required | set(listed)) - set(disabled) <= set(running)
 
 
 def said(mark: Dict, loadout: Optional[str], running) -> str:
@@ -321,6 +328,8 @@ def _running(found: Dict[str, str]) -> Set[str]:
 def _correct(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabled) -> None:
     """Record what runs of the interrupted switch or Stop, and say so."""
     state = _host.state
+    # what was on record when the restart came
+    was, listed = state["active_profile"], list(state["running_services"])
     down = [s for s in _services(profiles.get(loadout)) if s not in running]
     state.update(switch_in_progress=None, active_profile=loadout,
                  running_services=list(running),
@@ -328,10 +337,13 @@ def _correct(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabl
     if mark["to"] is not None:
         # a newer choice than a resume marker of a driver update
         state["last_switched"] = mark["started"]
-    if not nothing_lost(mark, loadout, running, profiles, disabled):
+    if not nothing_lost(mark, loadout, running, profiles, disabled, listed):
         state["switch_interrupted"] = {
             "from": mark["from"], "to": mark["to"], "started": mark["started"],
-            "loadout": loadout, "not_running": [s for s in down if s not in disabled]}
+            "loadout": loadout, "not_running": [s for s in down if s not in disabled],
+            "boot_restore": was, "boot_services": listed,
+            "boot_unless_running": sorted(_gpu_services(profiles.get(mark["from"]))
+                                          | _gpu_services(profiles.get(mark["to"])))}
         text = said(mark, loadout, running)
         logger.warning(text)
         _host._set_last_error(text)

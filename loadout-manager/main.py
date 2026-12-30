@@ -1319,8 +1319,8 @@ def get_status():
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
         "last_error_at": now["last_error_at"],
-        # {from, to, started, loadout, not_running} of a switch or Stop that a
-        # restart cut off, until the next successful switch or a Stop, else null.
+        # A switch or Stop that a restart cut off, until the next successful switch
+        # or a Stop, else null (api/switch_recovery.py).
         "switch_interrupted": now["switch_interrupted"],
         "health": switch_outcome.status_health(now["active_profile"]),
         # busy, restart_stops: what else a restart of the manager would cut off.

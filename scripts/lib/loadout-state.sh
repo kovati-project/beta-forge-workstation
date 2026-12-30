@@ -43,6 +43,12 @@ LOADOUT_LAST_SWITCHED=""     # time of the last successful activation, "" if non
 LOADOUT_LAST_STOPPED=""      # time of the last operator Stop, "" if none
 LOADOUT_API_EXIT=0           # curl's exit status of the last GET /status
 # Of a switch or Stop that a restart of the manager cut off (switch_interrupted):
+LOADOUT_INTERRUPTED=""       # "1" when there is one
+LOADOUT_INTERRUPTED_FROM=""  # the loadout it came from, "" if none
+LOADOUT_INTERRUPTED_TO=""    # the one it was to start, "" for a Stop
+LOADOUT_BOOT_RESTORE=""      # still on record when the restart came, "" if none
+LOADOUT_BOOT_SERVICES=""     # and the services it listed then
+LOADOUT_BOOT_UNLESS_RUNNING="" # GPU services of which none may run to restore it
 LOADOUT_INTERRUPTED_LOADOUT="" # the loadout recorded after it, "" if none
 LOADOUT_NOT_RUNNING=""       # its services that did not run, space separated
 
@@ -159,8 +165,14 @@ loadout_read_state() {
     LOADOUT_SOURCE=""
     LOADOUT_LAST_SWITCHED=""
     LOADOUT_LAST_STOPPED=""
+    LOADOUT_INTERRUPTED=""
+    LOADOUT_INTERRUPTED_FROM=""
+    LOADOUT_INTERRUPTED_TO=""
     LOADOUT_INTERRUPTED_LOADOUT=""
     LOADOUT_NOT_RUNNING=""
+    LOADOUT_BOOT_RESTORE=""
+    LOADOUT_BOOT_SERVICES=""
+    LOADOUT_BOOT_UNLESS_RUNNING=""
     local body interrupted rc=0
     body=$(_loadout_curl 5 -sf "$LOADOUT_API/status" 2>/dev/null) || rc=$?
     LOADOUT_API_EXIT=$rc
@@ -181,6 +193,12 @@ loadout_read_state() {
     interrupted=$(printf '%s' "$body" | _json_object switch_interrupted)
     LOADOUT_INTERRUPTED_LOADOUT=$(printf '%s' "$interrupted" | _json_string loadout)
     LOADOUT_NOT_RUNNING=$(printf '%s' "$interrupted" | _json_list not_running)
+    [[ -z "$interrupted" ]] || LOADOUT_INTERRUPTED=1
+    LOADOUT_INTERRUPTED_FROM=$(printf '%s' "$interrupted" | _json_string from)
+    LOADOUT_INTERRUPTED_TO=$(printf '%s' "$interrupted" | _json_string to)
+    LOADOUT_BOOT_RESTORE=$(printf '%s' "$interrupted" | _json_string boot_restore)
+    LOADOUT_BOOT_SERVICES=$(printf '%s' "$interrupted" | _json_list boot_services)
+    LOADOUT_BOOT_UNLESS_RUNNING=$(printf '%s' "$interrupted" | _json_list boot_unless_running)
     if printf '%s' "$body" | tr -d ' \n' | grep -q '"switching":true'; then
         LOADOUT_SWITCHING="true"
     fi

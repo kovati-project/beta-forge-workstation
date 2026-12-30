@@ -7,4 +7,5 @@
   `switch_interrupted` in `/status`), and the new `SwitchInterrupted` alert stays
   until the next successful switch or a Stop. While it checks, for up to 2 minutes,
   activating is refused. `start-all.sh` waits for the check and says when the
-  loadout it finds running is incomplete.
+  loadout it finds running is incomplete. As before, a boot after a restart that
+  came while the old loadout was being taken down starts that loadout again.

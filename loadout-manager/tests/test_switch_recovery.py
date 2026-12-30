@@ -181,6 +181,50 @@ def _interrupted(box):
     return record and (record["from"], record["to"], record["loadout"], record["not_running"])
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("before,to,at,restore", [
+    (A, B, ("down", 2, "before"), A),       # in the teardown: still on record
+    (A, None, ("down", 2, "before"), A),    # a Stop's too
+    (A, B, ("up", 1, "before"), None),      # later the record was already empty
+    (B, STUDIO, ("up", 2, "before"), None),
+], ids=["teardown", "stop", "start", "partly-started"])
+async def test_what_a_boot_may_restore(box, before, to, at, restore):
+    await _killed(box, before, to, at)
+
+    assert box.saved()["switch_interrupted"]["boot_restore"] == restore
+    await box.start()       # and the next start keeps it
+    assert box.main.get_status()["switch_interrupted"]["boot_restore"] == restore
+
+
+@pytest.mark.anyio
+async def test_a_boot_restores_only_when_no_gpu_service_of_the_switch_runs(box):
+    await _killed(box, A, B, ("down", 2, "before"))
+
+    record = box.saved()["switch_interrupted"]
+    assert record["boot_unless_running"] == ["unsloth", "vllm-4gpu", "vllm-embed"]
+    assert record["boot_services"] == ["vllm-4gpu", "vllm-embed", "whisper"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("listed,kept", [
+    (["vllm-4gpu", "vllm-embed", "whisper"], True),     # it ran before: lost
+    (["vllm-4gpu", "vllm-embed"], False),               # left out before: not lost
+], ids=["whisper-was-on-record", "whisper-was-not"])
+async def test_an_optional_service_that_was_on_record_counts_as_lost(box, listed, kept):
+    box.active(A)
+    box.main.state["running_services"] = listed
+    box.containers.pop("whisper")
+    box.mod.begin(B)
+
+    await box.start()
+    await box.decide()
+
+    record = box.saved()["switch_interrupted"]
+    assert bool(record) is kept
+    assert not kept or record["boot_services"] == listed
+    assert box.record() == (A, ["vllm-4gpu", "vllm-embed"])
+
+
 # ── killed at each step ──────────────────────────────────────────────────────
 
 @pytest.mark.anyio
@@ -827,7 +871,8 @@ async def test_the_startup_hook_takes_the_first_look(box):
     ("switch_interrupted", []),
     ("switch_interrupted", {"from": A, "to": B, "started": 1, "loadout": None}),
     ("switch_interrupted", {"from": A, "to": B, "started": 1, "loadout": None,
-                            "not_running": [1]}),
+                            "boot_restore": None, "boot_services": [],
+                            "boot_unless_running": [], "not_running": [1]}),
 ])
 def test_a_mark_of_the_wrong_shape_is_not_restored(box, key, value):
     box.main.STATE_PATH.write_text(json.dumps({"active_profile": A, key: value}))

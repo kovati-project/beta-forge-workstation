@@ -198,7 +198,10 @@ def status(w):
                            skipped_services=[{"service": "nothing-of-that-name", "reason": "r"}],
                            switch_interrupted={"from": "idle", "to": "inference-4gpu",
                                                "started": 1.0, "loadout": "inference-4gpu",
-                                               "not_running": ["vllm-embed"]})
+                                               "not_running": ["vllm-embed"],
+                                               "boot_restore": "idle",
+                                               "boot_services": ["vllm-4gpu"],
+                                               "boot_unless_running": ["vllm-4gpu"]})
     from api import models, switch_outcome
     with w.monkeypatch.context() as m:
         m.setattr(switch_outcome, "_health",                                # health

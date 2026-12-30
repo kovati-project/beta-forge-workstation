@@ -734,7 +734,9 @@ docker ps --format '{{.Names}}\t{{.Status}}'
 ```
 `switch_interrupted` has the switch (`from`, `to`; `to` is null for a Stop), when
 it began (`started`, a Unix time), the loadout recorded since (`loadout`) and its
-services that did not run then (`not_running`).
+services that did not run then (`not_running`). With `boot_restore` set, the
+restart came while that loadout was being taken down, and `scripts/start-all.sh`
+starts it again at a boot.
 
 **Fix:** press **Stop All** (or `curl -X POST http://localhost:8800/stop`), then
 activate the loadout you want

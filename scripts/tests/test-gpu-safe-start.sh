@@ -2532,6 +2532,43 @@ run start-all.sh STUB_STATUS_JSON="$(interrupted inference-huihui-4gpu '"vllm-hu
     STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
 check "another loadout recorded since: no word of it"              bash -c '! grep -q incomplete "$WORK/err"'
 
+# Restored at boot: the loadout that was still on record when the restart came.
+# cut <active> <running> <boot_restore> <boot_services>, as JSON (lists without brackets)
+cut() {
+    printf '{"active_profile":%s,"switching":false,"running_services":[%s],"switch_interrupted":{"from":"inference-huihui-4gpu","to":"training-unsloth","started":1700000000.25,"loadout":%s,"not_running":[],"boot_restore":%s,"boot_services":[%s],"boot_unless_running":["unsloth","vllm-huihui","vllm-embed"]},"last_switched":1700000000.25,"gpus":[]}' "$1" "$2" "$1" "$3" "$4"
+}
+BOTH='"vllm-huihui","vllm-embed"'
+TEARDOWN=$(cut null '' '"inference-huihui-4gpu"' "$BOTH")
+run start-all.sh STUB_STATUS_JSON="$TEARDOWN" STUB_CONTAINERS="" STUB_RUNNING=""
+check "cut in the teardown: the old loadout is activated again"    posted inference-huihui-4gpu
+check "cut in the teardown: says what was interrupted"             out_has "a switch from 'inference-huihui-4gpu' to 'training-unsloth' was interrupted by a restart"
+check "cut in the teardown: exit 0"                                rc_is 0
+run start-all.sh STUB_STATUS_JSON="$(cut null '' null '')" STUB_CONTAINERS="" STUB_RUNNING=""
+check "cut later: nothing is activated"                            no_post
+check "cut later: still says it was interrupted"                   out_has 'was interrupted by a restart'
+run start-all.sh STUB_STATUS_JSON="$TEARDOWN" STUB_CONTAINERS="unsloth" STUB_RUNNING="unsloth"
+check "something of the switch runs: nothing is activated"         eval 'no_post && out_has "Not restoring .inference-huihui-4gpu.: running: unsloth"'
+run start-all.sh STUB_STATUS_JSON="$TEARDOWN" STUB_CONTAINERS="label-studio" STUB_RUNNING="label-studio"
+check "a CPU service running does not keep it from being restored" posted inference-huihui-4gpu
+run start-all.sh STUB_STATUS_JSON="$(cut '"inference-4gpu"' '"vllm-4gpu","vllm-embed"' '"inference-huihui-4gpu"' "$BOTH")" \
+    STUB_CONTAINERS="vllm-4gpu vllm-embed" STUB_RUNNING="vllm-4gpu vllm-embed"
+check "another loadout runs since: it is left alone"               eval 'no_post && ! grep -q "^docker start" "$STUB_DOCKER_LOG"'
+printf '%s\n' '{"active_profile": null, "running_services": [], "last_switched": 1.5, "switch_interrupted": {"from": "inference-4gpu", "to": null, "started": 1.5, "loadout": null, "not_running": [], "boot_restore": "inference-4gpu", "boot_services": ["vllm-4gpu", "vllm-embed"], "boot_unless_running": ["vllm-4gpu", "vllm-embed"]}}' > "$WORK/state.json"
+run start-all.sh STUB_STATUS_FAIL=1 STUB_CONTAINERS="" STUB_RUNNING="" LOADOUT_STATE_FILE="$WORK/state.json"
+check "an interrupted Stop, from state.json: restored too"         eval 'posted inference-4gpu && out_has "a Stop was interrupted"'
+# a driver update's marker is the newer choice
+printf 'inference-4gpu\n1700000000.25\n' > "$RESUME"
+run start-all.sh STUB_STATUS_JSON="$TEARDOWN" STUB_CONTAINERS="" STUB_RUNNING=""
+check "with a resume marker that applies, the marker wins"         eval 'posted inference-4gpu && ! posted inference-huihui-4gpu'
+rm -f "$RESUME"
+# half taken down: the stopped containers are started, as before records were corrected
+HALF=$(cut '"inference-huihui-4gpu"' '"vllm-huihui"' '"inference-huihui-4gpu"' "$BOTH")
+run start-all.sh STUB_STATUS_JSON="$HALF" STUB_CONTAINERS="vllm-huihui vllm-embed" STUB_RUNNING="vllm-huihui"
+check "half taken down: the stopped service is started"            grep -Fxq 'docker start vllm-embed' "$STUB_DOCKER_LOG"
+check "half taken down: no re-activation, exit 0"                  eval 'no_post && rc_is 0'
+run start-all.sh STUB_STATUS_JSON="$HALF" STUB_CONTAINERS="vllm-huihui" STUB_RUNNING="vllm-huihui"
+check "half taken down, no container left: reported, exit 1"       eval 'rc_is 1 && err_has "Could not start: vllm-embed"'
+
 # ── container_running under pipefail ──────────────────────────────────────────
 # `docker ps | grep -q` died of SIGPIPE under pipefail when the output was larger
 # than the pipe buffer, so a running container looked stopped.

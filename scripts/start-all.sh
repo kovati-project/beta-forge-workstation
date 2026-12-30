@@ -8,6 +8,8 @@
 # the manager's /status, or its state.json), and starts nothing on the GPUs if
 # there is none (#123). If that loadout is already running it is left alone, and
 # if it is only partly running just the stopped containers are started.
+# A switch or Stop that a restart or power cut interrupted is said. When it came
+# while the old loadout was being taken down, that loadout is started again.
 #
 # The loadout manager is not recreated in the middle of a loadout switch (#405) or
 # of other work a restart would cut off (an image update, a secret rotation, ...):
@@ -327,6 +329,41 @@ if [ -n "$RESUME_PROFILE" ]; then
         log_step "Resuming '$RESUME_PROFILE', stopped for a driver update."
         LOADOUT_ACTIVE_PROFILE="$RESUME_PROFILE"
         LOADOUT_RUNNING_SERVICES=""
+    fi
+fi
+# A switch or Stop that a restart of the manager cut off. The manager has corrected
+# its record since. The loadout that was still on record when the restart came (it
+# came during the teardown) is restored, as it was before records were corrected,
+# unless something was chosen since: the manager forgets the interruption at a
+# successful switch and at a Stop, and a resume marker goes first.
+if [ "$STATE_READ" = 1 ] && [ -n "$LOADOUT_INTERRUPTED" ]; then
+    interrupted="a Stop"
+    if [ -n "$LOADOUT_INTERRUPTED_TO" ]; then
+        interrupted="a switch to '$LOADOUT_INTERRUPTED_TO'"
+        [ -z "$LOADOUT_INTERRUPTED_FROM" ] || interrupted="a switch from '$LOADOUT_INTERRUPTED_FROM' to '$LOADOUT_INTERRUPTED_TO'"
+    fi
+    log_step "Loadout manager: $interrupted was interrupted by a restart."
+    if [ -z "$RESUME_PROFILE" ] && [ -n "$LOADOUT_BOOT_RESTORE" ] && [ "$LOADOUT_SWITCHING" != "true" ]; then
+        restore=0
+        if [ "$LOADOUT_ACTIVE_PROFILE" = "$LOADOUT_BOOT_RESTORE" ]; then
+            restore=1   # partly taken down
+        elif [ -z "$LOADOUT_ACTIVE_PROFILE" ]; then
+            still_up=""
+            for svc in $LOADOUT_BOOT_UNLESS_RUNNING; do
+                if container_running "$svc"; then still_up="$still_up $svc"; fi
+            done
+            if [ -z "$still_up" ]; then
+                restore=1
+            else
+                log_step "  Not restoring '$LOADOUT_BOOT_RESTORE': running:$still_up"
+            fi
+        fi
+        if [ "$restore" = 1 ]; then
+            log_step "  '$LOADOUT_BOOT_RESTORE' was still on record then: restoring it."
+            # what the record listed then: the code below does with it what it always did
+            LOADOUT_ACTIVE_PROFILE=$LOADOUT_BOOT_RESTORE
+            LOADOUT_RUNNING_SERVICES=$LOADOUT_BOOT_SERVICES
+        fi
     fi
 fi
 if [ "$STATE_READ" = 0 ]; then

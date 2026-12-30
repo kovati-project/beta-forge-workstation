@@ -733,13 +733,22 @@ records what Docker shows, and starts, stops and removes nothing:
   or refused, and it looks again every 30 seconds;
 - unless the old loadout still runs, all of it, `last_error` and an Activity line
   say which switch was interrupted, and `switch_interrupted` in `/status`
-  (`{"from", "to", "started", "loadout", "not_running"}`, `to` null for a Stop) and
+  (`{"from", "to", "started", "loadout", "not_running", "boot_restore",
+  "boot_services", "boot_unless_running"}`, `to` null for a Stop) and
   the [SwitchInterrupted](runbooks/alerts.md#switchinterrupted) alert stay until the
   next successful switch or a Stop. A Stop with `keep_resume=true` does not count.
 
 A loadout can then be only partly started: stop it, then activate it again.
 `scripts/start-all.sh` waits for that check and says when the loadout it finds
 running is incomplete.
+
+At a boot `start-all.sh` also restores the loadout that was still on record when
+the restart came (`boot_restore`, with its `boot_services`), which is the case
+when it came during a teardown: the old loadout is started again, also when the
+teardown was a Stop's.
+Not when a successful switch or a Stop came since, a driver update recorded a
+loadout to resume, or a GPU service of the interrupted switch runs
+(`boot_unless_running`). When the restart came later, nothing is restored.
 
 If the state file could not be written (`state_not_saved`) and the manager restarts,
 the record is the older one. It is given up when one of its GPU services has no
