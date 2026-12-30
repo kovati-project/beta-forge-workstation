@@ -39,6 +39,22 @@ Routing, per request, from the loadout manager's own state (never from Docker):
   GET /v1/models lists the alias (with `root` set to the real name) and then every
   model the loadout's servers list.
 
+Model lists. A server's /v1/models is asked once at a time, on a client of its own,
+and every request that needs it waits for that one answer, for MODELS_DEADLINE_S at
+most. A list is reused for MODELS_TTL_S and a failure for MODELS_FAILED_TTL_S; a
+loadout switch voids both.
+  * The alias and a GET wait for the primary only.
+  * A real name goes to the first server, in the order above, that lists it among
+    those that have answered: once one does, the servers before it get
+    MODELS_EXTRA_WAIT_S more, and the ones after it are not waited for. If none
+    does, all are waited for.
+  * GET /v1/models waits for the primary, then MODELS_EXTRA_WAIT_S for the others.
+    A server slower than that is missing from that answer. Its list is kept like any
+    other once it arrives, so it is in an answer asked for within MODELS_TTL_S after
+    that; a client that asks less often does not see it.
+  * GET /v1/models/{id} looks for a real name as a request naming it does, and
+    answers 404 only once every lookup has ended without it.
+
 Errors are OpenAI-shaped ({"error": {"message", "type", "param", "code"}}) so the
 tools show them as they would show an OpenAI error. These are local to /v1; the
 main API's exception handlers are not used here.
@@ -64,7 +80,7 @@ import os
 import re
 import socket
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 import httpx
@@ -101,7 +117,13 @@ DEFAULT_READ_TIMEOUT = 600.0
 # How long the served names of a vLLM server are reused (they change only with a
 # switch, and the cache is keyed by the switch).
 MODELS_TTL_S = 10.0
-MODELS_TIMEOUT_S = 5.0
+# A server that did not answer is left alone this long; short, so that a model that
+# has just finished loading is found soon.
+MODELS_FAILED_TTL_S = 1.5
+MODELS_TIMEOUT_S = 5.0          # httpx: for each step of the lookup
+MODELS_DEADLINE_S = 6.0         # for the whole lookup, however slowly bytes arrive
+MODELS_EXTRA_WAIT_S = 0.5       # for another server, once the needed one has answered
+MODELS_CLOSE_WAIT_S = 1.0       # for closing a lookup's client; the close goes on after it
 RETRY_AFTER_S = "30"
 
 # Request and response headers that are not forwarded: hop-by-hop ones, what
@@ -155,9 +177,8 @@ def proxy_port() -> int:
 
 # ── upstream client ──────────────────────────────────────────────────────────
 
-# Tests set TRANSPORT (an httpx.MockTransport) and reset _client.
+# Tests set TRANSPORT (an httpx.MockTransport).
 TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
-_client: Optional[httpx.AsyncClient] = None
 _SSL_CONTEXT = httpx.create_ssl_context(trust_env=False)    # 3 ms to build, so shared
 
 
@@ -166,19 +187,16 @@ def _new_client() -> httpx.AsyncClient:
                              follow_redirects=False, trust_env=False)
 
 
-def get_client() -> httpx.AsyncClient:
-    """The shared client, for served_models(). forward() takes one per request."""
-    global _client
-    if _client is None or _client.is_closed:
-        _client = _new_client()
-    return _client
-
-
 async def close_client() -> None:
-    global _client
-    if _client is not None:
-        await _client.aclose()
-        _client = None
+    """For shutdown (main.py): cancel the model-list lookups that still run and wait
+    until they are over. Each closes its own client."""
+    loop = asyncio.get_running_loop()
+    running = [t for t in _lookups.values() if t.get_loop() is loop]
+    for task in running:
+        task.cancel()
+    if running:
+        await asyncio.wait(running)
+    _lookups.clear()
 
 
 # ── errors ───────────────────────────────────────────────────────────────────
@@ -239,8 +257,12 @@ def active_servers() -> Tuple[str, List[Tuple[str, str]]]:
     return profile, servers
 
 
-# service -> (switch key, expires, [model entries])
-_models_cache: Dict[str, Tuple[tuple, float, List[Dict]]] = {}
+# service -> (switch key, expires, [model entries], or None if it did not answer)
+_models_cache: Dict[str, Tuple[tuple, float, Optional[List[Dict]]]] = {}
+# (service, switch key) -> the lookup that runs now; it takes itself out when done
+_lookups: Dict[Tuple[str, tuple], asyncio.Task] = {}
+# closes of lookup clients that are not over yet (kept, so that they are not collected)
+_closing: Set[asyncio.Task] = set()
 
 
 def _switch_key() -> tuple:
@@ -248,24 +270,96 @@ def _switch_key() -> tuple:
     return (s.get("active_profile"), s.get("last_switched"))
 
 
+async def _close_after_lookup(service: str, client: httpx.AsyncClient) -> None:
+    """Close a lookup's client. Does not raise and waits MODELS_CLOSE_WAIT_S at most,
+    so it cannot spoil or hold up the answer; the close itself is never cancelled."""
+    def closed(task: asyncio.Task) -> None:
+        _closing.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.info("llm proxy: %s: closing after the lookup failed: %s",
+                        service, type(task.exception()).__name__)
+
+    task = asyncio.create_task(client.aclose())
+    _closing.add(task)
+    task.add_done_callback(closed)
+    await asyncio.wait((task,), timeout=MODELS_CLOSE_WAIT_S)
+
+
+async def _look_up(service: str, url: str, key: tuple) -> Optional[List[Dict]]:
+    """Ask the server once and keep the answer, unless a switch came in between."""
+    try:
+        client = _new_client()      # a pool of its own, as in forward(): nothing can add up
+        try:
+            async with asyncio.timeout(MODELS_DEADLINE_S):
+                r = await client.get(f"{url}/v1/models", timeout=MODELS_TIMEOUT_S)
+            r.raise_for_status()
+            data = [m for m in r.json().get("data") or [] if isinstance(m, dict) and m.get("id")]
+        finally:
+            await _close_after_lookup(service, client)
+    except Exception as e:
+        logger.info("llm proxy: %s /v1/models not answering: %s", service, type(e).__name__)
+        data = None
+    if _switch_key() == key:
+        ttl = MODELS_FAILED_TTL_S if data is None else MODELS_TTL_S
+        _models_cache[service] = (key, time.monotonic() + ttl, data)
+    return data
+
+
+def _lookup(service: str, url: str, key: tuple) -> asyncio.Task:
+    """The running lookup of this server, started if there is none."""
+    slot = (service, key)
+    task = _lookups.get(slot)
+    # one of another event loop (a restarted listener, tests) cannot be awaited here
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _lookups[slot] = asyncio.create_task(_look_up(service, url, key))
+
+        def forget(done: asyncio.Task) -> None:
+            if _lookups.get(slot) is done:
+                del _lookups[slot]
+        task.add_done_callback(forget)
+    return task
+
+
 async def served_models(service: str, url: str) -> Optional[List[Dict]]:
     """The `data` entries of the server's /v1/models; None if it does not answer
     (container down or vLLM still loading the model)."""
     key = _switch_key()
     hit = _models_cache.get(service)
-    now = time.monotonic()
-    if hit and hit[0] == key and hit[1] > now:
+    if hit and hit[0] == key and hit[1] > time.monotonic():
         return hit[2]
+    task = _lookup(service, url, key)
+    await asyncio.wait((task,))     # unlike `await task`, a cancelled caller leaves it running
+    if task.cancelled() or _switch_key() != key:
+        return None                 # shutting down, or the answer is about the old loadout
+    return task.result()
+
+
+async def _listings(servers, enough: Callable) -> List[Optional[List[Dict]]]:
+    """served_models() of all `servers`, asked side by side, in their order. All are
+    waited for while enough(lists so far) is None. Once it is a number, that many of
+    the first servers get MODELS_EXTRA_WAIT_S more. None: no answer (yet)."""
+    tasks = [asyncio.create_task(served_models(s, u)) for s, u in servers]
+    loop = asyncio.get_running_loop()
+    deadline = None
     try:
-        r = await get_client().get(f"{url}/v1/models", timeout=MODELS_TIMEOUT_S)
-        r.raise_for_status()
-        data = [m for m in r.json().get("data") or [] if isinstance(m, dict) and m.get("id")]
-    except Exception as e:
-        logger.info("llm proxy: %s /v1/models not answering: %s", service, type(e).__name__)
-        _models_cache.pop(service, None)
-        return None
-    _models_cache[service] = (key, now + MODELS_TTL_S, data)
-    return data
+        while True:
+            lists = [t.result() if t.done() else None for t in tasks]
+            wanted = enough(lists)
+            pending = [t for t in tasks[:wanted] if not t.done()]     # [:None] is all
+            if not pending:
+                return lists
+            if wanted is not None and deadline is None:
+                deadline = loop.time() + MODELS_EXTRA_WAIT_S
+            left = None if deadline is None else max(0.0, deadline - loop.time())
+            done, _ = await asyncio.wait(pending, timeout=left, return_when=asyncio.FIRST_COMPLETED)
+            if not done:
+                return lists
+    finally:    # ends the waiting only; the lookups go on and fill the cache
+        unfinished = [t for t in tasks if not t.done()]
+        for task in unfinished:
+            task.cancel()
+        if unfinished:
+            await asyncio.wait(unfinished)
 
 
 def _primary(servers: List[Tuple[str, str]]) -> Tuple[str, str]:
@@ -277,9 +371,24 @@ async def _primary_model(servers) -> Tuple[str, str, str, Dict]:
     service, url = _primary(servers)
     models = await served_models(service, url)
     if not models:
-        raise _unavailable(f"The active loadout's model ({service}) is not ready yet; vLLM may "
-                           "still be loading it. Retry shortly.", "model_not_ready")
+        raise _primary_not_ready(service)
     return service, url, models[0]["id"], models[0]
+
+
+def _primary_not_ready(service: str) -> _ProxyError:
+    return _unavailable(f"The active loadout's model ({service}) is not ready yet; vLLM may "
+                        "still be loading it. Retry shortly.", "model_not_ready")
+
+
+async def _find_model(servers, model: str) -> Tuple[Optional[int], List[Optional[List[Dict]]]]:
+    """(index of the server a real name goes to, the lists). The index is None if no
+    server that answered lists it; every lookup has then ended."""
+    def first_with_it(lists) -> Optional[int]:
+        return next((i for i, listed in enumerate(lists)
+                     if listed and any(m["id"] == model for m in listed)), None)
+
+    lists = await _listings(servers, first_with_it)
+    return first_with_it(lists), lists
 
 
 async def resolve(model: Optional[str]) -> Tuple[str, str, Optional[str]]:
@@ -288,10 +397,10 @@ async def resolve(model: Optional[str]) -> Tuple[str, str, Optional[str]]:
     if not model or model == MODEL_ALIAS:
         service, url, real, _ = await _primary_model(servers)
         return service, url, (real if model else None)
-    names = await asyncio.gather(*(served_models(s, u) for s, u in servers))
-    for (service, url), models in zip(servers, names):
-        if models and any(m["id"] == model for m in models):
-            return service, url, model
+    found, names = await _find_model(servers, model)
+    if found is not None:
+        service, url = servers[found]
+        return service, url, model
     if any(m is None for m in names):
         raise _unavailable(f"Model '{model}' is not available: a server of the active loadout "
                            "is not ready yet. Retry shortly.", "model_not_ready")
@@ -401,6 +510,10 @@ async def _read_body(request: Request) -> bytes:
     return bytes(body)
 
 
+def _alias_entry(real: str, entry: Dict) -> Dict:
+    return {**entry, "id": MODEL_ALIAS, "root": real, "owned_by": OWNED_BY, "parent": None}
+
+
 @app.get("/v1/models")
 async def list_models(request: Request):
     if not _authorized(request):
@@ -408,10 +521,10 @@ async def list_models(request: Request):
     try:
         _, servers = active_servers()
         _, _, real, entry = await _primary_model(servers)
-        listed = await asyncio.gather(*(served_models(s, u) for s, u in servers))
+        listed = await _listings(servers, lambda _: len(servers))    # primary is in: wait briefly
     except _ProxyError as e:
         return e.response
-    data = [{**entry, "id": MODEL_ALIAS, "root": real, "owned_by": OWNED_BY, "parent": None}]
+    data = [_alias_entry(real, entry)]
     seen = {MODEL_ALIAS}
     for models in listed:
         for m in models or []:
@@ -425,12 +538,19 @@ async def list_models(request: Request):
 async def get_model(model_id: str, request: Request):
     if not _authorized(request):
         return _bad_key(request)
-    response = await list_models(request)
-    if not isinstance(response, dict):
-        return response
-    for m in response["data"]:
-        if m["id"] == model_id:
-            return m
+    try:
+        _, servers = active_servers()
+        if model_id == MODEL_ALIAS:
+            _, _, real, entry = await _primary_model(servers)
+            return _alias_entry(real, entry)
+        found, lists = await _find_model(servers, model_id)
+        if found is not None:
+            return next(m for m in lists[found] if m["id"] == model_id)
+        primary = _primary(servers)
+        if not lists[servers.index(primary)]:       # as for the list: not ready, not "no such model"
+            raise _primary_not_ready(primary[0])
+    except _ProxyError as e:
+        return e.response
     return openai_error(404, f"The model '{model_id}' does not exist in the active loadout.",
                         "model_not_found")
 
