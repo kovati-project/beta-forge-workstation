@@ -15,6 +15,7 @@ import json
 import multiprocessing
 import os
 import queue
+import random
 import re
 import signal
 import subprocess
@@ -144,6 +145,19 @@ def end_process(pid):
     """Kill a process that should have ended already."""
     with contextlib.suppress(OSError):
         os.kill(pid, signal.SIGKILL)
+
+
+def alive(pid):
+    """Whether the process runs; one that has ended but not been waited for does not."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return True
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
 class IngestTest(unittest.TestCase):
@@ -1428,6 +1442,76 @@ class IngestTest(unittest.TestCase):
         for bad in ("-1", "x", "1.5"):
             rc, out = self.run_main("a.md", "--max-file-seconds", bad)
             self.assertEqual(rc, 2, out)
+        most = self.ingest.MOST_FILE_SECONDS
+        self.assertEqual(self.ingest.parse_args(["--max-file-seconds", str(most)])
+                         .max_file_seconds, most)
+        for large in (most + 1, 2147484, 10 ** 12):  # the wait would fail for every file
+            rc, out = self.run_main("a.md", "--max-file-seconds", str(large))
+            self.assertEqual(rc, 2, out)
+            self.assertIn(f"--max-file-seconds: at most {most} (a day); 0 for no limit", out)
+
+    def test_largest_time_limit_reads_files(self):
+        path = self.write("a.md", "one")
+        rc, out = self.run_main(path, "--max-file-seconds", str(self.ingest.MOST_FILE_SECONDS))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.texts(), ["one"])
+
+    def test_reading_process_is_forked_on_linux(self):
+        # So it sees what this process has loaded, without importing the script by name.
+        real = multiprocessing.get_context
+        methods = []
+
+        def get_context(method=None):
+            methods.append(method)
+            return real(method)
+
+        with mock.patch.object(self.ingest.multiprocessing, "get_context", get_context):
+            rc, out = self.run_main(self.write("a.md", "one"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(methods, ["fork" if sys.platform == "linux" else "spawn"])
+
+    def test_sigterm_ends_the_reading_process_not_only_the_run(self):
+        def stopped():
+            os.kill(os.getpid(), signal.SIGTERM)  # as kill or systemd may send it
+            time.sleep(30)
+
+        pypdf, pid = self.slow_pdf(stopped)
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(path, "--max-file-seconds", "20")
+        self.assertIn(f"ERROR {path}: the process reading it ended without an answer "
+                      f"(exit code {-signal.SIGTERM})", out)
+        self.assert_ended(pid)
+
+    def read_alone(self, path, seconds):
+        """read_in_child in a process of its own, as if the run were gone: returns the
+        process (started) and the run's end of its pipe, closed."""
+        context = multiprocessing.get_context("fork")
+        receive, send = context.Pipe(duplex=False)
+        child = context.Process(target=self.ingest.read_in_child, args=(
+            receive, send, os.getpid(), seconds, Path(path), Path(path).resolve(), (0, 0, 0)))
+        child.start()
+        self.addCleanup(lambda: (child.kill(), child.join()))
+        send.close()
+        receive.close()  # nobody reads the answer
+        return child
+
+    def test_reading_process_ends_itself_after_the_limit(self):
+        pypdf, pid = self.slow_pdf(lambda: sum(range(10 ** 15)))  # busy in one call
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}), \
+                mock.patch.object(self.ingest, "CHILD_GRACE", 1):
+            started = time.monotonic()
+            child = self.read_alone(path, 1)
+            child.join(timeout=20)
+        self.assertEqual(child.exitcode, -signal.SIGALRM)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_reading_process_does_not_wait_for_good_on_a_reader_that_is_gone(self):
+        path = self.write("a.md", "word " * 400_000)  # an answer far larger than a pipe holds
+        child = self.read_alone(path, 600)
+        child.join(timeout=20)
+        self.assertIsNotNone(child.exitcode, "still writing its answer")
 
     def test_memory_stays_a_few_times_the_file_size(self):
         size = 4 * 1024 * 1024
@@ -1766,6 +1850,30 @@ finally:
         out.flush()
         self.assertEqual(stderr.getvalue(), "started, ")
 
+    def test_summary_copy_only_when_it_can_help(self):
+        wanted = self.ingest.summary_copy_wanted
+        pipes = [os.pipe() for _ in range(2)]
+        for pair in pipes:
+            self.addCleanup(lambda pair=pair: [os.close(fd) for fd in pair])
+        one, other = (Obj(isatty=lambda: False, fileno=lambda w=w: w) for _, w in pipes)
+        self.assertTrue(wanted(one, other))  # | tee, stderr elsewhere
+        self.assertFalse(wanted(one, one))  # 2>&1
+        terminal = Obj(isatty=lambda: True, fileno=one.fileno)
+        self.assertFalse(wanted(terminal, other))  # the terminal shows it already
+
+    def test_summary_copy_is_not_doubled_when_stdout_fails(self):
+        read, write = os.pipe()
+        os.close(read)
+        stdout = io.TextIOWrapper(io.FileIO(write, "w"), line_buffering=True)
+        self.addCleanup(stdout.close)
+        stderr = io.StringIO()
+        out = self.ingest.Output(stdout, stderr)
+        out.copy = True
+        print("=== Stopped by Ctrl-C ===", file=out)
+        print("Run the same command again to finish.", file=out)
+        self.assertEqual(stderr.getvalue(), "=== Stopped by Ctrl-C ===\n"
+                         "Run the same command again to finish.\n")
+
     CHILD_READING = """
 import signal, sys, time, types, os
 from pathlib import Path
@@ -1803,8 +1911,59 @@ ingest.main(sys.argv[3:])
             self.assertEqual(proc.returncode, rc, out)
             self.assertIn(f"While ingesting {path}", out)
             self.assertNotIn("Traceback", out)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(reader, 0)
+            self.assertFalse(alive(reader))
+
+    def test_reading_process_ends_with_a_run_that_is_killed(self):
+        # SIGKILL, or the kernel when memory runs out: the run cannot end it.
+        path = self.write("a.pdf", "%PDF-1.7")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        pid_file = Path(tempfile.mkdtemp(dir=self.dir)) / "pid"
+        proc = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD_READING, str(SCRIPT.parent / "tests"),
+             str(pid_file), path, "--max-file-seconds", "600"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while not pid_file.exists() or not pid_file.read_text():
+            self.assertLess(time.monotonic(), deadline, "the file was not read")
+            time.sleep(0.05)
+        reader = int(pid_file.read_text())
+        self.addCleanup(end_process, reader)
+        proc.kill()
+        proc.communicate(timeout=10)  # the reading process does not hold the output open
+        deadline = time.monotonic() + 10
+        while alive(reader):
+            self.assertLess(time.monotonic(), deadline, "the reading process is still there")
+            time.sleep(0.05)
+
+    CHILD_MANY = """
+import signal, sys
+signal.signal(signal.SIGINT, signal.default_int_handler)
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+ingest = t.load(t.Store())
+ingest.main(sys.argv[2:])
+"""
+
+    def test_stop_at_any_moment_of_a_run_of_many_files_stops_it(self):
+        files = [self.write(f"f{i}.md", f"file {i}") for i in range(400)]
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        rand = random.Random(1067)
+        for n in range(24):
+            sig, rc = ((signal.SIGINT, 130), (signal.SIGTERM, 143))[n % 2]
+            proc = subprocess.Popen(
+                [sys.executable, "-c", self.CHILD_MANY, str(SCRIPT.parent / "tests"), *files],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            self.addCleanup(proc.kill)
+            for line in proc.stdout:  # the files have started
+                if ": 1 chunks" in line:
+                    break
+            time.sleep(rand.uniform(0, 0.3))
+            proc.send_signal(sig)
+            out = line + proc.stdout.read()
+            self.assertEqual(proc.wait(timeout=60), rc, f"run {n}, {sig!r}:\n{out[-2000:]}")
+            self.assertNotIn("Exception ignored", out)
+            self.assertNotIn("Traceback", out)
 
 
 if __name__ == "__main__":

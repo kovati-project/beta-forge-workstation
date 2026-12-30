@@ -2,7 +2,8 @@
   120, 0 for none): a file whose reading and chunking take longer is passed over
   with a `SKIP` line ("took longer than N s"), keeps its earlier version, and the
   run goes on with the next file. The file is read in a child process that is
-  ended at the limit.
+  ended at the limit, and that also ends by itself if the run is killed. Values
+  above 86400 are refused.
 - When stdout is not a terminal, the summary after Ctrl-C or SIGTERM also goes to
   stderr, so it is not lost with `| tee` or `| cat`, whose reader gets the same
   Ctrl-C. When output switches to stderr because its reader went away, the whole

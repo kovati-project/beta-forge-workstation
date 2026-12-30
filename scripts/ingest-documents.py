@@ -45,6 +45,8 @@ and so is a missing directory while another one exists.
 import argparse
 import bisect
 import codecs
+import contextlib
+import ctypes
 import io
 import itertools
 import json
@@ -54,6 +56,8 @@ import re
 import signal
 import stat
 import sys
+import threading
+import time
 import hashlib
 import unicodedata
 import uuid
@@ -101,6 +105,11 @@ MAX_FILE_MB = 100
 MAX_PAGES = 2000
 MAX_CHUNKS = 5000
 MAX_FILE_SECONDS = 120
+# The largest --max-file-seconds: a day. (A wait of more than 2147483 s is refused.)
+MOST_FILE_SECONDS = 24 * 60 * 60
+# The reading process ends itself this long after --max-file-seconds, in case the run
+# could not end it (killed with SIGKILL, or out of memory).
+CHILD_GRACE = 5
 # Words can be any length (minified code, base64, Chinese), and vllm-embed answers
 # HTTP 400 to more than --max-model-len 8192 tokens. Its BERT tokenizer makes at
 # most one token per character of the NFD form, plus 2 of its own, so this many
@@ -136,6 +145,37 @@ class ServiceDown(Exception):
 
 class Stopped(BaseException):
     """SIGTERM: like Ctrl-C, not an error of a file."""
+
+def raise_stop(signum: int):
+    raise Stopped if signum == getattr(signal, "SIGTERM", None) else KeyboardInterrupt
+
+class Signals:
+    """Ctrl-C and SIGTERM while a reading process is started or ended are noted and
+    acted on afterwards: raised in os.fork's callbacks, they would be ignored, and the
+    run would go on."""
+
+    def __init__(self):
+        self.held = 0
+        self.pending: Optional[int] = None
+
+    def handler(self, signum, frame):
+        if self.held:
+            self.pending = self.pending or signum
+        else:
+            raise_stop(signum)
+
+    @contextlib.contextmanager
+    def hold(self):
+        self.held += 1
+        try:
+            yield
+        finally:
+            self.held -= 1
+            if not self.held and self.pending:
+                signum, self.pending = self.pending, None
+                raise_stop(signum)
+
+SIGNALS = Signals()
 
 def timed_out(e: Exception) -> bool:
     # qdrant-client wraps the error of the connection in its own.
@@ -499,11 +539,12 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
     # starts anew and runs the script again.
     context = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
     receive, send = context.Pipe(duplex=False)
-    child = context.Process(target=read_in_child, args=(send, filepath, source, limits),
-                            daemon=True)
-    child.start()
-    send.close()  # now only the child holds it: if the child ends, the pipe does too
+    child = context.Process(target=read_in_child, args=(
+        receive, send, os.getpid(), run.max_file_seconds, filepath, source, limits))
     try:
+        with SIGNALS.hold():
+            child.start()
+            send.close()  # now only the child holds it: if the child ends, the pipe does too
         # Waits for the start of the answer; the rest comes from a child that is done.
         if not receive.poll(run.max_file_seconds):
             raise OverLimit(f"took longer than {run.max_file_seconds} s, the limit of "
@@ -513,10 +554,12 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
         except EOFError:
             kind, result, output = "ended", [], ""
     finally:
-        receive.close()
-        if child.is_alive():
-            child.kill()
-        child.join()
+        with SIGNALS.hold():
+            receive.close()
+            if child.pid is not None:
+                if child.is_alive():
+                    child.kill()
+                child.join()
     sys.stdout.write(output)  # its NOTE lines
     if kind == "ok":
         parts, count = result
@@ -526,11 +569,40 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
                           f"{child.exitcode})")
     raise {"over": OverLimit, "ingest": IngestError, "error": ReadError}[kind](*result)
 
-def read_in_child(send, filepath: Path, source: Path, limits: Tuple[int, int, int]):
+def end_with(parent: int, seconds: int):
+    """Make sure the reading process ends: with the run (Linux), and seconds after it
+    started, also if the run is gone or cannot end it."""
+    if sys.platform == "linux":
+        try:
+            ctypes.CDLL(None).prctl(1, int(signal.SIGKILL))  # PR_SET_PDEATHSIG
+        except (OSError, AttributeError):
+            pass
+        if os.getppid() != parent:  # the run ended before that
+            os._exit(1)
+    if hasattr(signal, "alarm"):  # ends the process even inside a long call
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(seconds)
+    else:
+        def end():
+            time.sleep(seconds)
+            os._exit(1)
+
+        threading.Thread(target=end, daemon=True).start()
+
+def read_in_child(receive, send, parent: int, seconds: int, filepath: Path, source: Path,
+                  limits: Tuple[int, int, int]):
     """read_chunked's child process: sends (its output, ("ok", parts, count)), or the
     kind and message of the error."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is for the run; it ends this
     set_signal("SIGTERM", signal.SIG_DFL)
+    # Held, a write to a pipe that nobody reads any more would wait for good.
+    receive.close()
+    end_with(parent, seconds + CHILD_GRACE)
+    # Not the run's output: a reader such as | tee waits until every writer is gone.
+    null = os.open(os.devnull, os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    os.close(null)
     sys.stdout = output = io.StringIO()
     try:
         result = ("ok", *count_chunks(filepath, source, *limits))
@@ -886,15 +958,25 @@ def parse_args(argv=None):
         return value
 
     limit.__name__ = "number"  # what argparse calls a value it cannot read
+
+    def seconds(text):
+        value = limit(text)
+        if value > MOST_FILE_SECONDS:
+            raise argparse.ArgumentTypeError(
+                f"at most {MOST_FILE_SECONDS} (a day); 0 for no limit")
+        return value
+
+    seconds.__name__ = "number"
     ap.add_argument("--max-file-mb", type=limit, default=MAX_FILE_MB, metavar="N",
                     help=f"pass over larger files (default {MAX_FILE_MB}; 0: no limit)")
     ap.add_argument("--max-pages", type=limit, default=MAX_PAGES, metavar="N",
                     help=f"pass over PDFs of more pages (default {MAX_PAGES}; 0: no limit)")
     ap.add_argument("--max-chunks", type=limit, default=MAX_CHUNKS, metavar="N",
                     help=f"pass over files of more chunks (default {MAX_CHUNKS}; 0: no limit)")
-    ap.add_argument("--max-file-seconds", type=limit, default=MAX_FILE_SECONDS, metavar="N",
+    ap.add_argument("--max-file-seconds", type=seconds, default=MAX_FILE_SECONDS, metavar="N",
                     help="pass over files whose reading and chunking take longer "
-                         f"(default {MAX_FILE_SECONDS}; 0: no limit)")
+                         f"(default {MAX_FILE_SECONDS}, at most {MOST_FILE_SECONDS}; "
+                         "0: no limit)")
     args = ap.parse_args(argv)
     if args.collection and not args.files:
         ap.error("--collection needs at least one FILE")
@@ -997,10 +1079,9 @@ def main(argv=None):
         stdout.reconfigure(errors="backslashreplace", line_buffering=True)
         sys.stdout = Output(stdout, sys.stderr)
 
-    def terminate(signum, frame):
-        raise Stopped
-
-    old = [set_signal("SIGTERM", terminate),
+    SIGNALS.pending = None
+    old = [set_signal("SIGINT", SIGNALS.handler),
+           set_signal("SIGTERM", SIGNALS.handler),
            # A closed pipe is an error of a write (Output), not the end of the run; nor
            # is the end of the terminal session (ssh -t) that the run was started from.
            set_signal("SIGPIPE", signal.SIG_IGN),
