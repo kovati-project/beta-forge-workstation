@@ -660,6 +660,32 @@ def test_a_write_that_fails_during_rotate_all_stops_there_and_says_so(host, monk
     assert body["failed"] and all("did not finish" in f["detail"] for f in body["failed"])
 
 
+@pytest.mark.parametrize("looked", [0, 1])      # refuse_pending, then _clear_finished_copies
+def test_rotate_all_that_can_no_longer_look_for_copies_says_what_was_rotated(
+        host, envfile, monkeypatch, looked):
+    host.env_file.write_text(WHOLE)
+    from api import rotation_times
+    record, copies, left = rotation_times.record_rotated, envfile._copies, [looked]
+
+    def cannot_look(path):
+        if left[0]:
+            left[0] -= 1
+            return copies(path)
+        raise OSError(24, "Too many open files", str(path.parent))
+
+    def then_fail(key):
+        monkeypatch.setattr(envfile, "_copies", cannot_look)
+        return record(key)
+
+    monkeypatch.setattr(rotation_times, "record_rotated", then_fail)
+    r = host.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert len(body["rotated"]) == 1 and body["status"] == "partial"
+    assert body["failed"] and {f["detail"] for f in body["failed"]} == {envfile.ENV_UNCHECKED}
+    assert "Too many" not in r.text and str(host.env_file.parent) not in r.text
+
+
 def test_a_settings_change_is_refused_and_not_saved(pending):
     r = pending.client.patch("/api/config/HUGGINGFACE_TOKEN", json={"value": "hf_fake_new"})
     _refused(r)

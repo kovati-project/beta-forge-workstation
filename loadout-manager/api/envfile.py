@@ -857,10 +857,15 @@ def _clear_finished_copies(path: Path) -> None:
     """Remove the copies that equal ``path``, left by a write stopped after it had
     finished: once ``path`` changes they would read as unfinished, and restoring
     one would undo the change. EnvLeftoverError when one cannot be removed (a
-    host script's, in the read-only /compose). Only for after refuse_pending, so
+    host script's, in the read-only /compose), EnvUncheckedError when they cannot
+    be looked for. Only for after refuse_pending, so
     that no copy differs."""
     kept = []
-    for copy in list(_copies(path)):
+    try:
+        copies = list(_copies(path))
+    except OSError as e:
+        raise EnvUncheckedError() from e
+    for copy in copies:
         if not (copy.is_file() and _same_content(copy, path)):
             continue
         try:
