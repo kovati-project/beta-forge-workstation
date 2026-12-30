@@ -222,7 +222,13 @@ if [ -f "$CADDY_SRC" ]; then
                     echo "✓ Caddy configuration reloaded"
                 else
                     show_output "$CADDY_OUT"
-                    phase_warning "⚠ Caddy reload failed (reason above) — fix it and re-run this script, or: docker restart caddy"
+                    # Never "restart it": the running Caddy still serves the old config,
+                    # and one that starts with a file it cannot load serves nothing.
+                    phase_warning "⚠ Caddy reload failed (reason above): it still serves the old config. Do not restart it with this file — docs/runbooks/caddy-subpaths.md, \"Changing the Caddyfile\""
+                    echo "  Check the file: docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile"
+                    [ -z "${CADDY_BACKUP:-}" ] || echo "  This run saved the earlier file as $CADDY_BACKUP"
+                    echo "  Go back: pick a copy (ls $CADDY_DEST.bak.*), sudo cp <copy> $CADDY_DEST, then check it and reload"
+                    echo "  Or fix configs/caddy/Caddyfile.security and re-run this script."
                 fi
             else
                 phase_warning "⚠ Caddy failed to start — check: docker logs caddy"

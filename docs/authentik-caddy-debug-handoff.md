@@ -189,9 +189,9 @@ This is plain HTTP. With the `auth.ai.local` hosts entry from [runbooks/authenti
 # Restart just the authentik server (after any compose.auth.yml changes)
 docker compose --env-file docker/.env -f docker/compose.auth.yml up -d authentik
 
-# Restart Caddy (after Caddyfile changes; `bash scripts/deploy-phase13.sh` does this with a backup)
-sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
-docker compose --env-file docker/.env -f docker/compose.caddy.yml restart caddy
+# After a Caddyfile change: checks the file, keeps the old one, copies and reloads. By hand:
+# runbooks/caddy-subpaths.md, "Changing the Caddyfile" (never restart with an unchecked file)
+sudo bash scripts/deploy-phase13.sh
 
 # Full auth stack restart. Take a backup first: `down` removes the database
 # containers too, and `up` creates them from the current compose definition.

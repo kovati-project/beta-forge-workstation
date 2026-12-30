@@ -381,6 +381,61 @@ Anything else is written as the client or the app sent it. A new credential head
 the top of `Caddyfile.security`. A new site gets `import access_log`, not a `log` block of its
 own. `loadout-manager/tests/test_caddy_log_fields.py` checks all of this with made-up values.
 
+## Changing the Caddyfile
+
+**Check the file before it is copied or reloaded.** A file Caddy cannot load does no harm
+while Caddy runs, but a Caddy that *starts* with it (a restart, a reboot, a recreated
+container) serves nothing: every site is down.
+
+`sudo bash scripts/deploy-phase13.sh` checks, saves the old file, copies and reloads (it skips
+the check, and says so, when the Caddy image is not on the machine). By hand, paste this from
+the checkout as one block: each line runs only if the one before it worked.
+
+```bash
+docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
+    < configs/caddy/Caddyfile.security &&
+  sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
+  sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+Use `cp`: `install`, `mv` and editors that replace the file leave the running container
+reading the old one.
+
+**The check fails:** nothing was changed. Fix the file and run the block again.
+
+**The reload fails:** the running Caddy still serves the old config, and its health check
+stays green. **Do not restart Caddy** (or reboot) while the file on disk is the one that
+failed. Check that file, then go back to the earlier one:
+
+```bash
+# what is on disk now
+docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+
+# the saved copies, each named for when it was saved
+ls /data/caddy/Caddyfile.bak.*
+old=/data/caddy/Caddyfile.bak.<time>
+docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin < "$old" &&
+  sudo cp "$old" /data/caddy/Caddyfile &&
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+The newest copy can itself be a failed file, if the block was run again after a failed
+reload: take the newest one that passes the check.
+
+**Caddy is not running** (or restarts in a loop), so there is nothing to `docker exec` into.
+Check in a throwaway container of the same image, with the file to check mounted (the new one,
+or a saved copy):
+
+```bash
+docker run --rm -v "$PWD/configs/caddy/Caddyfile.security:/etc/caddy/Caddyfile:ro" \
+    "$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)" \
+    caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+```
+
+When it says `Valid configuration`, `sudo cp` that file to `/data/caddy/Caddyfile` and
+`docker restart caddy`.
+
 ## One-time host steps
 
 Do these in this order. The Caddyfile can be deployed first. The app hostnames need step 1,
@@ -413,11 +468,8 @@ Langfuse's `/api/public`) do not need step 2.
    Rollback: set it back to *Forward auth (single application)* with external host
    `https://ai.local`; then only the app subdomains stop working.
 
-3. **Caddy:**
-   ```bash
-   sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile     # cp keeps the bind-mounted inode
-   docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-   ```
+3. **Caddy:** check, copy and reload as in [Changing the Caddyfile](#changing-the-caddyfile).
+   Do not copy a file that fails the check.
    A reload with a changed file closes every open WebSocket (Jupyter terminals, live
    views); uploads, downloads and streams go on. See [Time limits](#time-limits).
 

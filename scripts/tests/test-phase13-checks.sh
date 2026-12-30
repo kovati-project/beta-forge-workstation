@@ -192,6 +192,18 @@ run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1 DEPLOY_WARNINGS_
 check "the phase still succeeds"                   rc_is 0
 check "the failed reload is noted"                 grep -q "Caddy reload failed" "$WORK/warnings"
 check "Caddy's reason is shown"                    says 'listen tcp :443: address already in use'
+# the running Caddy still serves the old config; restarted with a broken file it serves nothing
+check "no restart is advised"                      lacks 'docker restart'
+check "...the old config is said to be in use"     grep -q "still serves the old config. Do not restart" "$WORK/warnings"
+check "...with where the steps are"                grep -qF 'docs/runbooks/caddy-subpaths.md, "Changing the Caddyfile"' "$WORK/warnings"
+check "how to check the file"                      says 'docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile'
+check "the earlier file is named"                  says "This run saved the earlier file as $DEPLOYED.bak."
+check "...and how to go back to it"                says "sudo cp <copy> $DEPLOYED, then check it and reload"
+check "that section exists"                        grep -qx '## Changing the Caddyfile' "$ROOT/docs/runbooks/caddy-subpaths.md"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1
+check "failed again with nothing new to copy"      says 'already up to date'
+check "...no earlier file is claimed"              lacks 'This run saved'
+check "...the copies are still pointed to"         says "ls $DEPLOYED.bak.*"
 run deploy-phase13.sh STUB_PS="$AUTH caddy"
 check "second run: the file is already up to date" says 'already up to date'
 check "...and Caddy is reloaded all the same"      log_has "$RELOAD"
