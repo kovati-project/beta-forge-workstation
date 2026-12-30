@@ -13,8 +13,6 @@
  * never end. A listing stops at a number of entries, and edit_file takes only small files,
  * because comparing the texts can block the server for minutes. All these calls take turns.
  *
- * What this cannot limit: mcp-proxy keeps the last answer of every session that is open.
- *
  * The Dockerfile puts this file next to the package's index.js, so that both use the same
  * copy of the MCP SDK. It replaces four functions of Node's fs before the package is
  * loaded, and McpServer.registerTool, to know which reads belong to one call. A package
