@@ -146,6 +146,7 @@ when the container is recreated. Changing one does not move the existing file.
 | `SECRET_ROTATIONS_PATH` | when each secret was rotated | `/data/loadout-manager/secret_rotations.json` |
 | `ACTIVITY_LOG_PATH` | activity log | `/data/loadout-manager/activity.jsonl` |
 | `ALERT_HISTORY_PATH` | alert history | `/data/loadout-manager/alert-history.json` |
+| `ALERT_QUEUE_PATH` | alert messages that the webhook or email channel hasn't taken yet | `/data/loadout-manager/alert-queue.json` |
 | `STACK_PREVIOUS_IMAGES_PATH` | images to roll back to | `/data/loadout-manager/stack-previous-images.json` |
 | `ALERTMANAGER_CONFIG` | live Alertmanager config; Alertmanager has to read the same file | `/data/loadout-manager/alertmanager/alertmanager.yml` |
 | `LOADOUT_MODELS_ROOT` | models the Models tab scans | `/data/models` |

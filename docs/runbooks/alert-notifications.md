@@ -45,11 +45,26 @@ default is `configs/alertmanager/alertmanager.yml`, and Alertmanager runs a copy
 it under `/data/loadout-manager/alertmanager/`
 ([configs/alertmanager/README.md](../../configs/alertmanager/README.md)).
 
-Sending runs in the background and cannot fail the Alertmanager webhook call. A
-delivery is tried up to 3 times in all for transient errors (5xx, 408, 429,
-connection problems) and only once for permanent ones (401, 403, 404,
-rejected SMTP login). The final failure is logged as an `alert_notify` event in
-the Dashboard activity feed, and shown by `GET /api/alerts/channels`.
+Sending runs in the background and cannot fail the Alertmanager webhook call. For
+transient errors (5xx, 408, 429, connection problems) a message is tried 3 times within
+about 12 seconds (longer when the channel doesn't answer at all), then after 1 and 2 more
+minutes, and from then on every 5 minutes for up to 24 hours. It is also sent as soon as
+another message gets through. Permanent errors (401, 403, 404, rejected SMTP login) are
+not tried again. The first failure, a late success and giving up are logged as
+`alert_notify` events in the Dashboard activity feed; the last result is shown by
+`GET /api/alerts/channels`.
+
+While a message waits:
+
+- Only the newest state of an alert is kept. If the alert ends before its start could be
+  sent, you get only the "resolved" message, never a "firing" after it. With
+  `ALERT_NOTIFY_RESOLVED=false` you then get nothing; the alert is in the history.
+- It is in `/data/loadout-manager/alert-queue.json`, so a restart doesn't lose it.
+- A message that arrives more than a minute late starts with
+  `Sent late: this is from <time> UTC` (not in the JSON format, which has `startsAt`).
+- If a channel's settings are wrong, its messages are kept in the same way. Correct the settings and
+  recreate loadout-manager within 24 hours, and they are sent.
+
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.
 
@@ -156,9 +171,9 @@ One mail is sent per notification, with the alert names in the subject.
 If the mail server refuses some of the recipients, the others still get the mail, and
 the last result is a failure with the number, for example
 `1 of 3 recipients not reached (SMTP 550)`. The addresses are not shown. A temporary
-refusal (4xx) is tried twice more within about 12 seconds, only for the recipients that
-don't have the mail yet. A server that wants a longer wait (greylisting) still ends in a
-failure.
+refusal (4xx) is tried again like any transient error, only for the recipients that
+don't have the mail yet, so a server that wants a wait first (greylisting) gets it. After
+a restart in between, the mail goes to all recipients again.
 
 ### API (pull)
 

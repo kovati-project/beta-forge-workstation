@@ -879,6 +879,7 @@ LAUNCHES = {
     ("api/setup.py", "_detect_nvlink_pairs", "subprocess.run"): (1, "nvidia-smi: reads"),
     ("main.py", "_running_containers", "subprocess.run"): (1, "docker ps: reads"),
     ("main.py", "", "uvicorn.run"): (1, "serves this API"),
+    ("main.py", "_start_alert_queue", "notify.start"): (1, "tasks in this process that send alert messages"),
     ("main.py", "_start_container_watch", "container_watch.start"):
         (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),

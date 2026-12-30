@@ -13,7 +13,8 @@ reloads, but a rendered copy would not change) and needs YAML built in shell fro
 operator-supplied strings. Forwarding here keeps alertmanager.yml static and the
 routing editable, and the whole path is covered by tests with stubbed SMTP/HTTP.
 Alertmanager still decides grouping, repeat_interval and send_resolved; this module
-sends once per notification Alertmanager delivers.
+sends once per notification Alertmanager delivers. What a channel does not take at
+first is kept (api/alert_queue.py) and tried again for KEEP_TRYING_S.
 
 Channels (all settings are process environment; a secret may instead be given as
 ``<NAME>_FILE``, the path of a file holding it, which wins over ``<NAME>``):
@@ -43,6 +44,7 @@ contain the URL or the server banner.
 
 import asyncio
 import base64
+import contextlib
 import logging
 import os
 import smtplib
@@ -53,12 +55,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from functools import partial
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException
 
+from . import alert_queue
 from .activity import log_event
 from .errors import unavailable
 from .log_limit import warn_occasionally
@@ -77,17 +80,24 @@ CONFIG_READ_TIMEOUT_S = HTTP_TIMEOUT_S     # for GET /api/alerts/channels
 # A thread stuck on a hanging file system cannot be stopped, so these reads have
 # their own two and leave asyncio's pool to everything else.
 _config_reads = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-channels")
-# Delivery attempts per notification and the pause before attempts 2 and 3.
+# Delivery attempts for a new notification and the pause before attempts 2 and 3.
 ATTEMPTS = 3
 BACKOFF_S = (2.0, 10.0)
+# After those, one attempt after each of these pauses (the last one repeats) until the
+# notification is this old.
+RETRY_S = (60.0, 120.0, 300.0)
+KEEP_TRYING_S = 24 * 3600.0
+# A message sent this long after the notification came in says so.
+LATE_S = 60.0
 
 # name -> {"ok": bool, "at": iso8601, "error": str | None}; last delivery result
 # per channel, for GET /api/alerts/channels. Held in memory only.
 _last: Dict[str, Dict[str, Any]] = {}
-# Strong references so fire-and-forget delivery tasks are not garbage collected.
-_tasks: set = set()
+# channel -> (the task that sends its messages one by one, what wakes it for a new one)
+_workers: Dict[str, Tuple[asyncio.Task, asyncio.Event]] = {}
 # Replaceable in tests so retries cost nothing.
 _sleep = asyncio.sleep
+_clock = time.monotonic
 
 
 # ── configuration ────────────────────────────────────────────────────────────
@@ -221,12 +231,16 @@ def email_config() -> Optional[Dict[str, Any]]:
             "user": user, "password": password, "from": sender}
 
 
+def _config(channel: str) -> Optional[Dict[str, Any]]:
+    return webhook_config() if channel == "webhook" else email_config()
+
+
 def channel_states() -> Dict[str, Dict[str, Any]]:
     """Public view of both channels (no secrets): enabled, why not, last result."""
     states: Dict[str, Dict[str, Any]] = {}
-    for name, loader in (("webhook", webhook_config), ("email", email_config)):
+    for name in alert_queue.CHANNELS:
         try:
-            cfg = loader()
+            cfg = _config(name)
             error = None
         except ConfigError as e:
             cfg, error = None, str(e)
@@ -298,8 +312,9 @@ def build_title(alerts: List[Dict[str, Any]]) -> str:
     return _clean(f"[{state}:{len(alerts)}] {', '.join(names)}", 150)
 
 
-def build_text(alerts: List[Dict[str, Any]]) -> str:
-    lines = []
+def build_text(alerts: List[Dict[str, Any]], late: str = "") -> str:
+    """``late``: a first line for a message that could not be sent in time."""
+    lines = [late] if late else []
     for a in alerts:
         labels, ann = a.get("labels") or {}, a.get("annotations") or {}
         head = f"{'RESOLVED' if a.get('status') == 'resolved' else 'FIRING'} " \
@@ -316,11 +331,11 @@ def build_text(alerts: List[Dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def build_discord(alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
+def build_discord(alerts: List[Dict[str, Any]], late: str = "") -> Dict[str, Any]:
     """A Discord webhook message: the title in bold, then one line per alert, cut
     to Discord's 2000-character limit. Mentions are disabled so alert text can
     never ping @everyone or a role."""
-    content = f"**{build_title(alerts)}**\n{build_text(alerts)}"
+    content = f"**{build_title(alerts)}**\n{build_text(alerts, late)}"
     if len(content) > DISCORD_LIMIT:
         content = content[:DISCORD_LIMIT - 1] + "\u2026"
     return {"content": content, "allowed_mentions": {"parse": []}}
@@ -344,16 +359,17 @@ class _Permanent(Exception):
     """Retrying cannot help (4xx, SMTP 5xx, bad credentials). Same text rule."""
 
 
-async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: List[Dict[str, Any]]) -> None:
+async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: List[Dict[str, Any]],
+                        late: str = "") -> None:
     headers: Dict[str, str] = {}
     kwargs: Dict[str, Any]
     if cfg["format"] == "text":
         priority = {2: "5", 1: "3"}.get(_rank(_top_severity(alerts)), "2")
         headers.update({"Title": build_title(alerts).encode("ascii", "replace").decode(),
                         "Priority": priority, "Content-Type": "text/plain; charset=utf-8"})
-        kwargs = {"content": build_text(alerts).encode("utf-8")}
+        kwargs = {"content": build_text(alerts, late).encode("utf-8")}
     elif cfg["format"] == "discord":
-        kwargs = {"json": build_discord(alerts)}
+        kwargs = {"json": build_discord(alerts, late)}
     else:
         kwargs = {"json": build_json(payload, alerts)}
     if cfg["auth"] == "bearer":
@@ -430,10 +446,11 @@ class _Recipients:
         return detail if len(self.pending) == self.total else self.describe(detail)
 
 
-async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _Recipients) -> None:
+async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _Recipients,
+                      late: str = "") -> None:
     try:
         refused = await asyncio.to_thread(
-            _send_email_blocking, cfg, build_title(alerts), build_text(alerts), list(who.pending))
+            _send_email_blocking, cfg, build_title(alerts), build_text(alerts, late), list(who.pending))
     except smtplib.SMTPServerDisconnected as e:
         raise _Retryable(who.failed(type(e).__name__))
     except smtplib.SMTPRecipientsRefused as e:     # nobody accepted, or a 421 on the way
@@ -450,25 +467,26 @@ async def _send_email(cfg: Dict[str, Any], alerts: List[Dict[str, Any]], who: _R
     who.update(refused, sent=True)
 
 
-async def _deliver_one(send, attempts: int) -> Dict[str, Any]:
-    error = "unknown"
+async def _deliver_one(send: Callable[[], Awaitable[None]], attempts: int) -> Tuple[Dict[str, Any], bool]:
+    """(the result, whether a later attempt can still succeed)."""
+    error, again = "unknown", True
     for attempt in range(attempts):
         try:
             await send()
-            return {"ok": True, "at": _now(), "error": None}
+            return {"ok": True, "at": _now(), "error": None}, False
         except _Permanent as e:
-            error = str(e)
+            error, again = str(e), False
             break
         except _Retryable as e:
             error = str(e)
         except httpx.TransportError as e:   # connect/read timeout, DNS, TLS handshake
             error = type(e).__name__        # never str(e): it can contain the URL
         except Exception as e:
-            error = type(e).__name__
+            error, again = type(e).__name__, False
             break
         if attempt + 1 < attempts:
             await _sleep(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)])
-    return {"ok": False, "at": _now(), "error": error}
+    return {"ok": False, "at": _now(), "error": error}, again
 
 
 def _now() -> str:
@@ -477,7 +495,8 @@ def _now() -> str:
 
 async def deliver(payload: Dict[str, Any], *, force: bool = False,
                   attempts: int = ATTEMPTS) -> Dict[str, Dict[str, Any]]:
-    """Send one Alertmanager notification to every enabled channel.
+    """Send one Alertmanager notification to every enabled channel, now: nothing is
+    kept for later. For the test message; schedule() is for real ones.
 
     Returns {channel: {"ok", "at", "error"}} for the channels that were tried
     (empty when nothing is enabled or no alert passes the filters). Never raises:
@@ -489,12 +508,12 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
         if not alerts:
             return results
         jobs = []
-        for name, loader, make in (
-            ("webhook", webhook_config, lambda cfg: (lambda: _post_webhook(cfg, payload, alerts))),
-            ("email", email_config, lambda cfg: partial(_send_email, cfg, alerts, _Recipients(cfg["to"]))),
+        for name, make in (
+            ("webhook", lambda cfg: partial(_post_webhook, cfg, payload, alerts)),
+            ("email", lambda cfg: partial(_send_email, cfg, alerts, _Recipients(cfg["to"]))),
         ):
             try:
-                cfg = loader()
+                cfg = _config(name)
             except ConfigError as e:
                 results[name] = {"ok": False, "at": _now(), "error": f"not configured: {e}"}
                 _last[name] = results[name]
@@ -505,7 +524,7 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
             if cfg is not None:
                 jobs.append((name, make(cfg)))
         outcomes = await asyncio.gather(*(_deliver_one(send, attempts) for n, send in jobs))
-        for (name, _), outcome in zip(jobs, outcomes):
+        for (name, _), (outcome, _) in zip(jobs, outcomes):
             results[name] = _last[name] = outcome
             if not outcome["ok"]:
                 logger.warning("Alert notification via %s failed: %s", name, outcome["error"])
@@ -515,26 +534,149 @@ async def deliver(payload: Dict[str, Any], *, force: bool = False,
     return results
 
 
-def _any_channel_configured() -> bool:
-    """True when at least one channel is on or half-configured (deliver() then
-    records the configuration error instead of staying silent)."""
-    for loader in (webhook_config, email_config):
+# ── the queue ────────────────────────────────────────────────────────────────
+
+def _channels_in_use() -> List[str]:
+    """The channels that are on or half-configured. The error of a half-configured one
+    is then recorded instead of staying silent."""
+    used = []
+    for name in alert_queue.CHANNELS:
         try:
-            if loader() is not None:
-                return True
+            if _config(name) is None:
+                continue
         except ConfigError:
-            return True
-    return False
+            pass
+        used.append(name)
+    return used
 
 
 def schedule(payload: Dict[str, Any]) -> None:
-    """Fire-and-forget deliver(), so Alertmanager's webhook call returns at once.
-    Does nothing when no channel is configured (the default)."""
-    if not _any_channel_configured():
+    """Queue one Alertmanager notification for every channel in use and return at once.
+    Does nothing when no channel is configured (the default). Never raises: a
+    notification failure must not turn into a failed Alertmanager webhook call."""
+    try:
+        channels = _channels_in_use()
+        if not channels:
+            return
+        alert_queue.load()
+        # Before the filters: an alert that ended is over, sent or not.
+        alert_queue.supersede(payload)
+        alerts = select_alerts(payload)
+        if alerts:
+            for name in channels:
+                alert_queue.add(name, {**payload, "alerts": alerts})
+        alert_queue.save()
+        _start_workers()
+    except Exception as e:
+        logger.warning("Alert notification dispatch failed: %s", type(e).__name__)
+
+
+def start() -> None:
+    """At start-up: send what was still waiting when the service stopped."""
+    alert_queue.load()
+    _start_workers()
+
+
+async def stop() -> None:
+    """At shutdown. What waits is in the file."""
+    tasks = [task for task, _ in _workers.values()]
+    _workers.clear()
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def _start_workers() -> None:
+    for name in alert_queue.CHANNELS:
+        if not alert_queue.waiting(name):
+            continue
+        task, wake = _workers.get(name, (None, None))
+        if task is not None and not task.done():
+            wake.set()
+            continue
+        wake = asyncio.Event()
+        _workers[name] = (asyncio.get_running_loop().create_task(_work(name, wake)), wake)
+
+
+async def _pause(wake: asyncio.Event, seconds: float) -> None:
+    """Until ``seconds`` have passed or there is a new message."""
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(wake.wait(), seconds)
+
+
+async def _work(channel: str, wake: asyncio.Event) -> None:
+    """Send what waits for one channel, one message at a time, until nothing does. One at
+    a time, so that news of an alert can never overtake older news that is being sent."""
+    while messages := alert_queue.waiting(channel):
+        message = min(messages, key=lambda m: m.due)    # the oldest of those due now
+        wait = message.due - _clock()
+        if wait > 0:
+            wake.clear()
+            await _pause(wake, wait)
+        else:
+            await _send_waiting(message)
+
+
+def _sender(cfg: Dict[str, Any], message: alert_queue.Message) -> Callable[[], Awaitable[None]]:
+    async def send() -> None:
+        # Read here, at each attempt: newer news may have replaced some or all of it.
+        alerts = message.alerts
+        if not alert_queue.holds(message):
+            raise _Permanent("replaced by newer news")
+        late = ""
+        if time.time() - message.at > LATE_S:
+            since = datetime.fromtimestamp(message.at, timezone.utc)
+            late = f"Sent late: this is from {since:%Y-%m-%d %H:%M} UTC"
+        if message.channel == "webhook":
+            await _post_webhook(cfg, message.payload, alerts, late)
+        else:
+            if message.recipients is None:
+                message.recipients = _Recipients(cfg["to"])
+            await _send_email(cfg, alerts, message.recipients, late)
+    return send
+
+
+async def _send_waiting(message: alert_queue.Message) -> None:
+    """One round of attempts for a message: it is sent, dropped, or gets its next time."""
+    name = message.channel
+    if time.time() - message.at > KEEP_TRYING_S:
+        alert_queue.remove(message)
+        logger.warning("Alert notification via %s given up: not sent within %d hours",
+                       name, KEEP_TRYING_S // 3600)
+        log_event("alert_notify", f"{name} notification given up: not sent within "
+                                  f"{KEEP_TRYING_S / 3600:.0f} hours")
         return
-    task = asyncio.get_running_loop().create_task(deliver(payload))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    try:
+        cfg = _config(name)
+    except ConfigError as e:        # kept: the settings can be right after the next start
+        outcome, again = {"ok": False, "at": _now(), "error": f"not configured: {e}"}, True
+    else:
+        if cfg is None:             # switched off since
+            alert_queue.remove(message)
+            return
+        outcome, again = await _deliver_one(_sender(cfg, message),
+                                            1 if message.failures else ATTEMPTS)
+    if not alert_queue.holds(message):      # replaced while it was being sent
+        if outcome["ok"]:
+            _last[name] = outcome
+        return
+    if outcome["ok"]:
+        alert_queue.remove(message)
+        if message.failures:
+            log_event("alert_notify", f"{name} notification sent "
+                                      f"{(time.time() - message.at) / 60:.0f} min late")
+        for other in alert_queue.waiting(name):     # the channel works again
+            other.due = 0.0
+    elif again:
+        message.due = _clock() + RETRY_S[min(message.failures, len(RETRY_S) - 1)]
+        message.failures += 1
+        outcome["error"] += " (will be tried again)"
+    else:
+        alert_queue.remove(message)
+    _last[name] = outcome
+    if not outcome["ok"] and (message.failures <= 1 or not again):      # not at each retry
+        logger.warning("Alert notification via %s failed: %s", name, outcome["error"])
+        log_event("alert_notify", f"{name} notification failed: {outcome['error']}")
 
 
 # ── routes ───────────────────────────────────────────────────────────────────
