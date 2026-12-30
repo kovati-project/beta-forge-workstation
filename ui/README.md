@@ -20,7 +20,7 @@ npm run test:coverage  # test:ui with coverage of src/
 | `npm run test:coverage` | `test:ui` with coverage of all of `src/`; fails below the floor in `vite.config.js`. Report in `coverage/`. What `test:node` covers is not counted | Node, no browser |
 | `npm run screenshots` | PNG of every page, 1440 and 900 px wide, `WIDTHS=` for others (opt-in, not in CI) | an installed Chrome/Chromium |
 
-CI (`.github/workflows/tests.yml`, job `ui`) runs lint, `test:node`, `test:coverage` and the build. `test:ui` takes about 15 s.
+CI (`.github/workflows/tests.yml`) divides `test:coverage` over three jobs (`ui-tests`). The job `ui` puts their results together, checks the coverage floor, and runs lint, `test:node` and the build. All of `test:ui` takes several minutes; give it a file name to run only that file.
 
 ### The mock API (`tools/mock-api`)
 
