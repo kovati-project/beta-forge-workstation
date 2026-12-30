@@ -215,14 +215,17 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   `/workspace` and out of task texts. With Claude Code as the reviewer, what it reads (files it opens in the
   workspace are not redacted) goes to Anthropic.
 - If OpenHands stops answering, the overseer backs off and retries; a task
-  fails after 5 failed polls in a row.
+  fails after 5 failed polls in a row. An answer it cannot use (a web page, cut-off
+  or empty JSON, the wrong shape) counts the same, and the reason says
+  `unusable answer from OpenHands`.
 - If OpenHands is unavailable when a task's conversation starts (no
-  connection, timeout, 5xx or 429), the overseer retries: 10 s, then doubling,
+  connection, timeout, 5xx, 429 or an unusable answer), the overseer retries: 10 s, then doubling,
   at most 6 attempts or 20 minutes. The task stays `queued` and keeps its place
   in the queue; each retry shows as a `start_retry` decision. A 4xx answer fails
   the task at once. A stop during the wait takes effect within 3 s. Once
   OpenHands is back, the next task gets its own attempts.
-- If a start request gets no answer (a timeout, a dropped connection, a 5xx),
+- If a start request gets no answer (a timeout, a dropped connection, a 5xx, an
+  unusable answer),
   OpenHands may have started the conversation all the same. The overseer then looks
   for a new conversation that begins with the same message and stops it before it
   starts another one. It waits up to 3 minutes for that. Other conversations, such as
@@ -238,6 +241,17 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   it, and delete it there. The overseer tries again within 5
   minutes and drops it once OpenHands accepts the stop or answers that there is
   no such conversation. Files in `/workspace` stay.
+- **If the database cannot be written or read** (disk full, locked by another
+  program, read-only), tasks stand still and none is lost: the overseer tries the
+  failed database call again (after 1 s, doubling, at most every 30 s) and goes on
+  once it works; queued tasks wait. No message, conversation, stop or review is
+  repeated for it. Meanwhile an operator's `stop` and the runtime limit still stop
+  the agent's conversation, and the end of the run is recorded afterwards. `/health`
+  answers as before and lists the database under `problems`, and `healthcheck.sh`
+  warns. API calls that need the database answer 503; end a run with `stop`, not with
+  `decide ... stop`. Free the disk or release the lock **before** restarting the
+  overseer: what it has not recorded yet is lost with it (a task stopped meanwhile
+  would count as running or queued again).
 - Logs: `docker logs -f openhands-overseer`.
 
 ## Bedrock mode

@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import hmac
+import logging
+import sqlite3
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -15,6 +17,8 @@ from .digest import redact
 from .runner import Overseer, StaleDecision
 
 HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
+
+log = logging.getLogger("overseer")
 
 
 def _digest(value: str) -> bytes:
@@ -76,6 +80,12 @@ def create_app(build_overseer) -> FastAPI:
     async def openhands_error(request: Request, exc: httpx.HTTPError):
         return JSONResponse({"detail": f"OpenHands request failed: {redact(repr(exc))}"}, status_code=502)
 
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, exc: sqlite3.OperationalError):
+        log.error("the database cannot be used: %s", exc)  # disk full, locked, read-only
+        return JSONResponse({"detail": "the overseer's database cannot be read or written at the moment"},
+                            status_code=503)
+
     @app.exception_handler(StaleDecision)
     async def stale_decision(request: Request, exc: StaleDecision):
         return JSONResponse({"detail": str(exc)}, status_code=409)
@@ -95,11 +105,15 @@ def create_app(build_overseer) -> FastAPI:
     @app.get("/health")
     async def health(request: Request):
         ov: Overseer = request.app.state.ov
+        check = asyncio.create_task(asyncio.wait_for(ov.oh.health(), HEALTH_TIMEOUT))
+        # Under way first, so that a wait for a locked database (problems) falls within its time.
+        await asyncio.sleep(0)
+        problems = ov.problems()
         try:
-            openhands = await asyncio.wait_for(ov.oh.health(), HEALTH_TIMEOUT)
+            openhands = await check
         except Exception:  # noqa: BLE001
             openhands = False
-        return {"ok": True, "openhands": openhands, "problems": ov.problems(),
+        return {"ok": True, "openhands": openhands, "problems": problems,
                 "active_tasks": sum(1 for r in ov.runs.values() if r.handle and not r.handle.done())}
 
     @app.post("/tasks", status_code=201)
@@ -122,7 +136,8 @@ def create_app(build_overseer) -> FastAPI:
 
     @app.post("/tasks/{tid}/stop")
     async def stop(tid: str, ov: Overseer = Depends(overseer)):
-        if not ov.store.task(tid):
+        # A run of this process is stopped also while the database cannot be read.
+        if tid not in ov.runs and not ov.store.task(tid):
             raise HTTPException(404, "no such task")
         return {"stopping": await ov.stop_task(tid)}
 
