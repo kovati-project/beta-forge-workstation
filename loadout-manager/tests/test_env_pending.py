@@ -920,6 +920,9 @@ LAUNCHES = {
         (1, "a polling task in this process; its restart is listed above"),
     ("api/models.py", "download_vllm_model", "threading.Thread(target=_run, daemon=True).start"):
         (1, "a download thread in this process"),
+    ("api/hf_download.py", "__enter__",
+     "threading.Thread(target=self._read, daemon=True, name='hf-request').start"):
+        (1, "a thread in this process that sends one Hugging Face request and reads its answer"),
     ("api/operations.py", "_restart_request", "service_locks.run"): (1, _LOCKED),
     ("api/services.py", "_gated_start", "service_locks.run"): (1, _LOCKED),
     ("api/services.py", "stop_service", "service_locks.run"): (1, _LOCKED),
