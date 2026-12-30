@@ -243,11 +243,95 @@ if ! { exec 9< "$BACKUP_DIR" && flock -x -w 10 9; }; then
     log_warn "Could not lock $BACKUP_DIR; the backup goes on. Do not delete this run before it has ended"
 fi
 
+# The run directories directly under BACKUP_ROOT
+RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
+
+# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
+# nothing failed, apart from <names>? A run that was cut off while only the
+# datasets or the MinIO copy were still owed is one too: everything else was
+# complete by then (and a manifest that owes the MinIO copy never gets there).
+run_is_full() {
+    awk -v allowed=" $1 " '
+        /^## / {
+            section = $0
+            if ($0 == "## Restore Instructions" ||
+                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
+                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
+            next
+        }
+        section == "" && $0 == "Mode: all" { all = 1 }
+        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
+        END { exit !(all && complete && !failed) }'
+}
+
+# free_mb: MB free on the backup disk, nothing if df cannot say
+free_mb() { df -Pk "$BACKUP_ROOT" 2>/dev/null | awk 'NR==2 {print int($4 / 1024)}'; }
+
+# When the disk is (nearly) full: say which runs could be deleted. Nothing is deleted
+# here. Only runs that failed or never finished are named, not one that is going on or
+# cannot be read, and not the newest failed one unless a full backup came after it: it
+# may hold the only recent copy of what did work.
+name_deletable_runs() {
+    local r dir text why names newer_full="" newest_failed_seen="" size shown=0 more=0
+    local -a lines=()
+    while read -r r; do
+        [ -n "$r" ] && [ "$r" != "$DATE" ] || continue
+        dir="$BACKUP_ROOT/$r"
+        flock -n -s "$dir" true 2>/dev/null || continue
+        if [ -e "$dir/MANIFEST.txt" ]; then
+            text=$(cat "$dir/MANIFEST.txt" 2>/dev/null) || continue
+        else
+            [ -r "$dir" ] && [ -x "$dir" ] || continue
+            text=""
+        fi
+        if run_is_full "datasets datasets-minio-sync minio-sync" <<< "$text"; then
+            # one from a clock that was ahead says nothing about what is newer
+            [[ "$r" > "$DATE" ]] || newer_full=1
+            continue
+        fi
+        names=$(awk '/^## /{f = ($0 == "## FAILED"); next} f && NF' <<< "$text" | paste -sd, | sed 's/,/, /g')
+        if [ -n "$names" ]; then
+            why="failed: $names"
+        elif grep -q '^## Restore ' <<< "$text"; then
+            continue    # a good run of another mode
+        else
+            why="never finished"
+        fi
+        if [ -z "$newer_full$newest_failed_seen" ]; then newest_failed_seen=1; continue; fi
+        if [ "$shown" -ge 10 ]; then more=$((more + 1)); continue; fi
+        size=$(du -sh "$dir" 2>/dev/null | cut -f1)
+        lines+=("  $dir (${size:-size unknown}, $why)")
+        shown=$((shown + 1))
+    done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" -printf '%f\n' 2>/dev/null | sort -r)
+    if [ "$shown" -eq 0 ]; then
+        if [ -n "$newest_failed_seen" ]; then
+            log_warn "Only the newest backup failed or never finished, and no full one came after it, so keep it. Make room elsewhere on that disk."
+        else
+            log_warn "There is no failed or unfinished backup to delete for more space. Make room elsewhere on that disk."
+        fi
+        return 0
+    fi
+    log_warn "These backups failed or never finished. If you need nothing from them, delete them for more space (good ones are not listed):"
+    printf '%s\n' "${lines[@]}" >&2
+    if [ "$more" -gt 0 ]; then echo "  and $more older ones" >&2; fi
+}
+
+# After a failure: was it the disk? Below the limit this run started with, or below 1 GB
+warn_if_disk_low() {
+    local free limit=$BACKUP_MIN_FREE_GB
+    [ "$limit" -gt 0 ] || limit=1
+    free=$(free_mb)
+    [ -n "$free" ] && [ "$free" -lt "$((limit * 1024))" ] || return 0
+    log_warn "Only $free MB free on $BACKUP_ROOT now. That may be why this run failed."
+    name_deletable_runs
+}
+
 if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     free_kb=$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')
     if [ "$((free_kb / 1024 / 1024))" -lt "$BACKUP_MIN_FREE_GB" ]; then
         log_error "Less than ${BACKUP_MIN_FREE_GB} GB free on $BACKUP_ROOT ($((free_kb / 1024 / 1024)) GB) — aborting"
         rmdir "$BACKUP_DIR" 2>/dev/null || true
+        name_deletable_runs || true
         exit 2
     fi
 fi
@@ -435,8 +519,21 @@ manifest_body() {
     }
 }
 
+# In one piece: on a full disk every line of its own would fail with a message of its
+# own. What did get written is removed, as the first half could pass for a good run.
 write_manifest() {
-    manifest_body > "$manifest"
+    local body free
+    body=$(manifest_body)
+    if ! printf '%s\n' "$body" 2>/dev/null > "$manifest"; then
+        rm -f "$manifest" || true
+        free=$(free_mb)
+        if [ "${free:-1}" -eq 0 ]; then
+            log_error "The backup disk is full ($BACKUP_ROOT): could not write MANIFEST.txt"
+        else
+            log_error "Could not write $manifest (${free:-?} MB free on that disk)"
+        fi
+        return 1
+    fi
     MANIFEST_WRITTEN=1
 }
 
@@ -542,7 +639,8 @@ on_exit() {
         fi
         if current_is_missing; then FAILED+=("$CURRENT"); fi
         set_not_reached
-        write_manifest || log_error "Could not write $manifest"
+        write_manifest || log_error "This run has no manifest, so it does not count as a backup"
+        warn_if_disk_low || true
     elif [ -n "$MINIO_STEP$DATASETS_PENDING$DATASETS_STEP" ]; then
         [ "$rc" -eq 0 ] && rc=1
         abort_unfinished_run
@@ -1582,24 +1680,6 @@ KEEP_FULL_RUNS=7
 FULL_RUNS_NOW=0
 if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
 
-# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
-# nothing failed, apart from <names>? A run that was cut off while only the
-# datasets or the MinIO copy were still owed is one too: everything else was
-# complete by then (and a manifest that owes the MinIO copy never gets there).
-run_is_full() {
-    awk -v allowed=" $1 " '
-        /^## / {
-            section = $0
-            if ($0 == "## Restore Instructions" ||
-                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
-                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
-            next
-        }
-        section == "" && $0 == "Mode: all" { all = 1 }
-        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
-        END { exit !(all && complete && !failed) }'
-}
-
 # The file names, and the manifest, of a run on disk or in MinIO
 run_files_disk() { ls "$BACKUP_ROOT/$1/" 2>/dev/null; }
 run_manifest_disk() { cat "$BACKUP_ROOT/$1/MANIFEST.txt" 2>/dev/null; }
@@ -1641,7 +1721,6 @@ find_full_runs() {
 # link do count: their disk is missing, which wants mending.) The MinIO copies are
 # pruned only after a complete sync, below.
 echo -e "${BLUE}Cleanup:${NC}"
-RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 local_failures=0
 for name in "${FAILED[@]}"; do
     [ "$name" = "minio-sync" ] || local_failures=$((local_failures + 1))
@@ -1804,5 +1883,6 @@ echo "Without systemd, cron equivalent:"
 echo "  30 3 * * * $SCRIPT_DIR/backup.sh >> /var/log/ai-backup.log 2>&1"
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
+    warn_if_disk_low || true
     exit 1
 fi
