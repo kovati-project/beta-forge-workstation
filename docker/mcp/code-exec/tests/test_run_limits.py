@@ -299,7 +299,8 @@ def test_the_confirmation_of_another_run_does_not_confirm_this_sweep(launcher, m
 @pytest.mark.parametrize("status, timed_out, cpu, oom, stopped_by, words", [
     (None, True, None, None, "time", "time limit"),
     (-signal.SIGKILL, False, 5.0, 0, "cpu", "CPU time limit"),
-    (-signal.SIGKILL, False, 4.95, 0, "cpu", "CPU time limit"),        # within the slack
+    (-signal.SIGKILL, False, 4.8, 0, "cpu", "CPU time limit"),         # the hard limit, counted in ticks
+    (-signal.SIGKILL, False, 4.7, 0, None, "not by a limit"),
     (-signal.SIGXCPU, False, 0.2, 0, "cpu", "CPU time limit"),
     (-signal.SIGKILL, False, 0.3, 1, "memory", "memory limit"),
     (-signal.SIGKILL, False, 5.0, 2, "memory", "memory limit"),         # the kernel's count decides
@@ -313,7 +314,7 @@ def test_the_confirmation_of_another_run_does_not_confirm_this_sweep(launcher, m
     (-signal.SIGSEGV, False, 0.1, 0, None, "SIGSEGV"),
     (-signal.SIGTERM, False, 5.0, 1, None, "SIGTERM"),
     (-200, False, 0.1, 0, None, "signal 200"),
-], ids=["timeout", "cpu", "cpu-slack", "sigxcpu", "oom", "oom-at-cpu-limit", "fsize", "clean",
+], ids=["timeout", "cpu", "cpu-ticks", "below-cpu", "sigxcpu", "oom", "oom-at-cpu-limit", "fsize", "clean",
         "error", "error-at-cpu-limit", "child-oom", "self-kill", "oom-unknown", "segv", "term", "no-such-signal"])
 def test_the_limit_that_ended_a_run_is_named(status, timed_out, cpu, oom, stopped_by, words):
     named, reason = server.stop_reason(status, timed_out, 5, cpu, oom)
@@ -354,8 +355,8 @@ def test_the_result_names_the_limit_the_launcher_reported(launcher, report, stop
 def test_the_limits_named_in_messages_are_the_ones_sandbox_py_sets():
     import re
     text = (HERE.parent / "sandbox.py").read_text()
-    assert re.search(r"RLIMIT_AS: (\d+) \* MiB", text).group(1) == str(server.MEMORY_LIMIT_MIB)
-    assert re.search(r"RLIMIT_FSIZE: (\d+) \* MiB", text).group(1) == str(server.FILE_SIZE_LIMIT_MIB)
+    assert re.search(r"RLIMIT_AS: \((\d+) \* MiB, \1 \* MiB\)", text).group(1) == str(server.MEMORY_LIMIT_MIB)
+    assert re.search(r"RLIMIT_FSIZE: \((\d+) \* MiB, \1 \* MiB\)", text).group(1) == str(server.FILE_SIZE_LIMIT_MIB)
     assert f"{server.MEMORY_LIMIT_MIB} MiB of memory" in server.RUN_PYTHON_DESCRIPTION
 
 
@@ -388,7 +389,12 @@ linux_only = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs L
 
 @linux_only
 @pytest.mark.parametrize("snippet, status, stopped_by", [
-    ("import resource\nresource.setrlimit(resource.RLIMIT_CPU, (1, 1))\nwhile True: pass",
+    # the limits as sandbox.py sets them: SIGXCPU at the soft one
+    ("import resource\nresource.setrlimit(resource.RLIMIT_CPU, (1, 2))\nwhile True: pass",
+     -signal.SIGXCPU, "cpu"),
+    # a snippet that ignores SIGXCPU meets the hard limit
+    ("import resource, signal\nsignal.signal(signal.SIGXCPU, signal.SIG_IGN)\n"
+     "resource.setrlimit(resource.RLIMIT_CPU, (1, 2))\nwhile True: pass",
      -signal.SIGKILL, "cpu"),
     ("import resource, signal\nsignal.signal(signal.SIGXFSZ, signal.SIG_DFL)\n"
      "resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))\nwith open(PATH, 'wb') as f: f.write(b'x' * 4096)",
@@ -399,7 +405,7 @@ linux_only = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs L
     ("import os, time\nt = time.process_time()\nwhile time.process_time() - t < 0.3: pass\n"
      "os.kill(os.getpid(), 9)", -signal.SIGKILL, None),
     ("import time\ntime.sleep(0.3)\nraise SystemExit(3)", 3, None),
-], ids=["cpu", "file-size", "file-size-in-python", "self-kill", "exit-3"])
+], ids=["cpu", "cpu-hard", "file-size", "file-size-in-python", "self-kill", "exit-3"])
 def test_a_run_ended_by_the_kernel_is_put_down_to_its_limit(tmp_path, snippet, status, stopped_by):
     snippet = snippet.replace("PATH", repr(str(tmp_path / "big")))
     done = subprocess.run([sys.executable, "-c", REAL_RUN, str(HERE.parent), snippet],
@@ -408,7 +414,7 @@ def test_a_run_ended_by_the_kernel_is_put_down_to_its_limit(tmp_path, snippet, s
     [report] = json.loads(done.stdout)
     assert report["op"] == "exit" and report["status"] == status and report["oom_kills"] == 0
     if stopped_by == "cpu":
-        assert report["cpu_seconds"] >= 1 - server.CPU_SLACK
+        assert report["cpu_seconds"] >= server.CPU_KILL_SHARE
     named, reason = server.stop_reason(report["status"], False, 1, report["cpu_seconds"], report["oom_kills"])
     assert named == stopped_by, (report, reason)
 

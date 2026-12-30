@@ -190,8 +190,8 @@ def test_a_run_ended_by_the_cpu_limit_says_so():
         threading.Thread(target=spin, daemon=True).start()
     spin()
     """, timeout=8)
-    assert out["stopped_by"] == "cpu" and out["exit_code"] == -9 and out["timed_out"] is False, json.dumps(out)
-    assert out["cpu_seconds"] >= 8 - 0.1, json.dumps(out)
+    assert out["stopped_by"] == "cpu" and out["timed_out"] is False, json.dumps(out)
+    assert out["exit_code"] == -24, json.dumps(out)          # SIGXCPU, from the soft limit
     assert "CPU time limit" in out["reason"]
 
 

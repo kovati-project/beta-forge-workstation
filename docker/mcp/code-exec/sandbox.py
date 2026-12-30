@@ -22,16 +22,20 @@ MAX_CPU_SECONDS = 3600     # the largest CODE_EXEC_MAX_TIMEOUT server.py accepts
 cpu = int(os.environ.pop("SANDBOX_CPU_SECONDS", "10"))
 if not 1 <= cpu <= MAX_CPU_SECONDS:
     sys.exit("CPU limit out of range")
+# (soft, hard). At the soft CPU limit the kernel sends SIGXCPU, which ends the
+# run and tells server.py which limit it was; the kernel counts CPU time by
+# timer ticks, so the run's own CPU time (wait4) cannot tell it reliably. A
+# snippet that catches SIGXCPU gets SIGKILL one second later.
 LIMITS = {
-    resource.RLIMIT_CPU: cpu,
-    resource.RLIMIT_AS: 512 * MiB,
-    resource.RLIMIT_FSIZE: 16 * MiB,
-    resource.RLIMIT_NOFILE: 64,
-    resource.RLIMIT_NPROC: 64,
-    resource.RLIMIT_CORE: 0,
+    resource.RLIMIT_CPU: (cpu, cpu + 1),
+    resource.RLIMIT_AS: (512 * MiB, 512 * MiB),
+    resource.RLIMIT_FSIZE: (16 * MiB, 16 * MiB),
+    resource.RLIMIT_NOFILE: (64, 64),
+    resource.RLIMIT_NPROC: (64, 64),
+    resource.RLIMIT_CORE: (0, 0),
 }
-for res, value in LIMITS.items():
-    resource.setrlimit(res, (value, value))
+for res, limits in LIMITS.items():
+    resource.setrlimit(res, limits)
 
 deny = seccomp.ERRNO(errno.EPERM)
 f = seccomp.SyscallFilter(defaction=seccomp.ALLOW)

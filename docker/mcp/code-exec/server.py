@@ -84,7 +84,10 @@ MAX_MSG = 200_000              # under the default socket send buffer (~208 KiB)
 DRAIN_GRACE = 5                # seconds to finish reading output after the sweep
 LAUNCHER_REPLY_TIMEOUT = 20    # seconds for "started" / "swept"
 CLIENT_CHECK_INTERVAL = 0.5    # seconds between checks that a caller is still connected
-CPU_SLACK = 0.1                # seconds: CPU time this close to the limit counts as reaching it
+# A SIGKILL after at least this share of the CPU limit is the hard CPU limit
+# (sandbox.py): the snippet caught the SIGXCPU of the soft one. A share, as the
+# kernel counts CPU time for the limit by timer ticks, and wait4 does not.
+CPU_KILL_SHARE = 0.95
 # What sandbox.py sets (RLIMIT_AS, RLIMIT_FSIZE); here only to name them in messages.
 MEMORY_LIMIT_MIB = 512
 FILE_SIZE_LIMIT_MIB = 16
@@ -146,7 +149,8 @@ def stop_reason(status, timed_out: bool, timeout: int, cpu_seconds=None, oom_kil
     The launcher adds ``cpu_seconds``, the CPU time of the process and of the
     children it waited for (wait4), and ``oom_kills``, how many processes the
     kernel's out-of-memory killer ended in the container during the run (None:
-    not known). The CPU limit of a run is its time limit (sandbox.py).
+    not known). The CPU limit of a run is its time limit: SIGXCPU there, and
+    SIGKILL a second later (sandbox.py).
 
     Only a death by signal is put down to a limit: an exit code the snippet
     chose, however it got there, stays its own.
@@ -165,14 +169,14 @@ def stop_reason(status, timed_out: bool, timeout: int, cpu_seconds=None, oom_kil
         return "memory", ("Stopped by the memory limit: the sandbox ran out of memory and the "
                           "kernel ended the run. Use less memory, or work on the data in parts.")
     if number == signal.SIGXCPU or (number == signal.SIGKILL and cpu_seconds is not None
-                                    and cpu_seconds >= timeout - CPU_SLACK):
+                                    and cpu_seconds >= CPU_KILL_SHARE * timeout):
         return "cpu", (f"Stopped by the CPU time limit: the run used {timeout} s of CPU time, "
                        "which is also its time limit. Work spread over several threads or "
                        "processes reaches it sooner than the time limit.")
     if number == signal.SIGKILL and oom_kills is None:
         return None, ("Ended by SIGKILL. Not by the time or CPU limit; it may have been the "
                       "memory limit, which this server could not check.")
-    return None, f"Ended by {_signal_name(number)}, not by a limit of the sandbox."
+    return None, f"Ended by {_signal_name(number)}; as far as this server can tell, not by a limit of the sandbox."
 
 
 class Job:
