@@ -28,6 +28,13 @@ function formatTimeSince(timestamp) {
   return `${days}d ago`;
 }
 
+// /status health: the loadout's containers are started, its services not all healthy.
+const HEALTH_TEXT = {
+  waiting: 'Started, not healthy yet',
+  not_healthy: 'Keeps restarting or has exited',
+  unknown: 'Started, but Docker did not say whether this is healthy',
+};
+
 export function ActiveLoadoutBanner() {
   const navigate = useNavigate();
   const { state } = useApp();
@@ -147,6 +154,12 @@ export function ActiveLoadoutBanner() {
             </Tag>
           ))}
         </div>
+
+        {HEALTH_TEXT[state.health?.state] && (
+          <div className="loadout-health">
+            {HEALTH_TEXT[state.health.state]}: {state.health.services.join(', ')}
+          </div>
+        )}
 
         {state.skippedServices.length > 0 && (
           <ul className="loadout-skipped">

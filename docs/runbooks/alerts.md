@@ -660,7 +660,7 @@ none.
 ## ScheduledSwitchFailed
 
 **Means:** in the last 12 hours a scheduled loadout switch ended without its
-loadout coming up: it was refused (unknown loadout, the VRAM or compatibility gate,
+containers started: it was refused (unknown loadout, the VRAM or compatibility gate,
 or a switch or rotation already running), could not be started because of an error,
 started and failed, or was interrupted because loadout-manager restarted during the
 switch. The alert stays up for 12 hours after the last failure, even if a later
@@ -679,7 +679,10 @@ curl -s http://localhost:8800/status | jq '{active_profile, switching, last_erro
 curl -s http://localhost:8800/metrics | grep '^loadout_scheduled_switch'
 docker logs --since 13h loadout-manager 2>&1 | grep -E 'Schedule |switch' | tail -30
 ```
-`last_error` says why; `last_run` is a Unix time. With `LOADOUT_REQUIRE_AUTH=true`
+`last_error` says why; `last_run` is a Unix time. A run that counts as a success
+only started the containers: whether they became healthy is in the Activity feed
+and in `health` of `/status`
+([how a switch ended](../security-api-access.md#how-a-switch-or-stop-ended)). With `LOADOUT_REQUIRE_AUTH=true`
 add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
 
 **Causes and fix:**

@@ -49,7 +49,10 @@ item's name ("deleted a file under datasets", "deleted a collection", "deleted a
 backup"); a service restart names the service, and a missed scheduled switch
 names the loadout and its time. These delete and restart lines
 carry no error text, command output or host path; those are in the
-loadout-manager log.
+loadout-manager log. The lines of a [switch or Stop](#how-a-switch-or-stop-ended)
+name loadouts and services and give the reason that `/status` gives in
+`last_error`; a scheduled switch that was not started gives the refusal's reason,
+cut before any configuration it quotes.
 
 So `/api/storage/*` (including `preview`), `/api/services/*/logs`, `/api/network`,
 `/api/stack/images`, `/api/operations/*`, `/api/traces`, `/api/metrics/*/history`
@@ -676,6 +679,44 @@ are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
 `GET /api/network` `routes_available` and `interfaces.available`), and so does
 `GET /api/training/status`, whose `available: false` means "this API does not
 track training jobs", not an outage.
+
+### How a switch or Stop ended
+
+A switch is over, and `switching` false, when its containers have started. A model
+server can take about half an hour more to load, or never answer. The Activity
+feed has one line for each switch and Stop, whoever started it:
+
+| Outcome | Line |
+|---|---|
+| the containers started | `loadout '…' started; waiting for … to become healthy` |
+| the switch failed, rolled back or not | `switch to loadout '…' failed …`, with the reason of `last_error` |
+| a Stop | `stopped loadout '…'`, or `Stop failed: …` |
+| a scheduled switch | the same, marked `scheduled`; if refused, `scheduled switch to loadout '…' was not started: …` |
+
+After a start, also one that rolls back a failed switch, the loadout's services
+are watched, and one more line says how that went:
+
+- `all services healthy after …`
+- at once when it is clear: a service `keeps restarting` (the same judgement as
+  "crash loop" in the services list) or `has exited` / `has no container` for a
+  minute
+- after 40 minutes: `started, not healthy yet after …`, or that it could not be
+  told because Docker did not answer. A slow load is not a failure.
+
+A service without a healthcheck counts as healthy once it has run for a minute.
+There is no further line after these, also if the service recovers.
+
+Meanwhile `GET /status` has `health`: `{"state": "waiting" | "not_healthy" |
+"unknown", "services": [...]}`, with the services that state is about. It is null
+when there is nothing to report: all were healthy when last looked (a later crash
+is for the [alerts](runbooks/alerts.md#loadoutservicedegraded) to say), nothing
+was started, or loadout-manager has restarted since.
+
+The watch ends without a line when a switch or Stop takes the containers down, or
+loadout-manager stops. A service that is started, stopped or recreated through the
+API (Tools, Operations, an image update, a rollback, a secret rotation or a config
+change) is no longer watched; the line then names the others. None of this sets
+`last_error` or changes `loadout_scheduled_switches_total`.
 
 ### A schedule change that cannot be saved is 500
 

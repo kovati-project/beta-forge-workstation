@@ -62,6 +62,8 @@ logger = logging.getLogger(__name__)
 # container name -> (the claim's token, the action that holds it)
 _claims: Dict[str, Tuple[object, str]] = {}
 _DETACHED: set = set()   # strong refs so detached actions are not garbage collected
+# Called with the containers of every claim (api/switch_outcome.py).
+listeners: List[Callable[[Tuple[str, ...]], None]] = []
 
 POLL_SECONDS = 0.5
 _sleep = asyncio.sleep
@@ -97,6 +99,11 @@ def claim(action: str, *containers: str, name: Optional[str] = None) -> Callable
     token = object()
     for container in containers:
         _claims[container] = (token, action)
+    for listener in listeners:
+        try:
+            listener(containers)
+        except Exception:       # must not leave the claim held with no release
+            logger.exception("A listener for service claims failed")
 
     def release() -> None:
         for container in containers:
