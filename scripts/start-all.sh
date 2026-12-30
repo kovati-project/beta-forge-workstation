@@ -334,8 +334,8 @@ fi
 # A switch or Stop that a restart of the manager cut off. The manager has corrected
 # its record since. The loadout that was still on record when the restart came (it
 # came during the teardown) is restored, as it was before records were corrected,
-# unless something was chosen since: the manager forgets the interruption at a
-# successful switch and at a Stop, and a resume marker goes first.
+# unless something was chosen since: the manager forgets that loadout at the next
+# switch, also one that fails, and at a Stop, and a resume marker goes first.
 if [ "$STATE_READ" = 1 ] && [ -n "$LOADOUT_INTERRUPTED" ]; then
     interrupted="a Stop"
     if [ -n "$LOADOUT_INTERRUPTED_TO" ]; then

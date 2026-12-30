@@ -746,9 +746,9 @@ At a boot `start-all.sh` also restores the loadout that was still on record when
 the restart came (`boot_restore`, with its `boot_services`), which is the case
 when it came during a teardown: the old loadout is started again, also when the
 teardown was a Stop's.
-Not when a successful switch or a Stop came since, a driver update recorded a
-loadout to resume, or a GPU service of the interrupted switch runs
-(`boot_unless_running`). When the restart came later, nothing is restored.
+Not when another switch (also one that failed) or a Stop came since, a driver
+update recorded a loadout to resume, or a GPU service of the interrupted switch
+runs (`boot_unless_running`). When the restart came later, nothing is restored.
 
 If the state file could not be written (`state_not_saved`) and the manager restarts,
 the record is the older one. It is given up when one of its GPU services has no

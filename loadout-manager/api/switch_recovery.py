@@ -17,6 +17,7 @@ leaves it there.
                         still on record when the restart came (so during a
                         teardown; null and empty later), to be started again when
                         nothing is active and none of boot_unless_running runs.
+                        Emptied by the next switch, whether it works or not.
 
 A start that finds the mark records what Docker shows of `holds`. Without one (it
 could not be saved), a recorded loadout is given up when one of its GPU services
@@ -121,7 +122,8 @@ def _stopped(found: Dict[str, str], services) -> bool:
 def judge_mark(mark: Dict, profiles: Dict, found: Dict[str, str]) -> Tuple[tuple, bool]:
     """((OLD_MARK,) or (RECORD, loadout or None, its running services), whether a
     container may still come up). The mark is old when what it says cannot be: a
-    GPU service runs that neither loadout has, or `holds` is no longer defined."""
+    GPU service runs that neither loadout has, `holds` is no longer defined, or
+    only the other loadout runs (the disk was full after the mark was saved)."""
     holds = mark["holds"]
     own = set(_services(profiles.get(mark["from"]))) | set(_services(profiles.get(mark["to"])))
     if ((holds is not None and holds not in profiles)
@@ -132,6 +134,9 @@ def judge_mark(mark: Dict, profiles: Dict, found: Dict[str, str]) -> Tuple[tuple
     running = tuple(s for s in services if _runs(found, s))
     waiting = _stopped(found, services)
     if not _gpu_services(profile) & set(running):
+        others = _all_gpu_services(profiles) - set(services)
+        if any(_runs(found, s) for s in others):
+            return (OLD_MARK,), False
         return (RECORD, None, ()), waiting
     return (RECORD, holds, running), waiting
 
@@ -225,6 +230,11 @@ def begin(to: Optional[str]) -> None:
         state.update(active_profile=holds, running_services=services, skipped_services=[])
     state["switch_in_progress"] = {"from": holds, "to": to, "holds": holds,
                                    "started": time.time()}
+    if to is not None and state["switch_interrupted"]:
+        # A loadout was chosen: a later boot must not bring the old one back. (A Stop
+        # by the operator clears all of it; one around a reboot, keep_resume, nothing.)
+        state["switch_interrupted"] = {**state["switch_interrupted"], "boot_restore": None,
+                                       "boot_services": [], "boot_unless_running": []}
     _record_due = False
     _stop_looking()
     _host.save_state()

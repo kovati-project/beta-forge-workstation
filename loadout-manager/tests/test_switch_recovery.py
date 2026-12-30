@@ -197,6 +197,28 @@ async def test_what_a_boot_may_restore(box, before, to, at, restore):
 
 
 @pytest.mark.anyio
+async def test_a_later_switch_that_fails_ends_what_a_boot_restores(box):
+    await _killed(box, A, B, ("down", 2, "before"))
+    box.fails = {("up", 1)}
+
+    await box.switch(PAIR)
+
+    left = box.saved()["switch_interrupted"]
+    assert left["boot_restore"] is None and left["boot_services"] == []
+    await box.start()       # still a usable record: the alert stays
+    assert _interrupted(box) == (A, B, None, [])
+
+
+@pytest.mark.anyio
+async def test_a_stop_around_a_reboot_keeps_what_a_boot_restores(box):
+    await _killed(box, A, B, ("down", 2, "before"))
+
+    await box.stop(keep_resume=True)
+
+    assert box.saved()["switch_interrupted"]["boot_restore"] == A
+
+
+@pytest.mark.anyio
 async def test_a_boot_restores_only_when_no_gpu_service_of_the_switch_runs(box):
     await _killed(box, A, B, ("down", 2, "before"))
 
@@ -425,6 +447,19 @@ async def test_every_result_is_saved_without_the_mark(box, to, fails):
 
 
 @pytest.mark.anyio
+async def test_an_unexpected_error_leaves_no_mark(box, monkeypatch):
+    async def broken():
+        raise RuntimeError("boom")
+    box.active(A)
+    monkeypatch.setattr(box.main.switch_steps, "stop_all_services", broken)
+
+    await box.switch(B)
+
+    assert box.main.state["last_error"]
+    assert box.saved()["switch_in_progress"] is None
+
+
+@pytest.mark.anyio
 async def test_a_mark_that_cannot_be_saved_does_not_stop_the_switch(box, monkeypatch):
     from api import state_files
 
@@ -533,6 +568,32 @@ async def test_an_old_mark_with_a_third_loadout_running_is_dropped(box):
 
     assert box.record() == (B, ["unsloth"])
     assert box.lines() == [] and _interrupted(box) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("before", [A, None])
+async def test_a_disk_that_fills_after_the_mark_was_saved(box, monkeypatch, before):
+    """On disk the old loadout is still what can run, while the new one does."""
+    from api import state_files
+    if before:
+        box.active(before)
+    saves, real = [], state_files.replace_durably
+
+    def fills(*args, **kwargs):
+        saves.append(args)
+        if len(saves) > 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(*args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(state_files, "replace_durably", fills)
+        await box.switch(B)
+    assert box.saved()["switch_in_progress"]["holds"] == before
+
+    await box.start()
+    await box.decide()
+
+    assert box.record() == (B, ["unsloth"])
+    assert box.saved()["switch_in_progress"] is None
 
 
 @pytest.mark.anyio

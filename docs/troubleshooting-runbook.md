@@ -62,9 +62,10 @@ docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-w
 ### A Loadout Switch Was Interrupted
 
 **Symptom:** after a restart, a power cut or a crash of the Loadout Manager, the
-Dashboard says that a switch or a Stop was interrupted, the
 [SwitchInterrupted](runbooks/alerts.md#switchinterrupted) alert is firing, and no
-loadout is active or the active one is only partly running.
+loadout is active or the active one is only partly running. The Dashboard says that
+a switch or a Stop was interrupted, until the manager restarts once more; the
+Activity feed keeps it.
 
 **Cause:** the switch was cut off half way. At its start the Loadout Manager only
 records what is running; it does not finish or undo the switch.
