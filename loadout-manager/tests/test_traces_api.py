@@ -75,12 +75,58 @@ def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):
     assert "rejected" in r.json()["detail"]["message"]
 
 
-def test_other_langfuse_error_is_502(api, lf):
-    lf.state["handler"] = lambda request: httpx.Response(500)
+@pytest.mark.parametrize("status,reason", [
+    (503, "Langfuse returned HTTP 503; it may still be starting"),
+    (429, "Langfuse is busy (HTTP 429); try again in a moment"),
+    (404, "Langfuse returned HTTP 404; check its address (LOADOUT_LANGFUSE_URL)"),
+    (302, "Langfuse returned HTTP 302; check its address (LOADOUT_LANGFUSE_URL)"),
+    (500, "Langfuse returned HTTP 500"),
+])
+def test_another_status_is_named_with_what_to_do(api, lf, status, reason):
+    lf.state["handler"] = lambda request: httpx.Response(status, text="secret")
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 502
+    assert (r.status_code, r.json()) == (503, {"detail": {"message": reason}})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_langfuse_that_is_not_there_is_not_said_to_time_out(api, lf, error):
+    def gone(request):
+        raise error("no route")
+    lf.state["handler"] = gone
+    assert (api.client.get("/api/traces").json()["detail"]["message"]
+            == "Langfuse is unreachable; check that the langfuse container is running")
+
+
+def _timed_out(api):
+    r = api.client.get("/api/traces")
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith("Langfuse timed out") and "unreachable" not in message
+
+
+def test_a_langfuse_that_hangs_is_not_called_unreachable(api, lf):
+    def hang(request):
+        raise httpx.ReadTimeout("slow")
+    lf.state["handler"] = hang
+    _timed_out(api)
+
+
+def test_an_answer_that_trickles_in_is_cut_off(api, lf):
+    import asyncio
+    import time
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                yield b" "
+    lf.monkeypatch.setattr(lf.traces, "_ANSWER_SECONDS", 0.3)
+    lf.state["handler"] = lambda request: httpx.Response(200, stream=Trickle())
+    began = time.monotonic()
+    _timed_out(api)
+    assert time.monotonic() - began < 5         # 10 s without the limit
 
 
 def test_success_sends_basic_auth_and_filters(api, lf):
@@ -414,7 +460,7 @@ def test_an_error_on_a_later_page_is_not_a_partial_answer(api, lf):
     lf.state["handler"] = lambda request: (
         first(request) if request.url.params["page"] == "1" else httpx.Response(500))
 
-    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 502
+    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 503
 
 
 @pytest.mark.parametrize("params", [{}, {"min_latency": 0, "name": ""}], ids=["none", "UI default"])
