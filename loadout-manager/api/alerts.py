@@ -561,6 +561,7 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     again = [a for a in payload.alerts if _fires_again(a)]
     active = await _active_fingerprints() if again else None
     late = [a for a in again if active is not None and _fingerprint(a) not in active]
+    recorded = 0
     try:
         recorded = record_webhook(payload, frozenset(_key(a) for a in late))
         failure = None
@@ -572,14 +573,28 @@ async def alertmanager_webhook(payload: WebhookPayload) -> Dict:
     # Off-box channels (email / webhook, api/notify.py): off unless configured,
     # and never able to fail this call. Passed on even when the save failed (a
     # full disk is when an alert matters), and then not again for the retry.
-    # Not when every alert in it is a late delivery: its resolve has been passed
-    # on already, and "FIRING" after it would say it fired again. One that
-    # reopens a resolved alert is news, not a retry of the firing passed on
+    # A late delivery is not passed on: its resolve has been already, and "FIRING"
+    # after it would say it fired again. Nor would the queue keep a "resolved"
+    # that still waits to be sent: a newer message about an alert replaces the
+    # older (api/alert_queue.py supersede). So the late alerts are taken out of
+    # the notification, and one with nothing else in it is not passed on. One
+    # that reopens a resolved alert is news, not a retry of the firing passed on
     # before the resolve, even though its _repeat_key is the same.
-    if not (payload.alerts and len(late) == len(payload.alerts)):
-        if len(late) < len(again):
-            _notified_unsaved.pop(_repeat_key(payload), None)
-        _notify_once(payload, saved=failure is None)
+    if late:
+        rest = [a for a in payload.alerts if not any(a is b for b in late)]
+        if not rest:
+            return _answer(recorded, failure)
+        payload = payload.model_copy(update={
+            "alerts": rest,
+            "status": "firing" if any(a.status != "resolved" for a in rest) else "resolved"})
+    if len(late) < len(again):
+        _notified_unsaved.pop(_repeat_key(payload), None)
+    _notify_once(payload, saved=failure is None)
+    return _answer(recorded, failure)
+
+
+def _answer(recorded: int, failure: Optional[OSError]) -> Dict:
+    """The webhook's answer: 503 when the notification could not be saved."""
     if failure is not None:
         why = DISK_FULL_ADVICE if disk_full(failure) else "See the loadout-manager log"
         raise unavailable("The alert could not be saved to the alert history; Alertmanager "

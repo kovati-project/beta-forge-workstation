@@ -7,4 +7,6 @@
   an older notification that arrived late (a retry after a 503): the alert
   stays resolved in the history, Monitor does not show it as active while
   Alertmanager cannot be reached, and no "FIRING" is sent after its
-  "RESOLVED".
+  "RESOLVED". Such a late alert is also taken out of a notification that
+  carries other alerts, so it cannot replace a "RESOLVED" that still waits to
+  be sent.

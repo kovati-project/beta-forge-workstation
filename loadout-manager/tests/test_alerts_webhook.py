@@ -950,12 +950,21 @@ def test_a_late_firing_delivery_is_not_passed_on(alerts, am, monkeypatch):
     _post_ok(alerts, _alert("resolved", ends=ENDS))
     _post_ok(alerts, _alert("firing"))
     assert _statuses(sent) == ["firing", "resolved"]
-    # one with news in it goes out as it came, the late alert included
+    # one with news in it goes out without the late alert
     mixed = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
     r = alerts.client.post("/api/alerts/webhook", json=mixed)
     assert r.status_code == 200 and r.json()["recorded"] == 2
-    assert len(sent) == 3 and len(sent[2]["alerts"]) == 2
+    assert len(sent) == 3 and [a["fingerprint"] for a in sent[2]["alerts"]] == ["fp-gpu1"]
+    assert sent[2]["status"] == "firing"
     assert sorted(r["status"] for r in _history(alerts)) == ["firing", "resolved"]
+    # the notification's status follows what is left in it
+    gone = {**_alert("resolved", gpu="1"), "endsAt": ENDS}
+    _post_ok(alerts, {**_alert("firing", gpu="0")})
+    r = alerts.client.post("/api/alerts/webhook",
+                           json=_payload("firing", [_alert("firing", gpu="0"), gone]))
+    assert r.status_code == 200
+    assert sent[-1]["status"] == "resolved"
+    assert [a["fingerprint"] for a in sent[-1]["alerts"]] == ["fp-gpu1"]
 
 
 def test_after_a_restart_a_late_firing_delivery_is_told_from_the_file(alerts, am, monkeypatch):
@@ -1083,3 +1092,33 @@ def test_an_alert_held_active_is_found_by_its_labels_without_a_fingerprint(alert
     for a in bare:
         _post_ok(alerts, a)
     assert [r["status"] for r in _history(alerts)] == ["firing"]
+
+
+def test_a_late_firing_in_a_mixed_delivery_leaves_a_waiting_resolve_alone(alerts, am, monkeypatch):
+    """With #1053 a message a channel did not take waits in api/alert_queue.py,
+    and a newer message about an alert replaces it. A late firing is no newer
+    news: the "resolved" that waits is still sent, the late firing is not, and
+    the other alert in the same delivery is."""
+    from api import alert_queue, notify
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example.org/in")
+    monkeypatch.setattr(alert_queue, "ALERT_QUEUE_PATH", alerts.mod.ALERT_HISTORY_PATH.with_name(
+        "alert-queue.json"))
+    monkeypatch.setattr(alert_queue, "_waiting", [])
+    monkeypatch.setattr(alert_queue, "_loaded", False)
+    monkeypatch.setattr(alert_queue, "_superseded", set())
+    monkeypatch.setattr(notify, "_start_workers", lambda: None)     # the channel is down
+
+    def waiting():
+        return [[(a["fingerprint"], a["status"]) for a in m.alerts]
+                for m in alert_queue.waiting("webhook")]
+
+    _post_ok(alerts, _alert("firing", gpu="0"))
+    _post_ok(alerts, _alert("resolved", gpu="0", ends=ENDS))
+    assert waiting() == [[("fp-gpu0", "resolved")]]     # the firing was replaced by its end
+
+    mixed = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
+    r = alerts.client.post("/api/alerts/webhook", json=mixed)
+    assert r.status_code == 200, r.text
+    assert waiting() == [[("fp-gpu0", "resolved")], [("fp-gpu1", "firing")]]
+    assert {r["fingerprint"]: r["status"] for r in _history(alerts)} == {
+        "fp-gpu0": "resolved", "fp-gpu1": "firing"}
