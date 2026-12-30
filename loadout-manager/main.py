@@ -1810,7 +1810,7 @@ async def assistant_chat(body: Dict):
     """One user turn: body.messages is the [{role, content}] history, last one
     from the user. The assistant may call loadout tools; see api/assistant.py.
     Activate/stop come back as `proposals` for the user to confirm."""
-    cfg = assistant_api.load_config()
+    cfg = await asyncio.to_thread(assistant_api.load_config)   # the store lock: not on the loop
     catalog = _loadout_catalog()
     try:
         return await assistant_api.chat(body.get("messages"), cfg,
@@ -1835,7 +1835,8 @@ async def assistant_confirm(body: Dict, background_tasks: BackgroundTasks):
         secrets_api.refuse_if_env_unreadable()      # as POST /activate and /stop: nothing claimed
         catalog = _loadout_catalog()
         refusal = assistant_api.switch_refusal(
-            assistant_api.resolve_self(assistant_api.load_config(), catalog), catalog)
+            assistant_api.resolve_self(await asyncio.to_thread(assistant_api.load_config),
+                                       catalog), catalog)
         if refusal:
             raise HTTPException(409, refusal)
         if prop["action"] == "activate":

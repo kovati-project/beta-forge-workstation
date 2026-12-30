@@ -247,6 +247,9 @@ export function LoadoutAssistant({ onChanged }) {
       {config?.api_key_unusable && config.auth !== 'aws' && !showSettings && (
         <div className="la-muted la-action-warn">The stored API key cannot be used. Open Configs to replace or remove it.</div>
       )}
+      {config?.problems?.length > 0 && !showSettings && (
+        <div className="la-muted la-action-warn">The active config has a saved setting that is not valid, so it is not used. Open Configs to fix it.</div>
+      )}
 
       {showSettings && config && <AssistantSettings config={config} onState={setConfig} />}
 

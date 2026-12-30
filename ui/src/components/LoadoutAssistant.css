@@ -194,13 +194,19 @@
   gap: 6px;
 }
 
-.la-bad-key {
+.la-bad-key,
+.la-bad-settings {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
   border-left: 2px solid var(--amber);
   padding-left: 6px;
+}
+
+.la-bad-settings ul {
+  margin: 0;
+  padding-left: 16px;
 }
 
 .la-hosted-note {

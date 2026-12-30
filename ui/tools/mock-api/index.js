@@ -29,6 +29,8 @@
 //   holdSwitch       an accepted activation leaves the switch running until
 //                    api.setSwitching(false); without it a switch ends at once
 //   unusableKeys     assistant configs whose stored API key cannot be sent
+//   badSettings      {config name: [field, ...]}: assistant settings stored with a wrong type
+//   missingSettings  {config name: [field, ...]}: assistant settings the stored config lacks
 //
 // `overrides` replaces single endpoints: { 'GET /api/alerts': (req) => reply } where
 // `reply` is a body (200) or the result of reply(status, body) / sse([...]).
@@ -390,7 +392,7 @@ const ROUTES = [
 export function createMockApi({
   mode = 'normal', overrides = {}, now = Date.now(),
   role = 'admin', disabledServices = [], switching = false, holdSwitch = false, activeProfile,
-  unusableKeys = [],
+  unusableKeys = [], badSettings = {}, missingSettings = {},
 } = {}) {
   if (!MODES.includes(mode)) throw new Error(`unknown mock API mode: ${mode}`);
   if (activeProfile !== undefined && activeProfile !== null && !d.PROFILES[activeProfile]) {
@@ -402,7 +404,7 @@ export function createMockApi({
     active: activeProfile === undefined ? d.status().active_profile : activeProfile,
     activeSet: activeProfile !== undefined,
   };
-  const store = { unusableKeys };   // per-instance state for the stateful mocks (assistant configs)
+  const store = { unusableKeys, badSettings, missingSettings };   // per-instance state for the stateful mocks (assistant configs)
   const calls = [];       // { method, path, query, body }
   const unmocked = [];    // "METHOD /path" with no route
   let inflight = 0;
