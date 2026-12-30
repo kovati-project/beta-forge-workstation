@@ -192,19 +192,22 @@ class WholeFile(CaddySite):
     """All of Caddyfile.security under a real Caddy, global options and `log` blocks included,
     for what CaddySite leaves out. Rewritten: site addresses as above (`:80` and `:2021` get
     loopback ports too), no `tls internal`, the access log goes to a file in the harness
-    directory, upstreams as above, and three global options that keep Caddy to loopback and
+    directory, upstreams as above, and global options that keep Caddy to loopback and
     this run. `edits` are (old, new) pairs, each of which must be in the file: a test that
-    shortens a time limit says so there."""
+    shortens a time limit says so there. With `tls`, the sites that are HTTPS stay HTTPS,
+    with certificates from an internal CA that lives in the harness directory and is not
+    installed on the machine (`root_certificate`)."""
 
     # top-level lines that open a site block
     SITE = r"^([^\s#({}][^\n]*?)[ \t]+\{[ \t]*(?:#[^\n]*)?$"
 
-    def __init__(self, upstreams, edits=(), admin=False, debug=False):
+    def __init__(self, upstreams, edits=(), admin=False, debug=False, tls=False):
         super().__init__([], upstreams)
-        self.edits, self.debug = list(edits), debug
+        self.edits, self.debug, self.tls = list(edits), debug, tls
         self.http_port, self.metrics_port = free_port(), free_port()
         self.admin_port = free_port() if admin else None
         self.access_log = self.dir / "access.log"
+        self.root_certificate = self.dir / "data" / "caddy" / "pki" / "authorities" / "local" / "root.crt"
 
     def config(self):
         cfg = CADDYFILE.read_text(encoding="utf-8")
@@ -212,7 +215,12 @@ class WholeFile(CaddySite):
             assert old in cfg, f"not in the Caddyfile: {old!r}"
             cfg = cfg.replace(old, new)
         admin = f"127.0.0.1:{self.admin_port}" if self.admin_port else "off"
-        options = f"\tadmin {admin}\n\tauto_https off\n\tpersist_config off\n" + ("\tdebug\n" if self.debug else "")
+        https = "auto_https off"
+        if self.tls:
+            https = (f"auto_https disable_redirects\n\tskip_install_trust\n\thttp_port {self.http_port}\n"
+                     f"\thttps_port {self.port}")
+        options = (f"\tadmin {admin}\n\t{https}\n\tpersist_config off\n\tdefault_bind 127.0.0.1\n"
+                   + ("\tdebug\n" if self.debug else ""))
         cfg, found = re.subn(r"^\{\n", lambda m: "{\n" + options, cfg, count=1, flags=re.M)
         assert found, "no global options block"
 
@@ -223,10 +231,12 @@ class WholeFile(CaddySite):
             if header == "http://:2021":
                 return f"http://:{self.metrics_port} {{"
             names = [a.strip().removeprefix("https://") for a in header.split(",")]
-            return ", ".join(f"http://{n}:{self.port}" for n in names) + " {"
+            scheme = "https" if self.tls else "http"
+            return ", ".join(f"{scheme}://{n}:{self.port}" for n in names) + " {"
 
         cfg = re.sub(self.SITE, address, cfg, flags=re.M)
-        cfg = re.sub(r"^\s*tls internal\n", "", cfg, flags=re.M)
+        if not self.tls:
+            cfg = re.sub(r"^\s*tls internal\n", "", cfg, flags=re.M)
         cfg = cfg.replace("/var/log/caddy/access.log", str(self.access_log))
         cfg = cfg.replace("authentik:9000", f"127.0.0.1:{self.authentik.port}")
         for name, up in self.upstreams.items():

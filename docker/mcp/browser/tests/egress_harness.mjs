@@ -10,6 +10,9 @@
 //                                  an upstream proxy at 127.0.0.1:<port>
 //
 // The answer for slow.stubbed.invalid takes a second, announced on stderr.
+// Outside "real" the connect limit is 1 s, and a connection to port SILENT (9, a
+// site or the upstream proxy) never opens: it stands in for a host that drops
+// the connection attempt, as a site that does not react does.
 // Starts a stub HTTP server, a misbehaving raw server and the proxy on loopback
 // and prints one JSON line, {"proxy": <port>, "stub": <port>, "bad": <port>},
 // then runs until killed. The stub answers every request with JSON naming the
@@ -25,6 +28,13 @@ import { createEgressProxy } from '../egress-proxy.mjs';
 const mode = process.argv[2];
 const options = mode === 'real' ? {} : { isBlocked: (a) => a !== '127.0.0.1' };
 if (mode === 'chained') options.upstream = { host: '127.0.0.1', port: Number(process.argv[3]) };
+const SILENT = 9;
+if (mode !== 'real') {
+  options.connectTimeoutMs = 1000;
+  // A socket that is still connecting: what is written waits for a 'connect' that never comes.
+  const silent = () => Object.assign(new net.Socket(), { connecting: true });
+  options.connect = (port, host) => (port === SILENT ? silent() : net.connect(port, host));
+}
 
 // Only the proxy's own lookup (dns/promises) sees these. The real resolver does
 // not know the names, so a connection made by name instead of by the checked

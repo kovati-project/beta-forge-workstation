@@ -57,16 +57,24 @@ new name too. Otherwise the browser shows the same warning it shows for
 ```bash
 cd ~/share/src/beta-workstation      # the repo checkout on the host (see scripts/README.md, "Deployment model")
 git pull
+```
 
-# Optional: validate first, without touching the live config
-docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
-  < configs/caddy/Caddyfile.security
+Then check, save the old file, copy and reload, as one block: each line runs only if the one
+before it worked, so a file that fails the check is not copied.
 
+```bash
 # cp writes in place, so the single-file bind mount keeps working
 # (don't use sed -i or an editor that replaces the file: that breaks the mount).
-sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
-docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
+    < configs/caddy/Caddyfile.security &&
+  sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
+  sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
+
+If the reload fails, the running Caddy still serves the old config: **do not restart it** with
+the new file. [Changing the Caddyfile](caddy-subpaths.md#changing-the-caddyfile) says how to
+check the file and go back.
 
 A reload with a changed file closes every open WebSocket (Jupyter terminals, live views);
 uploads, downloads and streams go on

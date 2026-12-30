@@ -34,7 +34,9 @@ checked (see "How it was verified").
 
 Also fixed for every `/x/*` route: a bare `/x` now redirects to `/x/` (permanent).
 `/webui/...`, `/dify/...`, `/openhands/...` and `/langfuse/...` redirect to the new
-hostnames, keeping the rest of the path, so old bookmarks keep working. `https://ai.local/` goes to `https://webui.ai.local/`.
+hostnames, keeping the rest of the path, so old bookmarks keep working; so do the bare
+`/webui`, `/dify`, `/openhands` and `/langfuse`. All of these keep the query. `https://ai.local/`
+goes to `https://webui.ai.local/`.
 
 WebSockets: removed every `header_up -Upgrade`. It stripped the handshake header for
 loadout, n8n, Jupyter and Dify; `reverse_proxy` upgrades connections by itself.
@@ -333,6 +335,9 @@ for 90 s, then shows an empty `504`. Access stays refused, and recovers as soon 
 Authentik answers. `docker logs caddy` says `timeout awaiting response headers`; look at
 `docker logs authentik`. An app that is merely down gives an empty `502` at once.
 
+**HTTP versions.** HTTP/1.1 and HTTP/2. HTTP/3 is off (`protocols h1 h2`): only TCP 443 is
+published, so a browser could not reach it.
+
 **Stop and restart.** Caddy stops accepting connections, waits up to 5 s for open requests
 and exits, which cuts what is still running (uploads and streams included). It has to be
 below Docker's stop time (10 s).
@@ -358,7 +363,8 @@ own log (`docker logs caddy`) write `REDACTED` in place of:
   `Apikey`, `X-Api-Token`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Access-Token`,
   `Private-Token`, `X-Gitlab-Token`, `X-Webhook-Secret`, `X-Session-API-Key`,
   `X-App-Passport`, `X-Amz-Security-Token`, `Sec-WebSocket-Protocol` and the CSRF token
-  headers. Those with a `-` also when written with `_`, `Set-Cookie` aside.
+  headers. Those with a `-` also when written with `_` in place of every `-`, `Set-Cookie`
+  aside.
 * **Query and fragment values** of parameters named like a credential (`token`, `code`,
   `state`, `sign`, `key`, `api_key`, `password`, `session_id`, `sid`, `cookie`, `otp`,
   anything with `token` or `secret` in the name, ...), in any letter case.
@@ -380,6 +386,71 @@ Anything else is written as the client or the app sent it. A new credential head
 `(log_filter)`, a new parameter name in the first expression of `(log_redact_url)`, both at
 the top of `Caddyfile.security`. A new site gets `import access_log`, not a `log` block of its
 own. `loadout-manager/tests/test_caddy_log_fields.py` checks all of this with made-up values.
+
+## Changing the Caddyfile
+
+**Check the file before it is copied or reloaded.** A file Caddy cannot load does no harm
+while Caddy runs, but a Caddy that *starts* with it (a restart, a reboot, a recreated
+container) serves nothing: every site is down.
+
+`sudo bash scripts/deploy-phase13.sh` checks, saves the old file, copies and reloads (it skips
+the check, and says so, when the Caddy image is not on the machine). By hand, paste this from
+the checkout as one block: each line runs only if the one before it worked.
+
+```bash
+docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
+    < configs/caddy/Caddyfile.security &&
+  sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
+  sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+Use `cp`: `install`, `mv` and editors that replace the file leave the running container
+reading the old one.
+
+**The check fails:** nothing was changed. Fix the file and run the block again.
+
+**The reload fails:** the running Caddy still serves the old config, and its health check
+stays green. **Do not restart Caddy** (or reboot) while the file on disk is the one that
+failed. `Valid configuration` does not prove that a reload will work: the check does not open
+the ports, for one, so a port that something else holds shows only at the reload. See what is
+on disk, and which copies there are:
+
+```bash
+docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile   # what is on disk now
+ls /data/caddy/Caddyfile.bak.*                                                      # each named for when it was saved
+```
+
+Go back to the copy saved before your first try. **If the block was run again after a failed
+reload, the newer copies are failed files, and they pass the check too.** Put the name of the
+copy in the first line:
+
+```bash
+old='/data/caddy/Caddyfile.bak.<time>' &&
+  docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin < "$old" &&
+  sudo cp "$old" /data/caddy/Caddyfile &&
+  docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
+**Caddy is not running** (or restarts in a loop), so there is nothing to `docker exec` into.
+Check in a throwaway container of the same image, then keep what is on disk, copy and start,
+as one block. `new` is the file to put there: the checkout's, or a saved copy. If this follows a
+failed reload, use the copy from before your first try: the failed file passes the check.
+
+```bash
+new="$PWD/configs/caddy/Caddyfile.security"
+test -f "$new" &&
+  docker run --rm -v "$new:/etc/caddy/Caddyfile:ro" \
+      "$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)" \
+      caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile &&
+  sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
+  sudo cp "$new" /data/caddy/Caddyfile &&
+  docker restart caddy
+```
+
+If `docker restart` says there is no such container, it was removed. `sudo bash
+scripts/deploy-phase13.sh` creates it again, with the checkout's file. To start it on a saved
+copy that you just put there, use `docker compose -f docker/compose.caddy.yml up -d` instead.
 
 ## One-time host steps
 
@@ -413,11 +484,8 @@ Langfuse's `/api/public`) do not need step 2.
    Rollback: set it back to *Forward auth (single application)* with external host
    `https://ai.local`; then only the app subdomains stop working.
 
-3. **Caddy:**
-   ```bash
-   sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile     # cp keeps the bind-mounted inode
-   docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
-   ```
+3. **Caddy:** check, copy and reload as in [Changing the Caddyfile](#changing-the-caddyfile).
+   Do not copy a file that fails the check.
    A reload with a changed file closes every open WebSocket (Jupyter terminals, live
    views); uploads, downloads and streams go on. See [Time limits](#time-limits).
 

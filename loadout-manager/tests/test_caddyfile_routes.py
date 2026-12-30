@@ -3,7 +3,7 @@ FR-13 (#50): static checks on configs/caddy/Caddyfile.security and the apps' own
 base-path settings. CI's `caddy validate` proves the file parses; this proves the
 route table and each app's configuration still agree with each other:
 
-* every `handle /x/*` has a `redir /x /x/` (a bare /x used to 404),
+* every `handle /x/*` has a `redir /x /x/{?query}` (a bare /x used to 404),
 * no `header_up -Upgrade` (it strips the WebSocket handshake),
 * an app served under a prefix is configured for that prefix, and Caddy strips (or
   keeps) the prefix the way that app expects. Getting this wrong is silent until a
@@ -66,12 +66,12 @@ def test_route_table_was_parsed():
 
 @pytest.mark.parametrize("prefix", PATH_ROUTES)
 def test_bare_prefix_redirects_to_the_slash_form(prefix):
-    assert re.search(rf"^\tredir {prefix} {prefix}/ permanent$", CADDYFILE, re.M), prefix
+    assert re.search(rf"^\tredir {prefix} {prefix}/\{{\?query\}} permanent$", CADDYFILE, re.M), prefix
 
 
 @pytest.mark.parametrize("prefix,target", SUBDOMAIN_REDIRECTS.items())
 def test_apps_with_their_own_hostname_keep_old_links_working(prefix, target):
-    assert re.search(rf"^\tredir {prefix} {re.escape(target)}/$", CADDYFILE, re.M), prefix
+    assert re.search(rf"^\tredir {prefix} {re.escape(target)}/\{{\?query\}}$", CADDYFILE, re.M), prefix
     assert re.search(rf"^\thandle_path {prefix}/\* \{{\n\t\tredir {re.escape(target)}\{{uri\}}\n", CADDYFILE, re.M)
     assert f"\thandle {prefix}/*" not in CADDYFILE, "a proxied path route would shadow the redirect"
 

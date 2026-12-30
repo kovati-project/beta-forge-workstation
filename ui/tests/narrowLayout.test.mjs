@@ -61,6 +61,26 @@ test('tab strips scroll or wrap: the last tab of five or six is off a phone scre
   }
 });
 
+// "View alerts" (14 and 12 px high) and "Open ↗" (13 px) were hard to hit on a
+// phone. An inline link ignores min-height, so it needs a box of its own too.
+test('these small links are at least 24 px high on phones and tablets, and unchanged on a desktop', () => {
+  const links = [
+    ['components/AlertSummary.css', '.alert-summary-link'],
+    ['components/MonitorTiles.css', '.mt-link'],
+    ['components/AuthSection.css', '.open-link'],
+  ];
+  for (const [file, link] of links) {
+    for (const size of ['360', '390', '768x1024', '1024x768']) {
+      const given = style(file, link, size);
+      assert.ok(atLeast(given['min-height'], 24), `min-height of ${link} at ${size}`);
+      assert.ok(given.display && given.display !== 'inline', `${link} is not inline at ${size}`);
+    }
+    for (const size of DESKTOP) {
+      assert.equal(style(file, link, size)['min-height'], undefined, `${link} at ${size}`);
+    }
+  }
+});
+
 // Back and Skip beside the step left it too little room from 601 to 730 px: the
 // card started left of the screen.
 test('the setup wizard does not push the step off the screen', () => {
@@ -204,18 +224,12 @@ test('Admin users, API keys and auth logs are stacked where the columns do not f
   }
 });
 
-// Six tabs under each other filled most of a phone screen.
-test('the Admin tabs are one row that scrolls sideways on phones', () => {
+// Six tabs under each other filled most of a phone screen, and one row that
+// scrolled sideways showed at 390 px only a cut-off "OAuth2 App" of the three
+// tabs out of sight. They wrap onto a second line instead, as on Operations.
+test('the Admin tabs wrap onto a second line, not under each other', () => {
   const file = 'components/AdminPanel.css';
-  for (const size of ['320', '360', '390', '600']) {
-    const strip = style(file, '.admin-tabs', size);
-    assert.ok(SCROLLS.includes(strip['overflow-x']), size);
-    assert.equal(strip['flex-wrap'], 'nowrap', size);
-    assert.notEqual(strip['flex-direction'], 'column', size);
-    assert.equal(style(file, ':where(.admin-container) .tab', size)['flex-shrink'], '0', size);
-  }
-  // wider than a phone they wrap, so that none is out of sight
-  for (const size of ['601', '768x1024', '1024x768']) {
+  for (const size of ['320', '360', '390', '600', '601', '768x1024', '1024x768']) {
     const strip = style(file, '.admin-tabs', size);
     assert.ok(WRAPS.includes(strip['flex-wrap']), size);
     assert.notEqual(strip['flex-direction'], 'column', size);

@@ -71,8 +71,19 @@ def alerts(lm, monkeypatch, tmp_path):
     async def unreachable():
         return None
     monkeypatch.setattr(mod, "_fetch_alertmanager", unreachable)
+    # Nothing leaves the process: Alertmanager refuses, unless a test says otherwise (am).
+    import httpx
+    real = httpx.AsyncClient
 
-    yield SimpleNamespace(client=lm.client, activity=activity, mod=mod)
+    def answer_with(handler):
+        monkeypatch.setattr(mod.httpx, "AsyncClient", lambda *a, **k: real(
+            *a, transport=httpx.MockTransport(handler), **k))
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+    answer_with(refuse)
+
+    yield SimpleNamespace(client=lm.client, activity=activity, mod=mod, answer_with=answer_with)
     activity.activity_log.clear()
 
 
@@ -813,3 +824,301 @@ def test_while_saving_fails_the_oldest_remembered_notification_is_forgotten_firs
         post(gpu)
     # "0" repeated before "2" came, so "1" was the oldest and was forgotten
     assert [s["alerts"][0]["labels"]["gpu"] for s in unsaved.sent] == ["0", "1", "2", "1"]
+
+
+# ── a firing delivery that arrives after the resolve (alert-late-firing) ─────
+#
+# The same fingerprint and start as a record already resolved is either a late
+# delivery (Alertmanager's retry after a 503) or the same alert firing again
+# (Alertmanager resolved it when Prometheus fell silent, and Prometheus sent it
+# again: same start). The webhook asks Alertmanager which.
+
+FUTURE = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture
+def am(alerts):
+    """Alertmanager's GET /api/v2/alerts, as the test sets it: "active" (holds
+    GPU 0 firing), "inactive" (holds nothing, or only GPU 0 resolved), or "down".
+    Every request is kept."""
+    import httpx
+    state = SimpleNamespace(mode="inactive", asked=[])
+
+    def handler(request):
+        state.asked.append(request)
+        if state.mode == "down":
+            raise httpx.ConnectError("refused", request=request)
+        if state.mode == "active":
+            alert = _alert("firing")
+            return httpx.Response(200, json=[{**alert, "endsAt": FUTURE, "status": {
+                "state": "active", "silencedBy": [], "inhibitedBy": []}}])
+        # resolved and not yet forgotten: no longer active
+        return httpx.Response(200, json=[{**_alert("firing"), "endsAt": ENDS}])
+
+    alerts.answer_with(handler)
+    return state
+
+
+def _sent(alerts, monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts.mod.notify, "schedule", sent.append)
+    return sent
+
+
+def _statuses(sent):
+    return [s["status"] for s in sent]
+
+
+def test_a_late_firing_delivery_does_not_reopen_a_resolved_alert(alerts, am):
+    """Alertmanager retries an older firing notification after a 503, and it
+    lands after the resolve: the alert has still ended (note A10 in #1031)."""
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    assert am.asked == []                       # nothing to ask about until then
+    _post_ok(alerts, _alert("firing"))
+    assert len(am.asked) == 1 and am.asked[0].url.path == "/api/v2/alerts"
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == (
+        "resolved", f"{DAY}T10:05:30.500000Z", 330)
+    assert json.loads(alerts.mod.ALERT_HISTORY_PATH.read_text())["alerts"][0]["status"] == \
+        "resolved"
+    # not shown as firing while Alertmanager cannot be reached
+    assert alerts.client.get("/api/alerts").json() == []
+    # and no second "firing" in the activity feed
+    details = [e["detail"] for e in alerts.activity.activity_log]
+    assert sum("firing" in d for d in details) == 1 and sum("resolved" in d for d in details) == 1
+
+
+def test_a_late_firing_delivery_leaves_when_the_resolved_alert_was_last_seen(
+        alerts, am, monkeypatch):
+    """last_seen ages a record out of the history; a stale delivery is not a sighting."""
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    [before] = _history(alerts)
+    later = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+    monkeypatch.setattr(alerts.mod, "datetime", Clock)
+    _post_ok(alerts, _alert("firing"))
+    [after] = _history(alerts)
+    assert after == before
+
+
+def test_a_resolve_that_arrives_before_the_firing_stays_resolved(alerts, am):
+    """A new alert whose firing notification was delayed past its resolve."""
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == (
+        "resolved", f"{DAY}T10:05:30.500000Z", 330)
+    assert alerts.client.get("/api/alerts").json() == []
+
+
+def test_the_same_alert_firing_again_with_a_later_start_gets_a_new_record(alerts, am):
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    again = {**_alert("firing"), "startsAt": f"{DAY}T11:00:00Z"}
+    _post_ok(alerts, again)
+    assert am.asked == []                       # a new start needs no asking
+    _post_ok(alerts, _alert("firing"))          # the old one's late firing, after all that
+    records = _history(alerts)                  # newest first
+    assert [(r["status"], r["fired_at"], r["resolved_at"], r["duration"]) for r in records] == [
+        ("firing", f"{DAY}T11:00:00Z", None, None),
+        ("resolved", f"{DAY}T10:00:00.123456Z", f"{DAY}T10:05:30.500000Z", 330)]
+    assert [a["starts_at"] for a in alerts.client.get("/api/alerts").json()] == [
+        f"{DAY}T11:00:00Z"]
+
+
+def test_a_repeated_resolve_still_updates_the_record(alerts, am):
+    """Only a firing delivery is in question; a resolve sent again is recorded as before."""
+    later = f"{DAY}T10:06:00Z"
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("resolved", ends=later))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"]) == ("resolved", later)
+    assert am.asked == []
+
+
+def test_a_late_firing_delivery_is_not_passed_on(alerts, am, monkeypatch):
+    """Its resolve has gone out already; "FIRING" after it would say it fired again."""
+    sent = _sent(alerts, monkeypatch)
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    assert _statuses(sent) == ["firing", "resolved"]
+    # one with news in it goes out without the late alert
+    mixed = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
+    r = alerts.client.post("/api/alerts/webhook", json=mixed)
+    assert r.status_code == 200 and r.json()["recorded"] == 2
+    assert len(sent) == 3 and [a["fingerprint"] for a in sent[2]["alerts"]] == ["fp-gpu1"]
+    assert sent[2]["status"] == "firing"
+    assert sorted(r["status"] for r in _history(alerts)) == ["firing", "resolved"]
+    # the notification's status follows what is left in it
+    gone = {**_alert("resolved", gpu="1"), "endsAt": ENDS}
+    _post_ok(alerts, {**_alert("firing", gpu="0")})
+    r = alerts.client.post("/api/alerts/webhook",
+                           json=_payload("firing", [_alert("firing", gpu="0"), gone]))
+    assert r.status_code == 200
+    assert sent[-1]["status"] == "resolved"
+    assert [a["fingerprint"] for a in sent[-1]["alerts"]] == ["fp-gpu1"]
+
+
+def test_after_a_restart_a_late_firing_delivery_is_told_from_the_file(alerts, am, monkeypatch):
+    sent = _sent(alerts, monkeypatch)
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    monkeypatch.setattr(alerts.mod, "_history", {})
+    monkeypatch.setattr(alerts.mod, "_loaded", False)
+    _post_ok(alerts, _alert("firing"))
+    assert _statuses(sent) == ["firing", "resolved"]
+    assert [r["status"] for r in _history(alerts)] == ["resolved"]
+
+
+# The four messages a real Alertmanager 0.35.1 sent when Prometheus fell silent
+# for longer than the alert's endsAt and then sent it again (review of #1042):
+# firing, resolved, firing, firing (a repeat), all with the same startsAt.
+_FOUR = [("firing", "0001-01-01T00:00:00Z"), ("resolved", ENDS),
+         ("firing", "0001-01-01T00:00:00Z"), ("firing", "0001-01-01T00:00:00Z")]
+
+
+@pytest.mark.parametrize("mode, sent_after", [
+    ("active", ["firing", "resolved", "firing", "firing"]),
+    ("down", ["firing", "resolved", "firing", "firing"]),       # a spare "firing" over a lost one
+    ("inactive", ["firing", "resolved"]),
+])
+def test_the_same_start_after_a_resolve_is_asked_of_alertmanager(alerts, am, monkeypatch,
+                                                                  mode, sent_after):
+    am.mode = mode
+    sent = _sent(alerts, monkeypatch)
+    for status, ends in _FOUR:
+        _post_ok(alerts, _alert(status, ends=ends))
+    assert _statuses(sent) == sent_after
+    [rec] = _history(alerts)
+    active = alerts.client.get("/api/alerts").json()            # from the history
+    details = [e["detail"] for e in alerts.activity.activity_log]
+    if mode == "inactive":
+        assert (rec["status"], rec["resolved_at"], rec["duration"]) == (
+            "resolved", f"{DAY}T10:05:30.500000Z", 330)
+        assert active == [] and sum("firing" in d for d in details) == 1
+        assert len(am.asked) == 2               # each late delivery asks
+    else:
+        # reopened, its old end cleared (not A10's "firing" with an end)
+        assert (rec["status"], rec["resolved_at"], rec["duration"]) == ("firing", None, None)
+        assert rec["fired_at"] == f"{DAY}T10:00:00.123456Z"
+        assert [a["name"] for a in active] == ["GPUHighTemp"]
+        assert sum("firing" in d for d in details) == 2
+        assert len(am.asked) == 1               # once reopened, the repeat is a plain repeat
+        # and when it is resolved again, it is resolved with its end
+        _post_ok(alerts, _alert("resolved", ends=f"{DAY}T10:20:00Z"))
+        [rec] = _history(alerts)
+        assert (rec["status"], rec["duration"]) == ("resolved", 20 * 60 - 1)  # from 10:00:00.12
+
+
+@pytest.mark.parametrize("mode, sent_after", [
+    ("active", ["firing", "resolved", "firing"]),
+    ("down", ["firing", "resolved", "firing"]),
+    ("inactive", ["firing", "resolved"]),
+])
+def test_while_saving_fails_the_same_start_after_a_resolve(alerts, am, unsaved, mode, sent_after):
+    """The repeat limit (#1005, #1023) still holds back the repeat; but the
+    reopening firing is news, not a retry of the first, though it looks the same."""
+    am.mode = mode
+    for status, ends in _FOUR:
+        unsaved.post(_payload(status, [_hot(status, 90, ends=ends)]), after=5 * 60)
+    assert _statuses(unsaved.sent) == sent_after
+    [rec] = alerts.mod.history()
+    assert rec["status"] == ("resolved" if mode == "inactive" else "firing")
+
+
+def test_alertmanager_is_asked_briefly(alerts, am):
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    timeout = am.asked[0].extensions["timeout"]
+    assert 0 < max(t for t in timeout.values() if t) <= 5
+
+
+@pytest.mark.parametrize("answer", [
+    (500, []), (200, "not a list"), (200, [{"labels": "not a map"}]), (200, [1]),
+    (200, {}), (200, {"alerts": []}), (200, None)])
+def test_an_odd_answer_from_alertmanager_counts_as_none(alerts, am, monkeypatch, answer):
+    """Taken as firing, like no answer at all; an empty object is no "none active"."""
+    import httpx
+    sent = _sent(alerts, monkeypatch)
+    alerts.answer_with(lambda r: httpx.Response(answer[0], json=answer[1]))
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    _post_ok(alerts, _alert("firing"))
+    [rec] = _history(alerts)
+    assert (rec["status"], rec["resolved_at"], rec["duration"]) == ("firing", None, None)
+    assert _statuses(sent) == ["firing", "resolved", "firing"]
+
+
+def test_an_answer_that_trickles_in_is_cut_off_after_the_limit(alerts, am, monkeypatch):
+    """httpx's timeout is per read; the limit is for the whole request. An answer
+    that would take about 12 s, a piece every 0.3 s, is no answer after 2 s."""
+    import asyncio
+    import time
+    import httpx
+    sent = _sent(alerts, monkeypatch)
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"["
+            for _ in range(40):
+                await asyncio.sleep(0.3)
+                yield b" "
+            yield b"]"                          # "none active", had it been waited for
+    alerts.answer_with(lambda r: httpx.Response(200, stream=Trickle()))
+    _post_ok(alerts, _alert("firing"))
+    _post_ok(alerts, _alert("resolved", ends=ENDS))
+    began = time.monotonic()
+    _post_ok(alerts, _alert("firing"))
+    took = time.monotonic() - began
+    assert alerts.mod.ACTIVE_CHECK_SECONDS * 0.9 <= took < alerts.mod.ACTIVE_CHECK_SECONDS + 3
+    assert [r["status"] for r in _history(alerts)] == ["firing"]
+    assert _statuses(sent) == ["firing", "resolved", "firing"]
+
+
+def test_an_alert_held_active_is_found_by_its_labels_without_a_fingerprint(alerts, am):
+    """A notification without fingerprints is matched by the label hash."""
+    am.mode = "active"
+    bare = [{k: v for k, v in a.items() if k != "fingerprint"} for a in (
+        _alert("firing"), _alert("resolved", ends=ENDS), _alert("firing"))]
+    for a in bare:
+        _post_ok(alerts, a)
+    assert [r["status"] for r in _history(alerts)] == ["firing"]
+
+
+def test_a_late_firing_in_a_mixed_delivery_leaves_a_waiting_resolve_alone(alerts, am, monkeypatch):
+    """With #1053 a message a channel did not take waits in api/alert_queue.py,
+    and a newer message about an alert replaces it. A late firing is no newer
+    news: the "resolved" that waits is still sent, the late firing is not, and
+    the other alert in the same delivery is."""
+    from api import alert_queue, notify
+    monkeypatch.setenv("ALERT_WEBHOOK_URL", "https://hooks.example.org/in")
+    monkeypatch.setattr(alert_queue, "ALERT_QUEUE_PATH", alerts.mod.ALERT_HISTORY_PATH.with_name(
+        "alert-queue.json"))
+    monkeypatch.setattr(alert_queue, "_waiting", [])
+    monkeypatch.setattr(alert_queue, "_loaded", False)
+    monkeypatch.setattr(alert_queue, "_superseded", set())
+    monkeypatch.setattr(notify, "_start_workers", lambda: None)     # the channel is down
+
+    def waiting():
+        return [[(a["fingerprint"], a["status"]) for a in m.alerts]
+                for m in alert_queue.waiting("webhook")]
+
+    _post_ok(alerts, _alert("firing", gpu="0"))
+    _post_ok(alerts, _alert("resolved", gpu="0", ends=ENDS))
+    assert waiting() == [[("fp-gpu0", "resolved")]]     # the firing was replaced by its end
+
+    mixed = _payload("firing", [_alert("firing", gpu="0"), _alert("firing", gpu="1")])
+    r = alerts.client.post("/api/alerts/webhook", json=mixed)
+    assert r.status_code == 200, r.text
+    assert waiting() == [[("fp-gpu0", "resolved")], [("fp-gpu1", "firing")]]
+    assert {r["fingerprint"]: r["status"] for r in _history(alerts)} == {
+        "fp-gpu0": "resolved", "fp-gpu1": "firing"}
