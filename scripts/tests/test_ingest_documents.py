@@ -12,10 +12,15 @@ import importlib.util
 import io
 import json
 import os
+import queue
 import re
 import signal
+import subprocess
 import sys
 import tempfile
+import threading
+import time
+import tracemalloc
 import types
 import unicodedata
 import unittest
@@ -562,15 +567,15 @@ class IngestTest(unittest.TestCase):
         signal.setitimer(signal.ITIMER_REAL, seconds, 1)  # again, if it blocks again
 
     def test_unexpected_error_fails_that_file_only_and_names_it(self):
-        real = self.ingest.chunk_text
+        real = self.ingest.point_id
 
-        def chunk(text):
-            if text == "big":
+        def point_id(source, chunk_index):
+            if source.endswith("a.md"):
                 raise MemoryError
-            return real(text)
+            return real(source, chunk_index)
 
         bad, good = self.write("a.md", "big"), self.write("b.md", "fine")
-        with mock.patch.object(self.ingest, "chunk_text", chunk):
+        with mock.patch.object(self.ingest, "point_id", point_id):
             rc, out = self.run_main(bad, good)
         self.assertEqual(rc, 1, out)
         self.assertIn(f"ERROR {bad}: MemoryError", out)
@@ -919,8 +924,10 @@ class IngestTest(unittest.TestCase):
             path = self.chunked("a.md", 5, "old")
             self.run_main(path)
             self.chunked("a.md", 3, "new")
-            with patch, self.assertRaises(KeyboardInterrupt):
-                self.run_main(path)
+            with patch:
+                rc, out = self.run_main(path)
+            self.assertEqual(rc, 130, out)
+            self.assertIn(f"While ingesting {path}: it may be stored only in part", out)
             left = self.versions()
             if cut != "before the delete":  # from the second write on, nothing old is left
                 self.assertEqual(set(left.values()), {"new"}, left)
@@ -1219,6 +1226,274 @@ class IngestTest(unittest.TestCase):
         rc, out = self.run_directories("research")
         self.assertEqual(rc, 0, out)
         self.assertIn("Skipped without reading: 3 (", out)
+
+
+    # Limits
+
+    def pages_pdf(self, pages, words=10):
+        """pypdf with a PDF of this many pages; returns it and the pages read so far."""
+        read = []
+
+        def page(n):
+            def extract_text():
+                read.append(n)
+                return " ".join(f"p{n}w{i}" for i in range(words))
+            return Obj(extract_text=extract_text)
+
+        module = types.ModuleType("pypdf")
+        module.PdfReader = lambda data: Obj(pages=[page(n) for n in range(pages)])
+        return module, read
+
+    def test_file_over_the_size_limit_is_passed_over_and_keeps_its_old_version(self):
+        path = self.chunked("a.md", 2, "old")
+        self.run_main(path)
+        self.write("a.md", "new " * 300_000)  # 1.2 MB
+        sent = self.server()
+        rc, out = self.run_main(path, "--max-file-mb", "1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"SKIP {path}: 1.1 MB, more than --max-file-mb 1; not read on, "
+                      "any earlier version of it was left as it was", out)
+        self.assertEqual(sent, [])
+        self.assertEqual(self.versions(), {0: "old", 1: "old"})
+        rc, out = self.run_main(path, "--max-file-mb", "0")  # no limit
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(set(self.versions().values()), {"new"})
+
+    def test_pdf_of_too_many_pages_is_not_read(self):
+        pypdf, read = self.pages_pdf(5)
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(path, "--max-pages", "4")
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"SKIP {path}: 5 pages, more than --max-pages 4", out)
+            self.assertEqual(read, [])
+            self.assertEqual(self.store.count("documents"), 0)
+            rc, out = self.run_main(path, "--max-pages", "5")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read, [0, 1, 2, 3, 4])
+
+    def test_text_of_too_many_chunks_is_not_embedded(self):
+        path = self.chunked("a.md", 3, "new")
+        sent = self.server()
+        rc, out = self.run_main(path, "--max-chunks", "2")
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"SKIP {path}: more than 2 chunks, the limit of --max-chunks", out)
+        self.assertIn("ERROR: 1 of 1 file(s) not ingested", out)
+        self.assertEqual(sent, [])
+        rc, out = self.run_main(path, "--max-chunks", "3")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(sent), 3)
+
+    def test_pdf_is_read_only_until_it_is_over_the_chunk_limit(self):
+        pypdf, read = self.pages_pdf(1000, words=448)  # about a chunk a page
+        sent = self.server()
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(self.write("a.pdf", "%PDF-1.7"), "--max-chunks", "5")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("more than 5 chunks", out)
+        self.assertLess(len(read), 10)
+        self.assertEqual(sent, [])
+
+    def test_limits_have_defaults_and_refuse_bad_values(self):
+        args = self.ingest.parse_args([])
+        self.assertEqual((args.max_file_mb, args.max_pages, args.max_chunks),
+                         (self.ingest.MAX_FILE_MB, self.ingest.MAX_PAGES, self.ingest.MAX_CHUNKS))
+        self.assertGreater(min(args.max_file_mb, args.max_pages, args.max_chunks), 0)
+        with mock.patch.object(self.ingest, "MAX_CHUNKS", 2):
+            rc, out = self.run_main(self.chunked("a.md", 3, "new"))
+        self.assertIn("more than 2 chunks", out)
+        for option in ("--max-file-mb", "--max-pages", "--max-chunks"):
+            for bad in ("-1", "x"):
+                rc, out = self.run_main("a.md", option, bad)
+                self.assertEqual(rc, 2, out)
+
+    def test_directory_run_passes_over_files_over_a_limit_and_says_so(self):
+        (self.dir / "research").mkdir()
+        self.chunked("research/big.md", 3, "big")
+        self.write("research/small.md", "small")
+        with mock.patch.object(self.ingest, "MAX_CHUNKS", 2):
+            rc, out = self.run_directories("research")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("SKIP ", out)
+        self.assertIn("Skipped for a limit: 1 (see the SKIP lines above)", out)
+        self.assertEqual(self.texts("research"), ["small"])
+
+    def test_memory_stays_a_few_times_the_file_size(self):
+        size = 4 * 1024 * 1024
+        words = self.dir / "words.txt"
+        with open(words, "w") as f:
+            f.write(" ".join(f"w{i}" for i in range(size // 8)).ljust(size))
+        line = self.write("line.txt", "x" * size)  # one word, cut into pieces
+        written = []
+        # Qdrant and a model hold the points and vectors elsewhere.
+        small = response({"data": [{"embedding": [0.0] * 8}]})
+        with mock.patch.object(self.store, "upsert", lambda collection_name, points:
+                               written.append(len(points))), \
+                mock.patch.object(self.ingest.requests, "post", lambda *a, **k: small):
+            for path in (str(words), line):
+                written.clear()
+                tracemalloc.start()
+                try:
+                    rc, out = self.run_main(path, "--max-chunks", "0")
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                self.assertEqual(rc, 0, out)
+                self.assertGreater(sum(written), 500)
+                self.assertLess(peak, 5 * size, f"{path}: {peak / size:.1f} times the size")
+
+    def test_chunks_are_the_same_when_words_are_split_in_parts(self):
+        text = " ".join(f"w{i}" + "x" * (i % 7) for i in range(3000)) + " " + "y" * 9000
+        whole = self.ingest.chunk_text(text)
+        with mock.patch.object(self.ingest, "WORDS_AT_ONCE", 5):
+            self.assertEqual(self.ingest.chunk_text(text), whole)
+            parts = [text[:5000], text[5000:12000], text[12000:]]
+            self.assertEqual(list(self.ingest.iter_chunks(parts)),
+                             self.ingest.chunk_text("\n".join(parts)))
+
+    # Encrypted PDFs
+
+    def test_pdf_with_aes_says_to_install_cryptography(self):
+        class DependencyError(Exception):  # pypdf.errors.DependencyError
+            pass
+
+        missing = DependencyError("cryptography>=3.1 is required for AES algorithm")
+        at_open = types.ModuleType("pypdf")
+        at_open.PdfReader = mock.Mock(side_effect=missing)
+        at_page = types.ModuleType("pypdf")
+
+        def extract_text():
+            raise missing
+
+        at_page.PdfReader = lambda data: Obj(pages=[Obj(extract_text=extract_text)])
+        for pypdf in (at_open, at_page):
+            path = self.write("a.pdf", "%PDF-1.7")
+            with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+                rc, out = self.run_main(path, self.write("b.md", "other"))
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"ERROR {path}: the PDF is encrypted (AES), and reading it needs "
+                          "the cryptography package. Install it with:", out)
+            self.assertIn("pip install requests qdrant-client pypdf cryptography", out)
+            self.assertEqual(self.texts(), ["other"])
+
+    def test_pdf_with_a_password_says_so(self):
+        class FileNotDecryptedError(Exception):  # pypdf.errors.FileNotDecryptedError
+            pass
+
+        pypdf = types.ModuleType("pypdf")
+        pypdf.PdfReader = mock.Mock(side_effect=FileNotDecryptedError("File has not been decrypted"))
+        path = self.write("a.pdf", "%PDF-1.7")
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(path)
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"ERROR {path}: the PDF needs a password to open", out)
+
+    def test_install_instructions_include_cryptography(self):
+        root = SCRIPT.parents[1]
+        for name in ("scripts/README.md", "scripts/deploy-phase09.sh",
+                     "scripts/validate-phase09.sh", "plan/deployment/phase09-storage-rag.md"):
+            text = (root / name).read_text(encoding="utf-8")
+            self.assertIn("requests qdrant-client pypdf cryptography", text, name)
+        self.assertIn("pypdf cryptography", self.ingest.INSTALL_HINT)
+
+    # Stopping and output
+
+    def test_ctrl_c_prints_a_short_summary(self):
+        real = self.ingest.get_embedding
+
+        def embed(text):
+            if text == "second":
+                raise KeyboardInterrupt
+            return real(text)
+
+        first, second = self.write("a.md", "first"), self.write("b.md", "second")
+        before = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(self.ingest, "get_embedding", embed):
+            rc, out = self.run_main(first, second, self.write("c.md", "third"))
+        self.assertEqual(rc, 130, out)
+        self.assertIn("=== Stopped by Ctrl-C ===", out)
+        self.assertIn(f"While ingesting {second}: it may be stored only in part", out)
+        self.assertIn("Before that: 1 file(s) ingested (1 chunks), 0 failed, 0 skipped.", out)
+        self.assertIn("Run the same command again to finish.", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(self.texts(), ["first"])
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_sigterm_prints_a_short_summary(self):
+        real = self.ingest.get_embedding
+
+        def embed(text):
+            if text == "second":
+                signal.raise_signal(signal.SIGTERM)
+            return real(text)
+
+        first, second = self.write("a.md", "first"), self.write("b.md", "second")
+        with mock.patch.object(self.ingest, "get_embedding", embed):
+            rc, out = self.run_main(first, second)
+        self.assertEqual(rc, 143, out)
+        self.assertIn("=== Stopped by SIGTERM ===", out)
+        self.assertIn(f"While ingesting {second}", out)
+        self.assertIn("Before that: 1 file(s) ingested (1 chunks), 0 failed, 0 skipped.", out)
+        self.assertNotIn("Traceback", out)
+
+    def test_ctrl_c_before_any_file_says_nothing_was_ingested(self):
+        with mock.patch.object(self.ingest.requests, "get", side_effect=KeyboardInterrupt):
+            rc, out = self.run_main(self.write("a.md", "first"))
+        self.assertEqual(rc, 130, out)
+        self.assertIn("Nothing was ingested.", out)
+
+    CHILD = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+ingest = t.load(t.Store())
+def post(url, json, timeout):
+    if json["input"][0] == "slow":
+        Path(sys.argv[2]).touch()
+        time.sleep(60)
+    return t.fake_post(url, json, timeout)
+ingest.requests.post = post
+ingest.main(sys.argv[3:])
+"""
+
+    def test_output_comes_line_by_line_through_a_pipe_and_a_stop_is_summed_up(self):
+        first, slow = self.write("a.md", "first"), self.write("b.md", "slow")
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        for sig, rc, why in ((signal.SIGTERM, 143, "SIGTERM"), (signal.SIGINT, 130, "Ctrl-C")):
+            waiting = self.dir / f"waiting-{why}"
+            proc = subprocess.Popen(
+                [sys.executable, "-c", self.CHILD, str(SCRIPT.parent / "tests"), str(waiting),
+                 first, slow],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            self.addCleanup(proc.kill)
+            lines = queue.Queue()
+
+            def read(proc=proc, lines=lines):
+                for line in proc.stdout:
+                    lines.put(line)
+
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            seen = []
+            deadline = time.monotonic() + 30
+            while not any("a.md: 1 chunks" in x for x in seen):  # while the run goes on
+                try:
+                    seen.append(lines.get(timeout=max(deadline - time.monotonic(), 0.01)))
+                except queue.Empty:
+                    self.fail(f"no output through the pipe while it ran: {seen}")
+            while not waiting.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            proc.send_signal(sig)
+            self.assertEqual(proc.wait(timeout=30), rc)
+            reader.join(timeout=10)
+            while not lines.empty():
+                seen.append(lines.get())
+            out = "".join(seen)
+            self.assertIn(f"=== Stopped by {why} ===", out)
+            self.assertIn(f"While ingesting {slow}", out)
+            self.assertIn("Before that: 1 file(s) ingested (1 chunks)", out)
+            self.assertNotIn("Traceback", out)
 
 
 if __name__ == "__main__":

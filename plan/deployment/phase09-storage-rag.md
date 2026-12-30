@@ -101,7 +101,7 @@ ssh kasemo@10.10.10.2 -t "sudo chown -R kasemo:kasemo /data/documents/{research,
 Then place documents in `/data/documents/{research,code,security}` and run:
 
 ```bash
-ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && ~/.local/share/beta-forge/ingest-venv/bin/pip install -q requests qdrant-client pypdf"
+ssh kasemo@10.10.10.2 "python3 -m venv ~/.local/share/beta-forge/ingest-venv && ~/.local/share/beta-forge/ingest-venv/bin/pip install -q requests qdrant-client pypdf cryptography"
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && ~/.local/share/beta-forge/ingest-venv/bin/python scripts/ingest-documents.py"
 ```
 
@@ -114,6 +114,10 @@ Text files must be UTF-8 (with or without BOM) or UTF-16 with a BOM; an HTML pag
 Without file names the script reads only regular files that resolve inside their directory. It prints a `SKIP` line for a pipe or device, for a link that leads outside the directory and for a linked subfolder (not followed); these do not change the exit status, and the summary at the end says how many there were. To ingest a file that is elsewhere, name it on the command line: there a link may lead anywhere.
 
 The script exits 1 if a file or folder could not be ingested (it goes on with the others), or if none of the three directories exists. Empty directories, and files without text, are not errors.
+
+Each file has limits: at most 100 MB (`--max-file-mb`), a PDF at most 2000 pages (`--max-pages`), and at most 5000 chunks (`--max-chunks`, about 2.3 million words). A file over a limit gets a `SKIP` line that names the limit, is not embedded and keeps its earlier version; in a directory run it does not change the exit status, and the summary counts it. To ingest it, raise the limit or give 0 for none, for example `ingest-documents.py --max-chunks 20000`. The pip line above includes `cryptography`, which pypdf needs for PDFs encrypted with AES, also those that open without a password.
+
+The output comes line by line, also through `ssh` as above, so you can follow the run. Ctrl-C (or SIGTERM) stops it with a short summary: the files done, the file it was on, which may be incomplete until you run again, and exit 130 (143 for SIGTERM). Running the same command again finishes the work.
 
 To ingest single files, into the `documents` collection unless `--collection` says otherwise:
 ```bash
