@@ -192,10 +192,17 @@ def test_the_task_list_and_a_task_are_redacted(client):
     assert client.ov.store.task(tid)["task"] == task  # stored as submitted: the agent gets it so
 
 
-def test_the_task_list_reads_only_the_start_of_each_task(client):
-    tid = client.post("/tasks", json={"task": "y" * 20_000}, headers=AUTH).json()["id"]
-    assert len(client.ov.store.tasks()[0]["task"]) == 4000 and client.ov.store.task(tid)["task"] == "y" * 20_000
-    assert client.get("/tasks", headers=AUTH).json()[0]["task"] == "y" * 120
+@pytest.mark.parametrize("before", [6, 9, 12, 15])
+def test_the_task_list_shortens_a_task_only_after_it_was_masked(client, before):
+    """The second value stands across position 4000 of the task, `before` characters of it
+    before that position."""
+    fake, url = "Zx9" * 8, "https://me:"
+    start = "token=" + "x" * 3900 + " see "
+    task = start + "y" * (4000 - len(start) - len(url) - before - 1) + f" {url}{fake}@host.example/repo"
+    assert task[:4000].endswith(url + fake[:before])
+    client.post("/tasks", json={"task": task}, headers=AUTH)
+    listed = client.get("/tasks", headers=AUTH).json()[0]["task"]
+    assert "Zx9" not in listed and f"{url}[redacted]@" in listed and len(listed) <= 120
 
 
 def test_an_openhands_error_is_redacted(client):

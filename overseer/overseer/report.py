@@ -48,8 +48,8 @@ def shorten(text: str, limit: int) -> str:
 
 
 def file_line(change: dict) -> str:
-    # one line each, whatever characters a file name holds
-    return redact(one_line(f"{change.get('status', '?')} {change.get('path', '')}"))
+    # One line each, whatever characters a file name holds; masked before that too
+    return redact(one_line(f"{change.get('status', '?')} {redact(change.get('path', ''))}"))
 
 
 def file_list(files: list[dict]) -> list[str]:
@@ -70,14 +70,45 @@ def _block(shown: str, text: str) -> str:
     return f"\n## {shown}\n```diff\n{text}\n```"
 
 
+class _Line(str):
+    """A line of one side of a diff: printed as this string, which is masked, and compared
+    as the file has it, so that a change of a masked value still shows."""
+
+    def __new__(cls, masked: str, held: str):
+        line = super().__new__(cls, masked)
+        line.held = held
+        return line
+
+    def __eq__(self, other):
+        return self.held == other.held
+
+    def __ne__(self, other):
+        return self.held != other.held
+
+    def __hash__(self):
+        return hash(self.held)
+
+
+def _masked_lines(side: str) -> list[str]:
+    """The lines of one side, masked while it is whole, before the diff is made."""
+    # Behind a line of its own: some masks want a blank before the first word of a line
+    held, masked = side.splitlines(keepends=True), redact("\n" + side)[1:].splitlines(keepends=True)
+    if len(masked) != len(held):  # a mask took a line break: compare what is printed
+        held = masked
+    return list(map(_Line, masked, held))
+
+
 def _diff_text(diff: dict, shown: str) -> str:
     original, modified = diff.get("original") or "", diff.get("modified") or ""
     if len(original) + len(modified) > DIFF_SOURCE_CHARS:
         return "(too large to compare here)"
     original, modified = mask_private_keys(original, modified)
-    return redact("".join(difflib.unified_diff(
-        original.splitlines(keepends=True), modified.splitlines(keepends=True),
-        fromfile=f"a/{shown}", tofile=f"b/{shown}")))
+    old, new = _masked_lines(original), _masked_lines(modified)
+    # An unchanged line is printed from the old side: masked too if only the new side masks it
+    for i, j, size in difflib.SequenceMatcher(None, old, new).get_matching_blocks():
+        old[i:i + size] = [b if str(a) == a.held else a for a, b in zip(old[i:i + size], new[j:j + size])]
+    # Not masked again as a diff: a second pass takes what stands right behind a mask
+    return "".join(difflib.unified_diff(old, new, fromfile=f"a/{shown}", tofile=f"b/{shown}"))
 
 
 async def read_changes(oh, got: Changes) -> None:
@@ -96,7 +127,7 @@ async def read_changes(oh, got: Changes) -> None:
     for change in files:
         try:
             path = change.get("path", "")  # as OpenHands knows it: for git_diff only
-            shown = shorten(redact(one_line(path)), NAME_CHARS)
+            shown = shorten(redact(one_line(redact(path))), NAME_CHARS)
             diff = await oh.git_diff(got.cid, path)
             if len(diff.get("original") or "") + len(diff.get("modified") or "") > DIFF_THREAD_CHARS:
                 text = await asyncio.to_thread(_diff_text, diff, shown)  # the time limit holds meanwhile
@@ -144,7 +175,7 @@ def compose(tid: str, status: str, reason: str, task: dict, records: list[dict],
              "", "## Steers", f"{task['steers']} of {max_steers} sent"]
     # What was decided; one that hit the limit or did not get through is not among those sent.
     steers = [r for r in ours if r["action"] == "steer"]
-    parts += [f"- decided: {one_line(redact(r['reason']))[:300]}" for r in steers[-REPORT_STEERS:]]
+    parts += [f"- decided: {shorten(one_line(redact(r['reason'])), 300)}" for r in steers[-REPORT_STEERS:]]
     parts += ["", "## Flagged commands"]
     if flagged is None:
         parts.append("(could not be read: the run ended before its events were read)")

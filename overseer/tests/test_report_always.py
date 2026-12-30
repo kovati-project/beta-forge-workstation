@@ -8,6 +8,7 @@ import pytest
 
 from overseer import runner
 from overseer.openhands import OpenHands
+from overseer.report import Changes, _diff_text, compose, file_line, read_changes
 from overseer.runner import START_KEY, UNSTOPPED_KEY
 from overseer.supervisor import ReviewInput, SupervisorError, render_review
 
@@ -884,3 +885,96 @@ async def test_thousands_of_empty_diffs_do_not_fill_the_report_with_headings(har
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)
     assert len(t["report"]) < LIMIT and "(diffs truncated at 40000 characters)" in t["report"]
+
+
+# ── masked first, shortened afterwards ──────────────────────────────────────
+
+FAKE = "Zx9" * 8
+
+
+@pytest.mark.parametrize("between", [0, 1, 2, 3])
+@pytest.mark.parametrize("form", ["yaml-block", "netrc"])
+def test_a_diff_is_masked_by_the_whole_file_not_by_the_lines_around_a_change(form, between):
+    """The change is `between` lines below the value."""
+    head = {"yaml-block": "password: |\n" + "  first\n" * 5 + f"  {FAKE}\n",
+            "netrc": f"machine host.example.com\nlogin me\npassword {FAKE}\n"}[form]
+    old = head + "  same\n" * between + "before: 1\n"
+    new = head + "  same\n" * between + "after: 1\n"
+    diff = _diff_text({"original": old, "modified": new}, "f")
+    assert "Zx9" not in diff and "\n-before: 1\n+after: 1\n" in diff
+
+
+@pytest.mark.parametrize("options", [2, 3, 6])
+def test_a_diff_is_masked_by_lines_that_follow_it_too(options):
+    command = (f"echo {FAKE} |\n  docker login -u me \\\n" + "  -q \\\n" * options
+               + "  --password-stdin\n")
+    diff = _diff_text({"original": "# before\n" + command, "modified": "# after\n" + command}, "f")
+    assert "Zx9" not in diff and "\n-# before\n+# after\n echo [redacted] |\n" in diff
+
+
+def test_a_changed_value_shows_as_a_change_without_the_value():
+    old, new = f"password: |\n  {FAKE}old\n", f"password: |\n  {FAKE}new\n"
+    diff = _diff_text({"original": old, "modified": new}, "f")
+    assert "Zx9" not in diff and "\n-  [redacted]\n+  [redacted]\n" in diff
+
+
+def test_a_context_line_is_masked_if_only_the_new_file_masks_it():
+    rest = "  first\n" * 5 + f"  {FAKE}\nbefore: 1\n"
+    new = "password: |\n" + rest.replace("before", "after")
+    diff = _diff_text({"original": "notes: |\n" + rest, "modified": new}, "f")
+    assert "Zx9" not in diff and "\n   [redacted]\n-before: 1\n+after: 1\n" in diff
+
+
+def test_the_first_line_of_a_file_is_masked_as_any_other():
+    old = f"--password {FAKE}\nbefore\n"
+    diff = _diff_text({"original": old, "modified": old.replace("before", "after")}, "f")
+    assert "Zx9" not in diff and " --password [redacted]\n-before\n+after\n" in diff
+
+
+def test_a_masked_line_of_a_diff_keeps_what_stands_behind_the_value():
+    new = f'a = {{"api_key": "{FAKE}"}}\n'
+    assert '\n+a = {"api_key": [redacted]}\n' in _diff_text({"original": "", "modified": new}, "f")
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\x0c", "\r"])
+def test_a_masked_line_break_within_a_value_does_not_shift_the_diff(separator):
+    head = f'a = 1\npassword="{FAKE}{separator}{FAKE}"\n'
+    diff = _diff_text({"original": head + "end = 1\n", "modified": head + "end = 2\n"}, "f")
+    assert "Zx9" not in diff and "\n-end = 1\n+end = 2\n" in diff
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [f"a\npassword: |\n  {FAKE}", f"a\npass: {FAKE}", f"password:\n{FAKE}"],
+                         ids=["by-the-line-above", "by-its-line-start", "by-one-line-only"])
+async def test_a_file_name_is_masked_before_and_after_it_is_put_on_one_line(path):
+    class OH:
+        async def git_changes(self, cid):
+            return [{"status": "A", "path": path}]
+
+        async def git_diff(self, cid, p):
+            return {"original": "", "modified": "x = 1\n"}
+
+    got = Changes("c1")
+    await read_changes(OH(), got)
+    [(shown, diff)] = got.diffs
+    line = file_line(got.files[0])
+    assert "Zx9" not in shown + diff + line and "[redacted]" in shown and "[redacted]" in line
+    assert "\n" not in shown + line
+
+
+def steers_of(reason: str) -> str:
+    records = [{"source": "supervisor", "action": "steer", "reason": reason, "notes": ""}]
+    report = compose("t1", "done", "ok", {"steers": 1, "notes": ""}, records, 8, [], "", None, "not read", None)
+    return section(report, "Steers")
+
+
+# The line keeps the first 200 and the last 100 characters of a long reason
+@pytest.mark.parametrize("before, after", [(180, 600), (190, 600), (285, 600), (295, 600),
+                                           (600, 70), (600, 85), (600, 95)])
+def test_a_long_reason_of_a_steer_is_masked_and_says_that_it_was_cut(before, after):
+    line = steers_of("r" * before + f" token={FAKE} " + "s" * after)
+    assert "Zx9" not in line and "characters left out ...]" in line and len(line) < 400
+
+
+def test_a_short_reason_of_a_steer_is_whole():
+    assert steers_of("r" * 300).endswith("\n- decided: " + "r" * 300)

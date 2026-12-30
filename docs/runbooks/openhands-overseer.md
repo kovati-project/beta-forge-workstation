@@ -109,9 +109,9 @@ diffs. This holds for `done` and `stop`, a limit, a failure and a `stop <id>`.
   tasks can be.
 - At most 500 files are listed by name, in at most 20,000 characters, and about 40,000
   characters of diffs are kept. A file whose old and new text exceed 400,000 characters
-  together is not compared. A file name over 200 characters, a reason over 2,000 and
-  notes over 10,000 are shortened, which says how many characters are left out. A report
-  stays under 100,000 characters.
+  together is not compared. A file name over 200 characters, a steer's reason over 300,
+  any other reason over 2,000 and notes over 10,000 are shortened, which says how many
+  characters are left out. A report stays under 100,000 characters.
 - A run that ends without a conversation, such as a queued task you stop, says that none
   was running. After a restart, the flagged commands of an escalated run's earlier
   conversations are not listed. A task whose end an older version recorded without a
