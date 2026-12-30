@@ -831,10 +831,14 @@ curl -k https://webui.ai.local/   # Open WebUI has its own hostname (runbooks/ca
    # Needs a running Caddy; if it keeps restarting, see docker logs caddy first
    docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin \
        < configs/caddy/Caddyfile.security &&
-     sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak-$(date +%Y%m%d-%H%M%S)" &&
+     sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
      sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile &&
      docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
    ```
+
+   If the reload fails, do not restart Caddy with the new file.
+   [Changing the Caddyfile](runbooks/caddy-subpaths.md#changing-the-caddyfile) says how to go
+   back, and how to check a file while Caddy is not running.
 
 2. **DNS resolution failing**
    ```bash

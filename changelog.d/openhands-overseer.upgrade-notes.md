@@ -7,10 +7,9 @@
   - **To turn it on:** `bash scripts/init-secrets.sh --ensure-overseer-token`, then
     `bash scripts/deploy-phase11.sh`, then the Caddyfile and hosts entry below. See
     [docs/runbooks/openhands-overseer.md](docs/runbooks/openhands-overseer.md).
-  - **Caddyfile** (for access from other machines):
-    `sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile`, then
-    `docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile`
-    (validate first as in docs/runbooks/authentik-https.md if you like).
+  - **Caddyfile** (for access from other machines): check it, keep the old one, copy and
+    reload, as in docs/runbooks/caddy-subpaths.md, "Changing the Caddyfile". Do not copy a
+    file that fails the check.
   - **Hosts entry** on every client that uses it: add `overseer.ai.local` to the
     `<workstation-ip>  ai.local ...` line (docs/runbooks/caddy-subpaths.md). The client
     must trust Caddy's internal CA (`/data/caddy/certs/caddy/pki/authorities/local/root.crt`),
