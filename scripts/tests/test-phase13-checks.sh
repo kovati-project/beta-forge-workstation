@@ -197,8 +197,11 @@ check "no restart is advised"                      lacks 'docker restart'
 check "...the old config is said to be in use"     grep -q "still serves the old config. Do not restart" "$WORK/warnings"
 check "...with where the steps are"                grep -qF 'docs/runbooks/caddy-subpaths.md, "Changing the Caddyfile"' "$WORK/warnings"
 check "how to check the file"                      says 'docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile'
-check "the earlier file is named"                  says "This run saved the earlier file as $DEPLOYED.bak."
-check "...and how to go back to it"                says "sudo cp <copy> $DEPLOYED, then check it and reload"
+check "passing the check is not oversold"          says 'does not prove that a reload will work'
+check "the saved file is named"                    says "This run saved the file that was there as $DEPLOYED.bak."
+check "...which copy to go back to"                says "Go back to the copy saved before your first try"
+check "...not a later one, which passes too"       says 'saved after a failed reload is a failed file, and passes the check too'
+check "...checked before it is copied"             says "Check that copy, then sudo cp it to $DEPLOYED, then reload"
 check "that section exists"                        grep -qx '## Changing the Caddyfile' "$ROOT/docs/runbooks/caddy-subpaths.md"
 run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1
 check "failed again with nothing new to copy"      says 'already up to date'

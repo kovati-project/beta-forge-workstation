@@ -137,6 +137,14 @@ def test_https_answers_without_announcing_http_3(front, name, asked, used):
 
 
 @needs_caddy
+def test_the_tests_caddy_listens_on_loopback_only(front):
+    """A listener on every interface would hold 127.0.0.2 as well."""
+    for port in (front.port, front.http_port, front.metrics_port):
+        with socket.socket() as s:
+            s.bind(("127.0.0.2", port))
+
+
+@needs_caddy
 def test_nothing_listens_for_http_3(front):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("127.0.0.1", front.port))        # "address already in use" if Caddy has a QUIC listener

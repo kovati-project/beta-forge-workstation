@@ -226,8 +226,11 @@ if [ -f "$CADDY_SRC" ]; then
                     # and one that starts with a file it cannot load serves nothing.
                     phase_warning "⚠ Caddy reload failed (reason above): it still serves the old config. Do not restart it with this file — docs/runbooks/caddy-subpaths.md, \"Changing the Caddyfile\""
                     echo "  Check the file: docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile"
-                    [ -z "${CADDY_BACKUP:-}" ] || echo "  This run saved the earlier file as $CADDY_BACKUP"
-                    echo "  Go back: pick a copy (ls $CADDY_DEST.bak.*), sudo cp <copy> $CADDY_DEST, then check it and reload"
+                    echo "  (\"Valid configuration\" does not prove that a reload will work.)"
+                    [ -z "${CADDY_BACKUP:-}" ] || echo "  This run saved the file that was there as $CADDY_BACKUP"
+                    echo "  Go back to the copy saved before your first try (ls $CADDY_DEST.bak.*): a copy"
+                    echo "  saved after a failed reload is a failed file, and passes the check too."
+                    echo "  Check that copy, then sudo cp it to $CADDY_DEST, then reload (commands: the runbook)."
                     echo "  Or fix configs/caddy/Caddyfile.security and re-run this script."
                 fi
             else

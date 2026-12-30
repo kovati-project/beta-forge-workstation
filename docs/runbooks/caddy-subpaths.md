@@ -412,35 +412,44 @@ reading the old one.
 
 **The reload fails:** the running Caddy still serves the old config, and its health check
 stays green. **Do not restart Caddy** (or reboot) while the file on disk is the one that
-failed. Check that file, then go back to the earlier one:
+failed. `Valid configuration` does not prove that a reload will work: the check does not open
+the ports, for one, so a port that something else holds shows only at the reload. See what is
+on disk, and which copies there are:
 
 ```bash
-# what is on disk now
-docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+docker exec caddy caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile   # what is on disk now
+ls /data/caddy/Caddyfile.bak.*                                                      # each named for when it was saved
+```
 
-# the saved copies, each named for when it was saved
-ls /data/caddy/Caddyfile.bak.*
-old=/data/caddy/Caddyfile.bak.<time>
-docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin < "$old" &&
+Go back to the copy saved before your first try. **If the block was run again after a failed
+reload, the newer copies are failed files, and they pass the check too.** Put the name of the
+copy in the first line:
+
+```bash
+old='/data/caddy/Caddyfile.bak.<time>' &&
+  docker exec -i caddy caddy validate --adapter caddyfile --config /dev/stdin < "$old" &&
   sudo cp "$old" /data/caddy/Caddyfile &&
   docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
-The newest copy can itself be a failed file, if the block was run again after a failed
-reload: take the newest one that passes the check.
-
 **Caddy is not running** (or restarts in a loop), so there is nothing to `docker exec` into.
-Check in a throwaway container of the same image, with the file to check mounted (the new one,
-or a saved copy):
+Check in a throwaway container of the same image, then keep what is on disk, copy and start,
+as one block. `new` is the file to put there: the checkout's, or a saved copy.
 
 ```bash
-docker run --rm -v "$PWD/configs/caddy/Caddyfile.security:/etc/caddy/Caddyfile:ro" \
-    "$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)" \
-    caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile
+new="$PWD/configs/caddy/Caddyfile.security"
+test -f "$new" &&
+  docker run --rm -v "$new:/etc/caddy/Caddyfile:ro" \
+      "$(grep -m1 -oE 'caddy:[0-9][^ ]*' docker/compose.caddy.yml)" \
+      caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile &&
+  sudo cp -p /data/caddy/Caddyfile "/data/caddy/Caddyfile.bak.$(date +%Y%m%d-%H%M%S)" &&
+  sudo cp "$new" /data/caddy/Caddyfile &&
+  docker restart caddy
 ```
 
-When it says `Valid configuration`, `sudo cp` that file to `/data/caddy/Caddyfile` and
-`docker restart caddy`.
+If `docker restart` says there is no such container, it was removed. `sudo bash
+scripts/deploy-phase13.sh` creates it again, with the checkout's file. To start it on a saved
+copy that you just put there, use `docker compose -f docker/compose.caddy.yml up -d` instead.
 
 ## One-time host steps
 
