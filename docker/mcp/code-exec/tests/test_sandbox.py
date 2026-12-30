@@ -25,13 +25,14 @@ resource = pytest.importorskip("resource")
 
 SANDBOX = str(Path(__file__).resolve().parents[1] / "sandbox.py")
 MiB = 1024 * 1024
+# (soft, hard); the hard CPU limit is a second above the soft one (SIGXCPU first)
 LIMITS = {
-    resource.RLIMIT_CPU: 7,
-    resource.RLIMIT_AS: 512 * MiB,
-    resource.RLIMIT_FSIZE: 16 * MiB,
-    resource.RLIMIT_NOFILE: 64,
-    resource.RLIMIT_NPROC: 64,
-    resource.RLIMIT_CORE: 0,
+    resource.RLIMIT_CPU: (7, 8),
+    resource.RLIMIT_AS: (512 * MiB, 512 * MiB),
+    resource.RLIMIT_FSIZE: (16 * MiB, 16 * MiB),
+    resource.RLIMIT_NOFILE: (64, 64),
+    resource.RLIMIT_NPROC: (64, 64),
+    resource.RLIMIT_CORE: (0, 0),
 }
 DENIED = {
     "io_uring_setup", "io_uring_enter", "io_uring_register",
@@ -102,14 +103,14 @@ class Run:
 
 def test_every_limit_is_set_soft_and_hard_before_the_snippet_starts(monkeypatch):
     run = Run(monkeypatch)()
-    assert dict(run.of("setrlimit")) == {res: (value, value) for res, value in LIMITS.items()}
+    assert dict(run.of("setrlimit")) == LIMITS
     kinds = [e[0] for e in run.events]
     assert kinds[:len(LIMITS)] == ["setrlimit"] * len(LIMITS)
 
 
 def test_the_cpu_limit_defaults_to_ten_seconds(monkeypatch):
     run = Run(monkeypatch, cpu=None)()
-    assert dict(run.of("setrlimit"))[resource.RLIMIT_CPU] == (10, 10)
+    assert dict(run.of("setrlimit"))[resource.RLIMIT_CPU] == (10, 11)
 
 
 def test_the_filter_refuses_every_socket_but_local_ones_and_the_listed_calls(monkeypatch):
@@ -167,7 +168,7 @@ def test_a_cpu_limit_out_of_range_runs_nothing(monkeypatch, cpu):
 @pytest.mark.parametrize("cpu", ["1", "30", "3600"])
 def test_a_cpu_limit_in_range_is_applied(monkeypatch, cpu):
     run = Run(monkeypatch, cpu=cpu)()
-    assert dict(run.of("setrlimit"))[resource.RLIMIT_CPU] == (int(cpu), int(cpu)) and run.ran()
+    assert dict(run.of("setrlimit"))[resource.RLIMIT_CPU] == (int(cpu), int(cpu) + 1) and run.ran()
 
 
 # ── the limits, applied for real ─────────────────────────────────────────────
@@ -238,7 +239,7 @@ def test_the_limits_hold_in_the_snippets_interpreter(tmp_path):
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     out = json.loads(done.stdout)
-    assert out["limits"] == {name: [value, value] for name, value in zip(
+    assert out["limits"] == {name: list(limits) for name, limits in zip(
         ("CPU", "AS", "FSIZE", "NOFILE", "NPROC", "CORE"), LIMITS.values())}
     assert out["raise"] == "refused" and out["memory"] == "refused" and out["file"] == "EFBIG"
     assert 0 < out["open_files"] <= 61

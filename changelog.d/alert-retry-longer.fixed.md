@@ -1,0 +1,1 @@
+- Alert messages by webhook or email are no longer lost when the channel is down for more than about 12 seconds, or when the Loadout Manager restarts meanwhile. They are kept in `/data/loadout-manager/alert-queue.json` and tried again for up to 24 hours, newest state of each alert only. A late message says so ([alert notifications](docs/runbooks/alert-notifications.md)).

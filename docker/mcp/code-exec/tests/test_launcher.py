@@ -91,8 +91,10 @@ class FakeOS:
         self.calls.append(("open", args[0]))
         return 9
 
-    def waitpid(self, pid, flags):
-        return self.to_reap.pop(0) if self.to_reap else (0, 0)
+    def wait4(self, pid, flags):
+        """``to_reap`` holds (pid, status) or (pid, status, CPU seconds)."""
+        pid, status, cpu = (*self.to_reap.pop(0), 0.0)[:3] if self.to_reap else (0, 0, 0.0)
+        return pid, status, types.SimpleNamespace(ru_utime=cpu / 2, ru_stime=cpu / 2)
 
     def _exit(self, code):
         self.exits.append(code)
@@ -476,22 +478,56 @@ def test_the_launcher_ends_when_the_server_does(monkeypatch, status, code):
 def test_every_dead_child_is_reaped_and_only_runs_are_reported(monkeypatch):
     fake = use(monkeypatch, FakeOS())
     monkeypatch.setattr(launcher, "server_pid", 77)
+    monkeypatch.setattr(launcher, "oom_at_start", 3)
+    monkeypatch.setattr(launcher, "oom_kills", lambda: 3)
     sent = []
     monkeypatch.setattr(launcher, "send", sent.append)
     launcher.runs[50] = 9
-    fake.to_reap = [(50, signal.SIGXCPU), (60, 74 << 8)]
+    fake.to_reap = [(50, signal.SIGXCPU, 2.5), (60, 74 << 8)]
     launcher.on_sigchld(signal.SIGCHLD, None)
-    assert sent == [{"op": "exit", "id": 9, "status": -signal.SIGXCPU}]
+    assert sent == [{"op": "exit", "id": 9, "status": -signal.SIGXCPU, "cpu_seconds": 2.5, "oom_kills": 0}]
     assert launcher.runs == {} and launcher.reaped == {60: 74} and fake.to_reap == []
+
+
+@pytest.mark.parametrize("at_start, at_exit, reported", [
+    (3, 5, 2), (0, 0, 0), (None, 4, None), (4, None, None), (5, 2, 0)],
+    ids=["two-kills", "none", "unknown-at-start", "unknown-at-exit", "counter-reset"])
+def test_the_exit_report_says_how_many_processes_ran_out_of_memory(monkeypatch, at_start, at_exit, reported):
+    monkeypatch.setattr(launcher, "oom_at_start", at_start)
+    monkeypatch.setattr(launcher, "oom_kills", lambda: at_exit)
+    assert launcher.exit_report(1, -9, 0.5)["oom_kills"] == reported
+
+
+@pytest.mark.parametrize("files, count", [
+    ({"memory.events": b"low 0\nhigh 0\nmax 7\noom 2\noom_kill 2\noom_group_kill 0\n"}, 2),
+    ({"memory.oom_control": b"oom_kill_disable 0\nunder_oom 0\noom_kill 5\n"}, 5),     # cgroup v1
+    ({}, None),
+    ({"memory.events": b"oom_kill many\n"}, None),
+], ids=["v2", "v1", "neither", "unreadable"])
+def test_the_out_of_memory_count_is_read_from_the_cgroup(tmp_path, monkeypatch, files, count):
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    monkeypatch.setattr(launcher, "OOM_COUNTERS", (str(tmp_path / "memory.events"),
+                                                   str(tmp_path / "memory.oom_control")))
+    assert launcher.oom_kills() == count
+
+
+def test_a_run_counts_out_of_memory_kills_from_its_own_start(monkeypatch):
+    use(monkeypatch, FakeOS())
+    monkeypatch.setattr(launcher, "send", lambda msg: None)
+    monkeypatch.setattr(launcher, "oom_kills", lambda: 6)
+    monkeypatch.setattr(launcher, "oom_at_start", 1)
+    launcher.start_run({"id": 1, "code": "pass"}, [7, 8])
+    assert launcher.oom_at_start == 6
 
 
 def test_reaping_with_no_child_left_is_not_an_error(monkeypatch):
     fake = use(monkeypatch, FakeOS())
 
-    def waitpid(pid, flags):
+    def wait4(pid, flags):
         raise ChildProcessError
 
-    fake.waitpid = waitpid
+    fake.wait4 = wait4
     launcher.on_sigchld(signal.SIGCHLD, None)
 
 
@@ -921,7 +957,8 @@ def test_the_exit_of_a_run_that_ends_at_once_is_reported_once(tmp_path):
     sent, left = json.loads(done.stdout)
     # in either order: server.py matches a reply by its op and id
     exited, started = sorted(sent, key=lambda msg: msg["op"])
-    assert started["op"] == "started" and exited == {"op": "exit", "id": 1, "status": 71}
+    assert started["op"] == "started" and exited["status"] == 71
+    assert {"op": "exit", "id": 1, "cpu_seconds": None}.items() <= exited.items()
     assert left == {}
 
 

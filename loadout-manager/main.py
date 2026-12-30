@@ -47,6 +47,7 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import container_watch
+from api import notify
 from api import llm_proxy
 from api import models as models_api
 from api import optional_services
@@ -2545,6 +2546,17 @@ async def _start_container_watch():
 @app.on_event("shutdown")
 async def _stop_container_watch():
     await container_watch.stop()
+
+
+@app.on_event("startup")
+async def _start_alert_queue():
+    """Alert messages that still waited for their channel at the last stop."""
+    notify.start()
+
+
+@app.on_event("shutdown")
+async def _stop_alert_queue():
+    await notify.stop()
 
 
 @app.on_event("shutdown")

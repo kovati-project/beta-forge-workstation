@@ -68,6 +68,10 @@ sudo cp configs/caddy/Caddyfile.security /data/caddy/Caddyfile
 docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 ```
 
+A reload with a changed file closes every open WebSocket (Jupyter terminals, live views);
+uploads, downloads and streams go on
+([time limits](caddy-subpaths.md#time-limits)).
+
 Check that the new site answers before you change Authentik:
 
 ```bash
@@ -114,6 +118,12 @@ Then, from a client with the hosts entries, open `https://ai.local/grafana/` in 
 browser. You should land on the Authentik login at `https://auth.ai.local/...`
 (padlock, no `http://` anywhere in the address bar). After you log in you should
 be sent back to `https://ai.local/grafana/`.
+
+## If Authentik does not answer
+
+Caddy gives the sign-in check 90 s. When Authentik accepts the connection and stays
+silent, every page behind sign-in then ends in an empty `504`, and access stays refused
+([time limits](caddy-subpaths.md#time-limits)). Check `docker logs authentik`.
 
 ## Rollback
 
