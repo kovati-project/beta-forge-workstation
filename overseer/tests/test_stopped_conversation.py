@@ -361,6 +361,46 @@ async def test_a_review_of_a_closed_conversation_says_that_its_files_were_not_re
     await stop(ov, tid)
 
 
+@pytest.mark.asyncio
+async def test_a_refused_message_does_not_make_a_closed_conversation_read_again(harness):
+    ov, oh, _, _, tid = await closed_with(harness, None)
+
+    async def refused(cid, text):
+        raise status_error(500)
+
+    oh.send_message = refused
+    order = watch_git(oh)
+    with pytest.raises(httpx.HTTPStatusError):
+        await ov.message(tid, "go on")
+    assert (await ov.digest(tid))["changed_files"] == NOT_READ and order == []
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_message_to_another_conversation_leaves_the_closed_one_closed(harness):
+    ov, _, _, _, tid = await closed_with(harness, None)
+    ov.runs[tid].closed = "c0"  # an earlier one of the task; the message goes to c1
+    assert await ov.message(tid, "go on") and ov.runs[tid].closed == "c0"
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("total, name", [(1000, "f{}.py"), (300, "x" * 190 + "{}.py")],
+                         ids=["by-number", "by-length"])
+async def test_a_review_counts_every_file_hidden_of_an_older_list_that_was_cut(harness, total, name):
+    ov, oh, sup, _, status, tid = await start(
+        harness, "STOPPED", "null", decisions=[decision("continue")] * 40, cfg={"review_seconds": 30})
+    oh.changes = [{"status": "A", "path": name.format(n)} for n in range(total)]
+    await until(lambda: status.asked)
+    reviews = len(sup.reviews)
+    await until(lambda: len(sup.reviews) > reviews)
+    prompt = render_review(sup.reviews[-1])
+    assert OLDER in prompt
+    # 60 entries are kept: the note, the heading and 58 files
+    assert f"\nand {total - 58} more\n</changed_files>" in prompt
+    await stop(ov, tid)
+
+
 # ── the status that cannot be had ───────────────────────────────────────────
 
 @pytest.mark.asyncio
