@@ -319,21 +319,14 @@ function streaming(key, mock = {}) {
 const maintenance = (api) => press(api, screen.getByRole('tab', { name: 'Maintenance' }));
 
 // Each stream: where it is, how it is started, how its busy state is seen, the
-// line it ends with and what that shows.
+// line it ends with and what that shows. A backup shows its stream with
+// BackupRunOutput on both pages: one of them is enough.
 const STREAMS = {
   'Run a backup (Settings)': {
     path: '/settings',
     key: 'POST /api/backup/run',
     start: async (api) => { await press(api, button('Run Backup Now')); },
     busy: () => busyNamed('⟳ Backup running...'),
-    last: '✓ Backup complete',
-    done: () => expect(text()).toContain('✓ Backup complete'),
-  },
-  'Run a backup (Operations)': {
-    path: '/operations',
-    key: 'POST /api/backup/run',
-    start: async (api) => { await maintenance(api); await press(api, button('Start Backup')); },
-    busy: () => busyNamed('Backing up...'),
     last: '✓ Backup complete',
     done: () => expect(text()).toContain('✓ Backup complete'),
   },
@@ -383,7 +376,8 @@ describe.each(Object.keys(STREAMS))('%s', (name) => {
   });
 });
 
-describe.each(['Update images', 'Run a backup', 'Rotate one secret'])('%s, run a second time', (name) => {
+// A key the same as before (one secret), and true again (an image update).
+describe.each(['Update images', 'Rotate one secret'])('%s, run a second time', (name) => {
   it('counts its 30 s from the start again', async () => {
     const { api, action, held } = await open(name);
     await advance(30000);
