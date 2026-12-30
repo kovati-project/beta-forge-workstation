@@ -169,6 +169,107 @@ def test_cpu_loop_is_stopped():
     assert time.monotonic() - t < 20
 
 
+# ── which limit ended a run ──────────────────────────────────────────────────
+
+def test_a_run_ended_by_the_time_limit_says_so():
+    out = run("import time; time.sleep(60)", timeout=2)
+    assert out["timed_out"] is True and out["stopped_by"] == "time", out
+    assert "time limit" in out["reason"]
+
+
+def test_a_run_ended_by_the_cpu_limit_says_so():
+    # hashlib lets go of the GIL, so four threads use CPU time faster than the
+    # clock runs (the container has two CPUs): the CPU limit comes first.
+    out = run("""
+    import hashlib, threading
+    data = b"x" * (8 << 20)
+    def spin():
+        while True:
+            hashlib.sha256(data).digest()
+    for _ in range(3):
+        threading.Thread(target=spin, daemon=True).start()
+    spin()
+    """, timeout=8)
+    assert out["stopped_by"] == "cpu" and out["exit_code"] == -9 and out["timed_out"] is False, out
+    assert "CPU time limit" in out["reason"]
+
+
+# Five children hold 400 MiB each, more than the container may have, with
+# swap or without; the run's own process asks to be the one that goes.
+MEMORY_HOG = """
+import os, time
+MiB = 1 << 20
+for _ in range(5):
+    if os.fork() == 0:
+        hold = b"x" * (400 * MiB)
+        time.sleep(60)
+        os._exit(0)
+with open("/proc/self/oom_score_adj", "w") as f:
+    f.write("1000")
+hold = [b"x" * (32 * MiB) for _ in range(12)]
+time.sleep(60)
+"""
+
+
+def test_a_run_ended_by_the_memory_limit_says_so():
+    out = run(MEMORY_HOG, timeout=30)
+    assert out["stopped_by"] == "memory" and out["exit_code"] == -9, out
+    assert "memory limit" in out["reason"]
+    assert run("print(1+1)")["stdout"] == "2\n"         # and the server is still there
+
+
+@pytest.mark.parametrize("code, exit_code", [
+    ("raise SystemExit(3)", 3),
+    ("1/0", 1),
+    ("import os; os.kill(os.getpid(), 9)", -9),
+], ids=["exit-3", "error", "self-kill"])
+def test_an_exit_that_no_limit_caused_is_not_put_down_to_one(code, exit_code):
+    out = run(code)
+    assert out["exit_code"] == exit_code and out["stopped_by"] is None, out
+
+
+# ── runs of clients that have left ───────────────────────────────────────────
+
+LEAVER = """
+import asyncio, sys
+from mcp import ClientSession
+from mcp.client.streamable_http import streamablehttp_client
+
+async def main(url, token):
+    async with streamablehttp_client(url, headers={"Authorization": "Bearer " + token}) as (r, w, _):
+        async with ClientSession(r, w) as s:
+            await s.initialize()
+            await s.call_tool("run_python", {"code": "import time; time.sleep(20)", "timeout_seconds": 25})
+
+asyncio.run(main(*sys.argv[1:]))
+"""
+
+
+def test_runs_of_clients_that_have_left_do_not_hold_up_the_next():
+    """Clients whose process ended while their calls waited: before, the next
+    call waited for all their runs (4 x 20 s)."""
+    import sys
+
+    async def scenario():
+        t = time.monotonic()
+        first = asyncio.ensure_future(_call_deadline("import time; time.sleep(8)", 10))
+        await asyncio.sleep(1)
+        leavers = [subprocess.Popen([sys.executable, "-c", LEAVER, URL, AUTH_TOKEN],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   for _ in range(3)]
+        await asyncio.sleep(4)                    # connected, and queued behind the first
+        for proc in leavers:
+            proc.kill()
+            proc.wait()
+        nxt = await _call_deadline("print(1+1)")
+        await first
+        return nxt, time.monotonic() - t
+
+    nxt, elapsed = asyncio.run(scenario())
+    assert nxt["stdout"] == "2\n"
+    assert elapsed < 8 + 6, elapsed
+
+
 # ── #99 item 1: orphaned children must not wedge the server ─────────────────
 
 WEDGE = """
