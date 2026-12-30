@@ -129,3 +129,4 @@ def test_one_odd_collection_does_not_fail_the_lists(api, monkeypatch, info):
     assert "qdrant" not in body.get("errors", {})
     row, = body["collections"]["qdrant"]
     assert row["name"] == "docs" and ("error" in row) == isinstance(info, list)
+    assert row["points_count"] is None

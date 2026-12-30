@@ -69,9 +69,10 @@ _minio_cache: Dict = {}
 # retries, which holds a request for half an hour on a MinIO that hangs.
 _MINIO_CONNECT_TIMEOUT = 3.0
 _MINIO_READ_TIMEOUT = 30.0
-# For the two small questions that come first, the list of buckets and a bucket's
-# region: a MinIO that hangs holds up a page for this long and not for 30 s. Room for
-# disks that have to spin up.
+# For the two small questions, the list of buckets and a bucket's region: a MinIO that
+# hangs holds up the summary and the bucket list for this long and not for 30 s. Room
+# for disks that have to spin up. A bucket's detail starts with the object listing when
+# the client knows the region already, and then waits the full 30 s.
 _MINIO_FIRST_TIMEOUT = 10.0
 
 
@@ -360,7 +361,7 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
             resp.raise_for_status()
             result = []
             for name in collection_names(resp):
-                points = 0
+                points = None
                 vectors_config = None
                 error = None
                 try:
