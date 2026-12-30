@@ -13,5 +13,11 @@ def env_names() -> list:
     return sorted(os.environ)
 
 
+@mcp.tool()
+def large() -> str:
+    """An answer of 3 MB."""
+    return "x" * 3_000_000
+
+
 if __name__ == "__main__":
     mcp.run()
