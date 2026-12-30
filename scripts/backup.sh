@@ -209,6 +209,7 @@ if ! [[ "$BACKUP_MIN_FREE_GB" =~ ^[0-9]+$ ]]; then
     log_error "BACKUP_MIN_FREE_GB must be a whole number of GB, got '$BACKUP_MIN_FREE_GB'"
     exit 2
 fi
+BACKUP_MIN_FREE_GB=$((10#$BACKUP_MIN_FREE_GB))     # 08 is not octal
 
 # Prerequisites. Volume and dataset backups use docker; configs/models are plain tar.
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ] || [ "$BACKUP_MODE" = "datasets" ]; then
@@ -268,52 +269,74 @@ run_is_full() {
 free_mb() { df -Pk "$BACKUP_ROOT" 2>/dev/null | awk 'NR==2 {print int($4 / 1024)}'; }
 
 # When the disk is (nearly) full: say which runs could be deleted. Nothing is deleted
-# here. Only runs that failed or never finished are named, not one that is going on or
-# cannot be read, and not the newest failed one unless a full backup came after it: it
-# may hold the only recent copy of what did work.
+# here. Only runs that failed or never finished are named, and of those only the ones
+# with nothing in them that a newer run does not have too. So not the one good copy of
+# the databases because its last archive failed, and nothing after a row of failed nights.
+# A run that cannot be read, or may still be going on, is only counted.
 name_deletable_runs() {
-    local r dir text why names newer_full="" newest_failed_seen="" size shown=0 more=0
+    local r dir text why names files f only_copy size shown=0 more=0 kept=0 unknown=0
     local -a lines=()
+    local -A newer=()   # the finished files of the newer runs that are not named
     while read -r r; do
         [ -n "$r" ] && [ "$r" != "$DATE" ] || continue
         dir="$BACKUP_ROOT/$r"
-        flock -n -s "$dir" true 2>/dev/null || continue
-        if [ -e "$dir/MANIFEST.txt" ]; then
-            text=$(cat "$dir/MANIFEST.txt" 2>/dev/null) || continue
-        else
-            [ -r "$dir" ] && [ -x "$dir" ] || continue
-            text=""
-        fi
-        if run_is_full "datasets datasets-minio-sync minio-sync" <<< "$text"; then
-            # one from a clock that was ahead says nothing about what is newer
-            [[ "$r" > "$DATE" ]] || newer_full=1
+        if ! flock -n -s "$dir" true 2>/dev/null \
+            || ! files=$(ls -A "$dir" 2>/dev/null) \
+            || { [ -e "$dir/MANIFEST.txt" ] && ! text=$(cat "$dir/MANIFEST.txt" 2>/dev/null); }; then
+            unknown=$((unknown + 1))
             continue
         fi
-        names=$(awk '/^## /{f = ($0 == "## FAILED"); next} f && NF' <<< "$text" | paste -sd, | sed 's/,/, /g')
-        if [ -n "$names" ]; then
-            why="failed: $names"
-        elif grep -q '^## Restore ' <<< "$text"; then
-            continue    # a good run of another mode
-        else
+        [ -e "$dir/MANIFEST.txt" ] || text=""
+        # What stops a run from being whole: not a copy to MinIO that failed
+        names=$(printf '%s\n' "$text" | awk '
+            /^## / { f = ($0 == "## FAILED"); next }
+            f && NF && $0 != "minio-sync" && $0 != "datasets-minio-sync" && $0 != "manifest" {
+                printf "%s%s", sep, $0; sep = ", " }')
+        why=""
+        if [[ $'\n'"$text" != *$'\n## Restore '* ]]; then
             why="never finished"
+            # The container of a killed run can go on writing for hours
+            if [ -n "$(find "$dir" -mmin -360 -print -quit 2>/dev/null)" ]; then
+                unknown=$((unknown + 1))
+                continue
+            fi
+        elif [ -n "$names" ] && ! printf '%s\n' "$text" | run_is_full "datasets datasets-minio-sync minio-sync"; then
+            why="failed: $names"
         fi
-        if [ -z "$newer_full$newest_failed_seen" ]; then newest_failed_seen=1; continue; fi
-        if [ "$shown" -ge 10 ]; then more=$((more + 1)); continue; fi
-        size=$(du -sh "$dir" 2>/dev/null | cut -f1)
-        lines+=("  $dir (${size:-size unknown}, $why)")
-        shown=$((shown + 1))
+        files=$(printf '%s\n' "$files" | grep -E '(\.(tar|sql)\.gz|^docker-env)$' || true)
+        if [ -n "$why" ]; then
+            only_copy=""
+            while read -r f; do
+                if [ -n "$f" ] && [ -z "${newer[$f]:-}" ]; then only_copy=1; fi
+            done <<< "$files"
+            if [ -z "$only_copy" ]; then
+                if [ "$shown" -ge 10 ]; then more=$((more + 1)); continue; fi
+                size=$(du -sh "$dir" 2>/dev/null | cut -f1)
+                lines+=("  $dir (${size:-size unknown}, $why)")
+                shown=$((shown + 1))
+                continue
+            fi
+            kept=$((kept + 1))
+        fi
+        # From a clock that was ahead: it is not known to be newer than anything
+        if [[ "$r" > "$DATE" ]]; then continue; fi
+        while read -r f; do
+            if [ -n "$f" ]; then newer[$f]=1; fi
+        done <<< "$files"
     done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" -printf '%f\n' 2>/dev/null | sort -r)
-    if [ "$shown" -eq 0 ]; then
-        if [ -n "$newest_failed_seen" ]; then
-            log_warn "Only the newest backup failed or never finished, and no full one came after it, so keep it. Make room elsewhere on that disk."
-        else
-            log_warn "There is no failed or unfinished backup to delete for more space. Make room elsewhere on that disk."
-        fi
-        return 0
+    if [ "$shown" -gt 0 ]; then
+        log_warn "These older backups failed or never finished, and newer ones have everything that is in them. Delete them for more space:"
+        printf '%s\n' "${lines[@]}"
+        if [ "$more" -gt 0 ]; then echo "  and $more older ones"; fi
+    else
+        log_warn "No older backup can be deleted without a loss. Make room elsewhere on that disk."
     fi
-    log_warn "These backups failed or never finished. If you need nothing from them, delete them for more space (good ones are not listed):"
-    printf '%s\n' "${lines[@]}" >&2
-    if [ "$more" -gt 0 ]; then echo "  and $more older ones" >&2; fi
+    if [ "$kept" -gt 0 ]; then
+        log_warn "$kept failed or unfinished backup(s) are not named: they hold something that no newer backup has."
+    fi
+    if [ "$unknown" -gt 0 ]; then
+        log_warn "$unknown backup(s) could not be judged: not readable for this user, or perhaps still being written."
+    fi
 }
 
 # After a failure: was it the disk? Below the limit this run started with, or below 1 GB
@@ -348,7 +371,8 @@ manifest_body() {
         echo "Mode: $BACKUP_MODE"
         echo ""
         echo "## Files"
-        (cd "$BACKUP_DIR" && ls -lh | awk 'NR>1 && $9 != "MANIFEST.txt" {printf "%s  %s\n", $5, $9}')
+        # Said aloud, because `set -e` is off in the $(...) this runs in
+        (cd "$BACKUP_DIR" && ls -lh | awk 'NR>1 && $9 != "MANIFEST.txt" {printf "%s  %s\n", $5, $9}') || return 1
         if [ "${#COPIES[@]}" -gt 0 ]; then
             echo ""
             echo "## Volume copies"
@@ -523,7 +547,7 @@ manifest_body() {
 # own. What did get written is removed, as the first half could pass for a good run.
 write_manifest() {
     local body free
-    body=$(manifest_body)
+    body=$(manifest_body) || return 1
     if ! printf '%s\n' "$body" 2>/dev/null > "$manifest"; then
         rm -f "$manifest" || true
         free=$(free_mb)
@@ -542,8 +566,7 @@ write_manifest() {
 # core backup its manifest, as writing over the file would.
 update_manifest() {
     local tmp="$BACKUP_DIR/.MANIFEST.txt.new" body
-    body=$(manifest_body)
-    if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
+    if body=$(manifest_body) && printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
         return 0
     fi
     rm -f "$tmp" || true

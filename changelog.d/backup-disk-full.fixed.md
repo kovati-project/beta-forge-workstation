@@ -1,1 +1,1 @@
-- `backup.sh` helps when the backup disk is full: it names the failed or unfinished backups that could be deleted (it deletes none itself, and never names a good one), and says once that the disk is full instead of printing an error for every line of the manifest.
+- `backup.sh` helps when the backup disk is full: it names the failed or unfinished backups that can be deleted because newer ones have everything in them (it deletes none itself), and says once that the disk is full instead of printing an error for every line of the manifest.
