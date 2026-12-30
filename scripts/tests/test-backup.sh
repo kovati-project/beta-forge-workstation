@@ -60,7 +60,8 @@ mkdir -p "$STUB"
 #   STUB_SNAPSHOT_SOURCE=src  before archiving <src>, copy the run directory, the list
 #   STUB_SNAPSHOT_DIR=dir     of BACKUP_ROOT and STUB_MINIO_STORE into <dir>
 #   STUB_HANG_SOURCE=src      `docker run` for <src> writes half an archive, puts its pid
-#   STUB_HANG_PIDFILE=file    into <file> and hangs until `docker kill` ends it
+#   STUB_HANG_PIDFILE=file    into <file> and hangs until `docker rm -f` ends it, also when
+#                             the docker client is killed
 #   STUB_BLOCK_UPDATE=src     `docker run` for <src> makes the manifest unreplaceable
 #   STUB_LOCK_LOG=file        each `docker run` and `mc pipe` appends whether the run
 #                             directory is locked at that moment
@@ -142,8 +143,9 @@ case "$1" in
     fi
     if [ -n "${STUB_HANG_SOURCE:-}" ] && [ "$src" = "$STUB_HANG_SOURCE" ]; then
       printf 'partial' > "$out"
-      echo $$ > "$STUB_HANG_PIDFILE.tmp" && mv "$STUB_HANG_PIDFILE.tmp" "$STUB_HANG_PIDFILE"
-      exec sleep 60    # bounded, so a run that never kills it fails instead of hanging
+      setsid sleep 60 > /dev/null 2>&1 &    # bounded, so a run that never ends it fails instead of hanging
+      echo $! > "$STUB_HANG_PIDFILE.tmp" && mv "$STUB_HANG_PIDFILE.tmp" "$STUB_HANG_PIDFILE"
+      wait "$!"; exit
     fi
     if [ -n "${STUB_BLOCK_UPDATE:-}" ] && [ "$src" = "$STUB_BLOCK_UPDATE" ]; then
       mkdir "$dst/.MANIFEST.txt.new"
@@ -166,11 +168,11 @@ case "$1" in
     rc=$?
     rm -rf "$tree"
     exit $rc ;;
-  kill)
-    echo "docker kill $2" >> "${STUB_DOCKER_LOG:-/dev/null}"
+  rm)   # docker rm -f <name>
+    echo "docker rm $3" >> "${STUB_DOCKER_LOG:-/dev/null}"
     # "ended" is logged only if the container was still running
     [ -s "${STUB_HANG_PIDFILE:-}" ] && kill "$(cat "$STUB_HANG_PIDFILE")" 2>/dev/null &&
-      echo "ended $2" >> "${STUB_DOCKER_LOG:-/dev/null}" ;;
+      echo "ended $3" >> "${STUB_DOCKER_LOG:-/dev/null}" ;;
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 EOF
@@ -400,6 +402,13 @@ STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="0a1b2c3d4e5f_postgres" run_backup v
 check "exits 1" [ "$RC" -eq 1 ]
 check "manifest FAILED lists only postgres-dump" [ "$(manifest_failed)" = "postgres-dump" ]
 check "says where to look" grep -q "docker ps -a.*<hash>_postgres" <<<"$OUT"
+
+echo "backup.sh: other containers whose names end in _postgres are not a renamed postgres"
+new_env
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="other_postgres db_postgres 0a1b2c3d4e5f6_postgres" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "postgres-dump is SKIPPED" grep -qx "SKIPPED postgres-dump: no container named postgres" "$RUN/MANIFEST.txt"
 check "does not suggest starting it" bash -c '! grep -q "docker start" <<<"$1"' _ "$OUT"
 check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
 
@@ -425,7 +434,7 @@ check "still reads sources as root (no --user)" \
     bash -c '! grep -qE -- "(--user|-u )" "$1"' _ "$WORK/docker-run$N.log"
 check "chowns every container archive to uid:gid" \
     bash -c '[ "$(grep -c "^$1:$2 /" "$3")" -eq 7 ]' _ "$(id -u)" "$(id -g)" "$WORK/chown$N.log"
-check "chown targets the run directory" grep -q " $RUN/qdrant.tar.gz\$" "$WORK/chown$N.log"
+check "chown targets the run directory" grep -q " $RUN/qdrant.tar.gz.partial\$" "$WORK/chown$N.log"
 check "archives are mode 600 despite the container umask" \
     bash -c '[ -z "$(find "$1" -name "*.tar.gz" ! -perm 600)" ]' _ "$RUN"
 check "archives are valid gzip tar" bash -c 'tar tzf "$1" >/dev/null' _ "$RUN/n8n.tar.gz"
@@ -591,7 +600,85 @@ check "exits non-zero" [ "$RC" -ne 0 ]
 check "says it aborted" grep -q "aborted" <<<"$OUT"
 check "still writes a manifest" [ -f "$RUN/MANIFEST.txt" ]
 check "manifest FAILED says aborted" grep -qx "aborted" <(manifest_failed)
+check "and what was not reached" grep -q "^## Not reached (the run stopped before these, so they are NOT in it)" "$RUN/MANIFEST.txt"
 check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+# stop_during <signal> <source> <mode> [NAME=value...]: send <signal> to the script (and to
+# nothing else) while the container for <source> writes its archive. Sets RC, OUT, RUN,
+# TOOK (seconds until the script had ended) and LOG.
+stop_during() {
+    local signal=$1 source=$2 mode=$3 pidfile="$WORK/case$N/hang.pid" script_pid began
+    shift 3
+    LOG="$WORK/case$N/docker.log"
+    stamp
+    # setsid: a background job of this shell ignores INT, and Ctrl-C has to be tried too
+    env DISABLED_SERVICES= BACKUP_INCLUDE_DATASETS= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
+        BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
+        STUB_HANG_SOURCE="$source" STUB_HANG_PIDFILE="$pidfile" "$@" \
+        python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+        "$SCRIPT" "$mode" > "$WORK/case$N/out" 2>&1 &
+    script_pid=$!
+    while [ ! -s "$pidfile" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
+    RUN=$(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -newer "$WORK/stamp$N" | head -1)
+    began=$SECONDS
+    kill "-$signal" "$script_pid" 2>/dev/null
+    wait "$script_pid" 2>/dev/null
+    RC=$?
+    TOOK=$((SECONDS - began))
+    OUT=$(cat "$WORK/case$N/out")
+    # still there only when the script failed to end it, or could not (KILL)
+    CONTAINER_LEFT=0
+    if kill "$(cat "$pidfile")" 2>/dev/null; then CONTAINER_LEFT=1; fi
+}
+manifest_section() { awk -v h="$1" 'index($0, h) == 1 {f=1; next} /^##/{f=0} f && NF' "$RUN/MANIFEST.txt"; }
+
+for signal in INT TERM; do
+    echo "backup.sh: SIG$signal while a volume is archived -> stops at once, says what is missing"
+    new_env
+    make_old "$ROOT/20200101-000000"
+    stop_during "$signal" ai-storage_postgres-data volumes
+    check "exits with the signal's code" [ "$RC" -eq "$([ "$signal" = INT ] && echo 130 || echo 143)" ]
+    check "without waiting for the archive" [ "$TOOK" -lt 20 ]
+    check "ends the container, by the name it gave it" \
+        bash -c 'name=$(sed -n "s/^docker run --rm --name \([^ ]*-postgres-[^ ]*\) .*/\1/p" "$1"); [ -n "$name" ] && grep -qxF "ended $name" "$1"' _ "$LOG"
+    check "and leaves none" [ "$CONTAINER_LEFT" -eq 0 ]
+    check "says that it is stopping, and at what" grep -q "is stopping: .*(postgres)" <<<"$OUT"
+    check "leaves no half archive, under either name" bash -c '[ -z "$(find "$1" -name "postgres*")" ]' _ "$RUN"
+    check "keeps the archives that were done" [ -s "$RUN/open-webui.tar.gz" ]
+    check "manifest FAILED says aborted and names the source" [ "$(manifest_failed | tr '\n' ' ')" = "aborted postgres " ]
+    check "and lists what was not reached, in order" \
+        [ "$(manifest_section "## Not reached" | tr '\n' ' ')" = "dify-db dify-storage dify-plugin-storage postgres-dump dify-db-dump authentik-db-dump grafana alertmanager comfyui-custom-nodes qdrant " ]
+    check "keeps the old run" [ -d "$ROOT/20200101-000000" ]
+done
+
+echo "backup.sh: SIGKILL while a volume is archived -> no file that looks like the archive"
+new_env
+stop_during KILL ai-storage_postgres-data volumes
+check "the half archive is under another name" \
+    bash -c '[ ! -e "$1/postgres.tar.gz" ] && [ -e "$1/postgres.tar.gz.partial" ]' _ "$RUN"
+check "there is no manifest" [ ! -e "$RUN/MANIFEST.txt" ]
+
+echo "backup.sh: the container cannot be ended -> says so, with its name"
+new_env
+NO_RM="$WORK/case$N/bin"; mkdir -p "$NO_RM"
+printf '#!/bin/sh\n[ "$1" != rm ] || exit 1\nexec "%s" "$@"\n' "$STUB/docker" > "$NO_RM/docker"
+chmod +x "$NO_RM/docker"
+stop_during TERM ai-storage_postgres-data volumes PATH="$NO_RM:$STUB:$PATH"
+check "exits 143" [ "$RC" -eq 143 ]
+check "names it" grep -Eq "Could not end the container ai-backup-postgres-[0-9-]+; .*docker rm -f ai-backup-postgres-" <<<"$OUT"
+
+echo "backup.sh: the list behind \"Not reached\" is what a complete run goes through"
+new_env
+mkdir -p "$DATA/checkpoints" "$DATA/datasets"
+stop_during TERM ai-webui_open-webui-data all BACKUP_PROMETHEUS=1
+check "the first source is the one that was stopped" [ "$(manifest_failed | tail -1)" = open-webui ]
+{ echo open-webui; manifest_section "## Not reached" | sed 's/ (if .*//'; } | sort > "$WORK/case$N/listed"
+stamp
+BACKUP_PROMETHEUS=1 STUB_CONTAINERS="$CORE_CONTAINERS" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
+# what it made, and what it skipped but would archive on another host
+{ find "$RUN" -type f ! -name MANIFEST.txt -printf '%f\n' | sed 's/\.\(tar\|sql\)\.gz$//'
+  manifest_section "## Skipped" | grep -v "is not part of" | sed 's/^SKIPPED \([^:]*\):.*/\1/'; } | sort > "$WORK/case$N/seen"
+check "no name is missing and none is too many" diff "$WORK/case$N/listed" "$WORK/case$N/seen"
 
 echo "backup.sh: MinIO sync through the container's mc"
 new_env
