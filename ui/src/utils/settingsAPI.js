@@ -177,7 +177,7 @@ export async function deleteBackup(backupId) {
       method: 'DELETE',
     });
     if (response.ok) return await response.json();
-    throw new Error(await errorDetail(response, `Failed to delete backup (HTTP ${response.status})`));
+    throw await apiError(response, `Failed to delete backup (HTTP ${response.status})`);
   } catch (error) {
     console.error('Failed to delete backup:', error);
     throw error;

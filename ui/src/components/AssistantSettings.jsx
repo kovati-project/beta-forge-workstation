@@ -11,7 +11,7 @@ import {
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
 import { HOSTED_NOTICE, PROVIDER_LABELS, isHosted } from '../utils/assistantProviders';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 
 const NEW = '__new__';
 // Settings every provider has: a bad one stays when the provider changes.
@@ -110,7 +110,15 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(kind);
-    try { await fn(); } catch (e) { setNote({ text: e.message, failed: true }); } finally { busyRef.current = false; setBusy(null); }
+    try {
+      await fn();
+    } catch (e) {
+      // With no answer, it may have been done: not said to have failed.
+      setNote({ text: noAnswer(e) ? errorNotice(RUN_DOING[kind], e) : e.message, failed: true });
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
   };
 
   const test = () => run('test', async () => {
@@ -128,7 +136,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
         : updateAssistantConfig(saved, payload()));
       (isNew ? onCreated : onState)(state, saved, document.activeElement === currentTarget);
     } catch (e) {
-      notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: 'error' });
+      notifyIfGone(errorNotice(`saving assistant config "${saved}"`, e), { kind: noticeKind(e) });
       throw e;
     }
     setApiKey('');
@@ -144,7 +152,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
     try {
       state = await updateAssistantConfig(cfg.name, { api_key: '' });
     } catch (e) {
-      notifyIfGone(errorNotice(`removing the stored key of assistant config "${cfg.name}"`, e), { kind: 'error' });
+      notifyIfGone(errorNotice(`removing the stored key of assistant config "${cfg.name}"`, e), { kind: noticeKind(e) });
       throw e;
     }
     setNote({ text: 'Stored key removed' });
@@ -167,7 +175,8 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
         const state = await deleteAssistantConfig(cfg.name);
         onDeleted(state, document.activeElement === currentTarget);
       } catch (e) {
-        notifyIfGone(`Could not delete assistant config "${cfg.name}": ${e.message}`, { kind: 'error' });
+        notifyIfGone(errorNotice(`deleting assistant config "${cfg.name}"`, e, `Could not delete assistant config "${cfg.name}"`),
+          { kind: noticeKind(e) });
         throw e;
       }
     });
@@ -302,6 +311,9 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
     </div>
   );
 }
+
+// What run() was doing, for a request that got no answer (errorNotice).
+const RUN_DOING = { test: 'testing the connection', save: 'saving', forget: 'removing the stored key', delete: 'deleting' };
 
 // The config editor: pick a saved config (or a new one) and edit it. Activation
 // is the picker in the panel header.

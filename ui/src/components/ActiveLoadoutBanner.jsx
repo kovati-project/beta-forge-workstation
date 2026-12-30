@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/useApp';
 import { useDialogs } from '../hooks/useDialogs';
-import { apiError, asSentence, busyText } from '../utils/apiErrors';
+import { apiError, asSentence, busyText, errorNotice, noticeKind } from '../utils/apiErrors';
 import { Btn } from './Btn';
 import { Unavailable } from './Unavailable';
 import { LoadoutError } from './LoadoutError';
@@ -61,10 +61,13 @@ export function ActiveLoadoutBanner() {
         const error = await apiError(response, `HTTP ${response.status}`);
         const busy = busyText(error);
         if (busy) notify(busy, { kind: 'warning' });
-        else notify(`Failed to stop services: ${error.message}`, { kind: 'error' });
+        // a gateway's 502/504 is no answer either
+        else notify(errorNotice('stopping the services', error, 'Failed to stop services'), { kind: noticeKind(error) });
       }
     } catch (error) {
-      notify(`Error stopping services: ${error.message}`, { kind: 'error' });
+      // No answer: they may have been stopped. The /status poll (every 3 s) shows
+      // what runs.
+      notify(errorNotice('stopping the services', error, 'Error stopping services'), { kind: noticeKind(error) });
     } finally {
       stoppingRef.current = false;
       setStopping(false);

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Btn } from './Btn';
 import { Modal } from './Modal';
 import { useDialogs } from '../hooks/useDialogs';
-import { asSentence, errorNotice } from '../utils/apiErrors';
+import { asSentence, errorNotice, noAnswer } from '../utils/apiErrors';
 import { createLoadout, getCatalog, updateLoadout } from '../utils/loadoutAPI';
 import { LOADOUT_NAME_HINT, loadoutNameProblem } from '../utils/loadoutName';
 import './LoadoutEditor.css';
@@ -58,12 +58,16 @@ export function LoadoutEditor({ profile, onClose, onSaved }) {
     } catch (e) {
       // 409 to a create whose earlier try got no answer: that try may have made it.
       const taken = !editing && e.status === 409 && unsureNames.current.has(name);
-      if (e.unanswered) {
+      if (noAnswer(e)) {
         unconfirmed.current = true;
         unsureNames.current.add(name);
       }
-      const said = taken ? `${asSentence(e.message)} The earlier save that got no answer may have created it.` : e.message;
-      const unsure = Boolean(e.unanswered) || taken;
+      // A save given up on says itself that it may have been made; fetch's own
+      // words ("Failed to fetch") do not.
+      const said = taken ? `${asSentence(e.message)} The earlier save that got no answer may have created it.`
+        : noAnswer(e) && !e.unanswered ? `No answer came (${e.message}). It is not known whether it was saved.`
+          : e.message;
+      const unsure = noAnswer(e) || taken;
       setError({ text: unsure ? `${said} Close this form to see the loadouts as they are now.` : said, unsure });
       // Back can still leave the page, and this dialog with it.
       const doing = `saving loadout "${editing ? profile.name : name}"`;

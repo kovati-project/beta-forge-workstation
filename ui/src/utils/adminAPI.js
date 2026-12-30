@@ -13,7 +13,11 @@ import { withSaveLimit } from './saveLimit';
 // Either way the list no longer shows what Authentik has.
 async function userChangeError(res, fallback) {
   const detail = (await res.json().catch(() => null))?.detail;
-  const err = new Error(formatDetail(detail) || fallback);
+  const text = formatDetail(detail);
+  const err = new Error(text || fallback);
+  err.status = res.status;
+  // without the API's reason, a gateway's 502/504 is no answer (apiErrors.js noAnswer)
+  if (!text) err.noDetail = true;
   err.unanswered = detail?.outcome_unknown === true;
   err.partlySaved = Array.isArray(detail?.saved);
   return err;

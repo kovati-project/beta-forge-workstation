@@ -29,6 +29,12 @@ describe('Loadout page: the first load fails', () => {
     expect(pageText(container)).not.toMatch(/unreachable/);
   });
 
+  it('adds no second period to a reason that has one', async () => {
+    const { container } = await open(() => error(500, 'profiles.yaml could not be parsed.'));
+    const said = failedBox(container).querySelector('.error-message').textContent;
+    expect(said).toBe('⚠ Failed to load loadouts: profiles.yaml could not be parsed.');
+  });
+
   it('shows the status when the error answer has no reason', async () => {
     const { container } = await open(() => reply(502, 'Bad Gateway'));
     expect(failedBox(container).textContent).toMatch(/Failed to load loadouts: HTTP 502\./);

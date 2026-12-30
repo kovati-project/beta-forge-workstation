@@ -7,7 +7,7 @@ import { RefreshButton } from './RefreshButton';
 import { Modal } from './Modal';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
-import { errorNotice } from '../utils/apiErrors';
+import { errorNotice, noAnswer } from '../utils/apiErrors';
 import { startDeadline } from '../utils/poll';
 import { SCAN_TIMEOUT_MS } from '../utils/readLimit';
 import { StaleList } from './StaleList';
@@ -93,7 +93,7 @@ export function VectorsTab() {
       // Not awaited: the next delete dialog must not stay locked for this read.
       reloadAndTell();
     } catch (error) {
-      if (error.unanswered) {
+      if (noAnswer(error)) {
         unconfirmed.current = true;
         unread.current = true;
         notify(errorNotice(`deleting collection ${deleteConfirm}`, error), { kind: 'warning' });

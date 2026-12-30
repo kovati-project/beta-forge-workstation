@@ -3,6 +3,7 @@ import {
   getVllmLocalModels, downloadVllmModel, getVllmDownloadStatus, cancelVllmDownload,
 } from '../utils/resourcesAPI';
 import { useDialogs } from './useDialogs';
+import { errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import { usePoll } from './usePoll';
 import { ACTIVE_DL, cancelQuestion, matchFolderCase, slotsServing } from '../utils/models';
 
@@ -105,8 +106,10 @@ export function useVllmDownload(onDone) {
       return true;
     } catch (e) {
       refresh();                      // e.g. refused because another one is running: show it
-      setDlError(e.message);
-      notifyIfGone(`Download of ${repoId} not started: ${e.message}`, { kind: 'error' });
+      // No answer: it may have started; the status read above says.
+      setDlError(noAnswer(e) ? errorNotice(`starting the download of ${repoId}`, e) : e.message);
+      notifyIfGone(errorNotice(`starting the download of ${repoId}`, e, `Download of ${repoId} not started`),
+        { kind: noticeKind(e) });
       return false;
     } finally {
       startingRef.current = false;

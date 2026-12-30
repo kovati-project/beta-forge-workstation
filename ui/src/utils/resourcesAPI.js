@@ -1,5 +1,5 @@
 // Resources API utilities
-import { errorDetail } from './apiErrors.js';
+import { apiError, errorDetail } from './apiErrors.js';
 import { SCAN_TIMEOUT_MS, withReadLimit } from './readLimit.js';
 import { withSaveLimit } from './saveLimit.js';
 
@@ -181,7 +181,7 @@ export async function deleteVectorCollection(name) {
     return await withSaveLimit(async (signal) => {
       const response = await fetch(`/api/vectors/collections/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
       if (response.ok) return await response.json();
-      throw new Error(await errorDetail(response, `Failed to delete collection (HTTP ${response.status})`));
+      throw await apiError(response, `Failed to delete collection (HTTP ${response.status})`);
     }, VECTOR_DELETE_TIMEOUT_MS);
   } catch (error) {
     console.error('Failed to delete collection:', error);

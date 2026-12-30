@@ -50,7 +50,7 @@ describe('Stop All', () => {
 
   it('says so when the connection is lost', async () => {
     const { button } = await stopAll(lost);
-    expect(notices()).toEqual(['Error stopping services: Failed to fetch']);
+    expect(notices()).toEqual(['Not confirmed, stopping the services: no answer came (Failed to fetch). It may or may not have been done.']);
     expect(button().textContent).toBe('Stop All');
     expect(buttonState(button())).toBe('ready');
   });
@@ -77,7 +77,7 @@ describe('Activate a loadout', () => {
     expect(buttonState(activate('my-coder-pair'))).toBe('busy');
 
     await answerHeld(api, held);
-    expect(notices()).toEqual(['Error activating loadout: Failed to fetch']);
+    expect(notices()).toEqual(['Not confirmed, activating loadout "my-coder-pair": no answer came (Failed to fetch). It may or may not have been done.']);
     expect(pageText(container)).not.toMatch(/SWITCHING/);
     expect(buttonState(activate('my-coder-pair'))).toBe('ready');
   });
