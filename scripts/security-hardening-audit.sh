@@ -11,14 +11,16 @@ Usage: bash scripts/security-hardening-audit.sh [-h|--help]
 
 Phase 13 security audit: container settings, secrets written into docker/ and
 configs/ (found by key name; values are not printed), OpenHands sandbox ports,
-Docker networks, docker/.env, UFW and SSH, Authentik, the Caddyfile, logging and
-the Caddy CA. Changes nothing and never asks for a password (sudo -n); run
-`sudo -v` first for what needs root.
+Docker networks, docker/.env, UFW and SSH, Authentik, Caddy (the Caddyfile it
+uses, and whether it asks for a sign-in), logging and the Caddy CA. Changes
+nothing and never asks for a password (sudo -n); run `sudo -v` first for what
+needs root.
 
 Environment:
   WORKSTATION_HOST  address in the printed setup link (default: the value in
                     docker/.env, else a built-in one)
   SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
+  CADDYFILE         the Caddyfile that Caddy reads (default /data/caddy/Caddyfile)
 
 The sandbox ports are compared with OPENHANDS_SANDBOX_BIND_IP in docker/.env
 (default: the Docker bridge gateway).
@@ -39,6 +41,10 @@ source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value: docker/.e
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_password_login
 # shellcheck source=lib/caddy-ca.sh
 source "$REPO_ROOT/scripts/lib/caddy-ca.sh"          # caddy_ca_state
+# shellcheck source=lib/boot-services.sh
+source "$REPO_ROOT/scripts/lib/boot-services.sh"     # caddy_disabled (for caddy-checks.sh)
+# shellcheck source=lib/caddy-checks.sh
+source "$REPO_ROOT/scripts/lib/caddy-checks.sh"      # check_container, check_authentik_ready, check_caddy
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
 # The checks below read docker/, configs/ and docker/.env relative to the repo.
@@ -657,27 +663,11 @@ echo ""
 echo "Authentik Identity Provider:"
 echo ""
 
-# check_authentik <container> <name>: still a failure when docker does not answer,
-# but not one that says the container is down.
-check_authentik() {
-    if [ "$DOCKER_ANSWERS" -eq 0 ]; then
-        check_fail "$2 not checked: cannot query docker"
-    elif container_running "$1"; then
-        check_pass "$2 running"
-    else
-        check_fail "$2 not running"
-    fi
-}
-check_authentik authentik "Authentik service"
-check_authentik authentik-postgres "Authentik PostgreSQL"
-check_authentik authentik-redis "Authentik Redis"
-
-# Check Authentik API responding
-if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
-    check_pass "Authentik API responding on :9080"
-else
-    check_warn "Authentik API not responding on :9080 (might be initializing)"
-fi
+check_container authentik "Authentik service"
+check_container authentik-worker "Authentik worker"
+check_container authentik-postgres "Authentik PostgreSQL"
+check_container authentik-redis "Authentik Redis"
+check_authentik_ready
 
 echo ""
 
@@ -685,31 +675,7 @@ echo ""
 echo "Caddy TLS & Forward Auth:"
 echo ""
 
-# Check if Caddy config exists
-if [ -f "configs/caddy/Caddyfile.security" ]; then
-    check_pass "Caddy security configuration file exists"
-else
-    check_warn "Caddy security configuration not found"
-fi
-
-# Check for Authentik forward_auth in Caddy config
-# grep: 1 is "not in the file", more than 1 "the file could not be read".
-rc=0
-grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Caddy configured with Authentik forward auth" ;;
-    1) check_warn "Caddy forward auth not configured" ;;
-    *) check_warn "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
-
-# Check for internal TLS
-rc=0
-grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Internal TLS enabled in Caddy" ;;
-    1) check_warn "Internal TLS might not be enabled" ;;
-    *) check_warn "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
+check_caddy
 
 echo ""
 

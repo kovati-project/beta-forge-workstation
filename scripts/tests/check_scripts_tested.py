@@ -64,6 +64,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/args.sh": (T + "test-gpu-safe-start.sh", "scripts/deploy-phase03.sh"),
     "scripts/lib/boot-services.sh": T + "test-env-file.sh",
     "scripts/lib/caddy-ca.sh": T + "test-phase13-checks.sh",
+    "scripts/lib/caddy-checks.sh": T + "test-phase13-checks.sh",
     "scripts/lib/container-helpers.sh": T + "test-script-defects.sh",
     "scripts/lib/databases.sh": T + "test-script-defects.sh",
     "scripts/lib/db-roles.sh": T + "test-db-role-passwords.sh",
