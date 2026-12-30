@@ -679,10 +679,11 @@ services:
     # tag suffix means a host that still has the unauthenticated image builds
     # the new one on `up` instead of silently reusing the old one (#164).
     # -locked: the proxy venv installs a hash-locked requirements.txt (#376).
+    # -limits: limited.mjs.
     build:
       context: ./mcp
       dockerfile: filesystem/Dockerfile
-    image: kovati/mcp-filesystem:2.1.0-auth2-locked
+    image: kovati/mcp-filesystem:2.1.0-auth2-locked-limits
     container_name: mcp-filesystem
     restart: unless-stopped
     # Not published (#164): it serves user data, so only containers on
@@ -709,7 +710,9 @@ services:
       - --port=3100
       - --allowed-host=mcp-filesystem:3100
       - --
-      - mcp-server-filesystem
+      # mcp-server-filesystem, with a limit on what one call can read
+      - node
+      - /usr/local/lib/node_modules/@modelcontextprotocol/server-filesystem/dist/limited.mjs
       - /data
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

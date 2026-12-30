@@ -1,0 +1,1 @@
+- `mcp-filesystem` has a new image tag, so `docker compose up` builds it. It starts `limited.mjs` instead of `mcp-server-filesystem`: change that in your own compose override if it repeats the `command`.
