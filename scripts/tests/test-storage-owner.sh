@@ -41,6 +41,8 @@ done
 
 # STUB_CHOWN_LEFT=<n>: only <n> more owners change, then sudo fails (the run is
 # cut off between two of them).
+# STUB_FIND_FAIL=<dir>: a find that only looks, from <dir>, fails after its output.
+# STUB_SWAP=<dir>: <dir> becomes a link between find matching it and the chown.
 cat > "$STUB/sudo" <<'EOF'
 #!/usr/bin/env bash
 echo "sudo $*" >> "$LOG"
@@ -84,14 +86,14 @@ case "$1" in
     chown) shift; do_chown "$@" ;;
     find)
         shift
-        paths=() tests=() uid="" not_uid="" quit="" run=()
-        while [ $# -gt 0 ] && [[ $1 != -* && $1 != '!' ]]; do inside "$1"; paths+=("$1"); shift; done
+        paths=() tests=() uid="" quit="" run=()
+        while [ $# -gt 0 ] && [[ $1 != -* && $1 != '(' ]]; do inside "$1"; paths+=("$1"); shift; done
         while [ $# -gt 0 ]; do
             case "$1" in
-                -mindepth|-maxdepth|-type|-perm) tests+=("$1" "$2"); shift 2 ;;
+                -mindepth|-maxdepth|-type|-perm|-path) tests+=("$1" "$2"); shift 2 ;;
+                '('|')'|-o|-prune|-follow) tests+=("$1"); shift ;;
                 -uid) uid=$2; shift 2 ;;
                 -user) [ "$2" = root ] || exit 97; uid=0; shift 2 ;;
-                '!') [ "$2" = -uid ] || exit 97; not_uid=$3; shift 3 ;;
                 -print) shift ;;
                 -quit) quit=1; shift ;;
                 -exec) shift; while [ "$1" != '{}' ]; do run+=("$1"); shift; done; shift 2 ;;
@@ -102,13 +104,18 @@ case "$1" in
         while IFS= read -r f; do
             o=$(owner_of "$f")
             [ -z "$uid" ] || [ "$o" = "$uid" ] || continue
-            [ -z "$not_uid" ] || [ "$o" != "$not_uid" ] || continue
             matched+=("$f")
             [ -z "$quit" ] || break
-        done < <(find "${paths[@]}" "${tests[@]}")
-        [ "${#matched[@]}" -gt 0 ] || exit 0
-        if [ "${#run[@]}" -eq 0 ]; then printf '%s\n' "${matched[@]}"
-        else [ "${run[0]}" = chown ] || exit 97; do_chown "${run[@]:1}" "${matched[@]}"
+        done < <(find "${paths[@]}" "${tests[@]}" -print)
+        if [ "${#run[@]}" -eq 0 ]; then
+            [ "${#matched[@]}" -eq 0 ] || printf '%s\n' "${matched[@]}"
+            [ "${paths[0]}" != "${STUB_FIND_FAIL:-}" ] || { echo "find: stub failure" >&2; exit 1; }
+        elif [ "${#matched[@]}" -gt 0 ]; then
+            [ "${run[0]}" = chown ] || exit 97
+            if [[ -n "${STUB_SWAP:-}" && " ${matched[*]} " == *" $STUB_SWAP "* ]]; then
+                rmdir "$STUB_SWAP" && ln -s "$WORK/elsewhere" "$STUB_SWAP"
+            fi
+            do_chown "${run[@]:1}" "${matched[@]}"
         fi ;;
     *) echo "sudo stub: $1" >&2; exit 97 ;;
 esac
@@ -134,7 +141,7 @@ listing() {
     find "$DATA" "$@" | awk -v data="$DATA" '
         FILENAME != "-" { u[$2] = $1; next }
         { print ($0 in u ? u[$0] : 0), "/data" substr($0, length(data) + 1) }
-    ' "$OWNERS" - | sort -k2
+    ' "$OWNERS" - | LC_ALL=C sort -k2
 }
 owned_by() { [ "$(listing -path "$DATA${2#/data}" | cut -d' ' -f1)" = "$1" ]; }
 dirs_of() { listing -type d | awk -v u="$1" '$1 == u { print $2 }' | tr '\n' ' '; }
@@ -191,7 +198,13 @@ own "$ME" /data/models/vllm/private
 chmod 700 "$DATA/models/vllm" "$DATA/models/vllm/private" "$DATA/loadout-manager"
 before=$(listing)
 : > "$LOG"
-old=$(umask); umask 077; run_all; umask "$old"
+old=$(umask); umask 077
+for s in "${SCRIPTS[@]}"; do
+    run "$s"
+    check "$s: exits 0"                                test "$RC" = 0
+    check "$s: no note about containers' own files"    bash -c '! grep -q "root owns" <<<"$0"' "$OUT"
+done
+umask "$old"
 check "no owner changes"                               test "$(listing)" = "$before"
 check "no recursive chown or chmod"                    no_recursive
 check "a private directory stays 700"                  test "$(mode_of /data/models/vllm)" = 700
@@ -220,8 +233,9 @@ check "what root made inside stays root's"             owned_by 0 /data/models/v
 check "...also the whisper cache"                      owned_by 0 /data/models/whisper/hub
 check "...and the file in n8n's directory"             owned_by 0 /data/n8n/config
 check "names the folders with something of root's"     said "NOTE: root owns files or folders in $DATA/models/vllm $DATA/models/whisper"
-check "says that n8n's directory has another owner"    said "sudo chown -R 1000:1000 $DATA/n8n"
-cmd=$(grep -F 'sudo find ' <<<"$OUT" | sed 's/^ *//')
+check "names n8n's directory for root's file"          said "NOTE: root owns files or folders in $DATA/n8n"
+check "...with a command for uid 1000"                 said "  sudo find $DATA/n8n -user root -exec chown -h 1000:1000 {} +"
+cmd=$(grep -F "sudo find $DATA/models" <<<"$OUT" | sed 's/^ *//')
 check "prints the command"                             test "$cmd" = \
     "sudo find $DATA/models/vllm $DATA/models/whisper -user root -exec chown -h $ME:$ME {} +"
 # shellcheck disable=SC2086  # the printed command, split into words as a shell would
@@ -229,12 +243,102 @@ env PATH="$STUB:$PATH" WORK="$WORK" OWNERS="$OWNERS" LOG="$LOG" $cmd
 check "the command gives the user what root had there" owned_by "$ME" /data/models/whisper/hub
 check "...and leaves Piper's"                          owned_by 911 /data/models/piper/voice.onnx
 
-echo "a parent with something of root's covers its children"
+echo "root's files deep inside, on a used host"
 fresh
-mkdir -p "$DATA/models/a" "$DATA/models/vllm/b"
-run setup-storage.sh
+run_all
+# made by the user or a container: the folders above; made as root: the last one or two
+mine() { # mine <dir under /data>: it, and the new directories above it, are the user's
+    local d=$1
+    mkdir -p "$DATA/$d"
+    while [ "$d" != . ]; do
+        if owned_by 0 "/data/$d"; then own "$ME" "/data/$d"; fi
+        d=$(dirname "$d")
+    done
+}
+mine models/hf-cache/hub
+mine models/whisper/hub
+mine checkpoints/axolotl/run1
+mine datasets/images/raw/set
+mine datasets/text/raw
+own 999 /data/datasets   # listed folders keep the owner they have
+own 911 /data/models/piper
+mine n8n/binaryData/a
+own 1000 /data/n8n
+own 1000 /data/n8n/binaryData
+own 1000 /data/n8n/binaryData/a
+mkdir -p "$DATA"/models/hf-cache/hub/models--org--new "$DATA"/models/whisper/hub/models--x \
+    "$DATA"/checkpoints/axolotl/run1/checkpoint-500 "$DATA"/n8n-files/inbox "$WORK/elsewhere/sub"
+: > "$DATA/datasets/images/raw/set/img.png"
+: > "$DATA/n8n/binaryData/a/blob"
+: > "$DATA/models/piper/voice.onnx"
+: > "$DATA/models/piper/other"
+own 911 /data/models/piper/voice.onnx
+own 911 /data/models/piper/other
+# a link to files of root's outside: not followed
+ln -s "$WORK/elsewhere" "$DATA/datasets/text/raw/link"
+own "$ME" /data/datasets/text/raw/link
+
+check "no folder above the listed ones is root's"      test "$(dirs_of 0 | grep -cE 'hub/ |run1/ |set/ ')" = 0
+run setup-storage-phase07.sh
 check "exits 0"                                        test "$RC" = 0
-check "one folder in the command"                      said "sudo find $DATA/models -user root "
+named="$DATA/datasets/images/raw $DATA/checkpoints/axolotl $DATA/models/hf-cache $DATA/models/whisper"
+check "names the listed folders, at any depth"         said "NOTE: root owns files or folders in $named
+"
+check "...and one command for them"                    said "  sudo find $named -user root -exec chown -h $ME:$ME {} +"
+check "n8n's two directories, at any depth"            said "  sudo find $DATA/n8n $DATA/n8n-files -user root -exec chown -h 1000:1000 {} +"
+cmds=$(grep -F 'sudo find ' <<<"$OUT" | sed 's/^ *//')
+before=$(listing)
+while IFS= read -r cmd; do
+    # shellcheck disable=SC2086  # the printed command, split into words as a shell would
+    env PATH="$STUB:$PATH" WORK="$WORK" OWNERS="$OWNERS" LOG="$LOG" $cmd
+done <<<"$cmds"
+changed=$(diff <(echo "$before") <(listing) | sed -n 's/^< 0 //p' | tr '\n' ' ')
+check "the commands take what root had"                test "$changed" = \
+    "/data/checkpoints/axolotl/run1/checkpoint-500 /data/datasets/images/raw/set/img.png /data/models/hf-cache/hub/models--org--new /data/models/whisper/hub/models--x /data/n8n-files/inbox /data/n8n/binaryData/a/blob "
+check "...and nothing else"                            test "$(diff <(echo "$before") <(listing) | grep -c '^<')" = 6
+run setup-storage-phase07.sh
+check "no note after them"                             quiet
+
+own 0 /data/models/piper/other
+mkdir -p "$DATA/models/extra/deep"
+own "$ME" /data/models/extra
+run setup-storage-phase07.sh
+check "root's file in Piper's folder names it"         said "NOTE: root owns files or folders in $DATA/models $DATA/models/piper
+"
+run setup-storage-phase04.sh
+check "phase04 lists neither: no note"                 quiet
+own 0 /data/models/hf-cache/hub/models--org--new
+run setup-storage.sh
+check "setup-storage names its own folders"            said "NOTE: root owns files or folders in $DATA/models
+"
+own "$ME" /data/models/piper/other
+own "$ME" /data/models/extra/deep
+run setup-storage.sh
+check "...a listed folder below by itself"             said "NOTE: root owns files or folders in $DATA/models/hf-cache
+"
+
+echo "a check that fails"
+run setup-storage.sh STUB_FIND_FAIL="$DATA/checkpoints"
+check "exits 0"                                        test "$RC" = 0
+check "says what could not be checked"                 said "NOTE: could not check $DATA/checkpoints for files of root."
+check "...and still names what was found"              said "NOTE: root owns files or folders in $DATA/models/hf-cache"
+run setup-storage.sh STUB_FIND_FAIL="$DATA/models/hf-cache"
+check "a folder with a find before the fault is named" said "NOTE: root owns files or folders in $DATA/models/hf-cache"
+check "...not called unchecked"                        bash -c '! grep -q "could not check" <<<"$0"' "$OUT"
+run setup-storage-phase07.sh STUB_FIND_FAIL="$DATA/n8n"
+check "n8n's too: exits 0"                             test "$RC" = 0
+check "...and says it"                                 said "NOTE: could not check $DATA/n8n for files of root."
+run setup-storage.sh STUB_FIND_FAIL="$DATA"
+check "the closed directories too: exits 0"            test "$RC" = 0
+check "...and says it"                                 said "NOTE: could not check who can open $DATA and $DATA/loadout-manager."
+
+echo "a link swapped in just before the chown"
+fresh
+mkdir -p "$WORK/elsewhere"
+run setup-storage.sh STUB_SWAP="$DATA/models/hf-cache"
+check "exits 0"                                        test "$RC" = 0
+check "it was swapped"                                 test -L "$DATA/models/hf-cache"
+check "the link is not followed"                       test "$(awk -v p="$WORK/elsewhere" '$2 == p' "$OWNERS")" = ""
 
 echo "cut off between two owners"
 for s in "${SCRIPTS[@]}"; do

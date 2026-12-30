@@ -378,6 +378,37 @@ run deploy-phase07.sh STUB_PS=jupyterlab STUB_404=8888
 check "deploy: the same with an unusable token: a warning, not a failure" rc_is 0
 check "deploy: ...which asks for a token first"    says 'Set a real JUPYTER_TOKEN in docker/.env first'
 
+# The storage step's NOTEs on file owners are shown again after everything else.
+STORAGE_STUB="$REPO/scripts/setup-storage-phase07.sh"
+cat > "$STORAGE_STUB" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "Creating directories"
+echo "NOTE: root owns files or folders in /x"
+echo "  sudo find /x -user root"
+echo ""
+echo "Storage done"
+exit "${STUB_STORAGE_RC:-0}"
+STUBEOF
+note=$'NOTE: root owns files or folders in /x\n  sudo find /x -user root'
+ends_with_note() { [[ "$OUT" == *"$note" ]]; }
+notes() { grep -c '^NOTE: root owns' <<<"$OUT"; }
+env_token tok-not-a-real-secret
+run deploy-phase07.sh STUB_PS=jupyterlab
+check "deploy: the storage output is shown"          says 'Storage done'
+check "deploy: its NOTE once more at the end"        ends_with_note
+check "deploy: ...so twice in all"                   test "$(notes)" = 2
+run deploy-phase07.sh STUB_PS=jupyterlab STUB_404=8888
+check "deploy: also when the deploy fails"           rc_is 1
+check "deploy: ...at the end"                        ends_with_note
+run deploy-phase07.sh STUB_STORAGE_RC=3
+check "deploy: a failing storage step ends it"       rc_is 3
+check "deploy: ...with its output"                   says 'Storage done'
+check "deploy: ...before the compose check"          lacks '[3/4]'
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STORAGE_STUB"
+run deploy-phase07.sh STUB_PS=jupyterlab
+check "deploy: no NOTE, nothing added"               lacks 'NOTE: root owns'
+env_token changeme
+
 # ── phases 09 and 13 leave existing databases alone (#233) ───────────────────
 echo "phases 09 and 13 and the databases"
 cp "$ROOT"/scripts/{deploy-phase09,validate-phase09,deploy-phase13}.sh "$REPO/scripts/"

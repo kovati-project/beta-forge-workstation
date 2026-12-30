@@ -74,11 +74,7 @@ sudo chmod 755 /data/datasets /data/checkpoints /data/notebooks /data/models /da
 # n8n runs as uid 1000 inside the container. The two directories only: what is in them
 # keeps its owner (-h: a link is not followed).
 sudo chown -h 1000:1000 /data/n8n /data/n8n-files
-if [ -n "$(sudo find /data/n8n -mindepth 1 -maxdepth 1 ! -uid 1000 -print -quit)" ]; then
-    echo "NOTE: not everything in /data/n8n belongs to uid 1000, which n8n runs as. If n8n"
-    echo "cannot read or write it:"
-    echo "  sudo chown -R 1000:1000 /data/n8n"
-fi
+root_note 1000:1000 "If n8n (uid 1000) cannot use them, this gives it what root owns there:" /data/n8n /data/n8n-files
 
 echo ""
 echo "✓ All directories created:"

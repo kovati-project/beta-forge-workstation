@@ -40,7 +40,8 @@ if [ "$OWNER_UID" != 0 ]; then
 fi
 
 # A run under umask 077, before this script set its own, left these closed to all but root.
-closed=$(sudo find /data /data/loadout-manager -maxdepth 0 -type d -uid 0 -perm 700)
+closed=$(sudo find /data /data/loadout-manager -maxdepth 0 -type d -uid 0 -perm 700) ||
+    echo "NOTE: could not check who can open /data and /data/loadout-manager."
 if [ -n "$closed" ]; then
     echo "NOTE: only root can open ${closed//$'\n'/ }. If that is not on purpose:"
     echo "  sudo chmod 755 ${closed//$'\n'/ }"
