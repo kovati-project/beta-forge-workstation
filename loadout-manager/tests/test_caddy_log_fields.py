@@ -63,6 +63,8 @@ PARAMETERS = [
 QUERIES = [
     "/grafana/d/x?orgId=1&token={}&from=now-1h", "/grafana/x?a=1;token={}", "/grafana/x?token={}&token={}",
     "/grafana/x?token={}#frag",
+    # an app's address without the slash: the redirect repeats the query in Location
+    "/grafana?token={}",
     # a `;` inside a value is part of it: the whole value goes
     "/grafana/x?token={};{}", "/grafana/x?%74oken={};{}", "/grafana/x?next=%2F{};{}",
     # nested addresses: a literal colon, a relative one, a user name and password
@@ -312,6 +314,8 @@ def test_the_rest_of_a_request_is_logged_as_before():
         ("dify.ai.local", "/mcp/server/" + secret() + "/mcp", {}),
         # close to a credential's name or a nested address, and neither
         ("ai.local", "/loadout/x?pin=true&sidebar=1&keyword=a&side=b&url=http://example.com/a&at=12:30", {}),
+        # an `@` in an address's path is not a user name
+        ("ai.local", "/loadout/y?url=http://h/@scope/pkg", {}),
     ]
     logs = Logs(sent)
     assert logs.written_down() == {}
@@ -331,6 +335,7 @@ def test_the_rest_of_a_request_is_logged_as_before():
         "/triggers/webhook/REDACTED?a=1",
         "/mcp/server/REDACTED/mcp",
         "/loadout/x?pin=true&sidebar=1&keyword=a&side=b&url=http://example.com/a&at=12:30",
+        "/loadout/y?url=http://h/@scope/pkg",
     ]
     assert logs.entry("/loadout/api/")["request"]["headers"]["User-Agent"] == ["probe/1.0"]
     assert logs.entry("/jupyter/")["request"]["headers"]["Referer"] == ["https://ai.local/jupyter/lab?a=1"]

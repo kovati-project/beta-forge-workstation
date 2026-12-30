@@ -333,6 +333,9 @@ for 90 s, then shows an empty `504`. Access stays refused, and recovers as soon 
 Authentik answers. `docker logs caddy` says `timeout awaiting response headers`; look at
 `docker logs authentik`. An app that is merely down gives an empty `502` at once.
 
+**HTTP versions.** HTTP/1.1 and HTTP/2. HTTP/3 is off (`protocols h1 h2`): only TCP 443 is
+published, so a browser could not reach it.
+
 **Stop and restart.** Caddy stops accepting connections, waits up to 5 s for open requests
 and exits, which cuts what is still running (uploads and streams included). It has to be
 below Docker's stop time (10 s).
@@ -358,7 +361,8 @@ own log (`docker logs caddy`) write `REDACTED` in place of:
   `Apikey`, `X-Api-Token`, `X-Goog-Api-Key`, `X-Auth-Token`, `X-Access-Token`,
   `Private-Token`, `X-Gitlab-Token`, `X-Webhook-Secret`, `X-Session-API-Key`,
   `X-App-Passport`, `X-Amz-Security-Token`, `Sec-WebSocket-Protocol` and the CSRF token
-  headers. Those with a `-` also when written with `_`, `Set-Cookie` aside.
+  headers. Those with a `-` also when written with `_` in place of every `-`, `Set-Cookie`
+  aside.
 * **Query and fragment values** of parameters named like a credential (`token`, `code`,
   `state`, `sign`, `key`, `api_key`, `password`, `session_id`, `sid`, `cookie`, `otp`,
   anything with `token` or `secret` in the name, ...), in any letter case.

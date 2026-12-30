@@ -167,6 +167,11 @@
 	# headers keeps the default (1 minute).
 	# docs/runbooks/caddy-subpaths.md, "Time limits".
 	servers {
+		# HTTP/1.1 and HTTP/2, not HTTP/3: compose publishes TCP 443 only, so a
+		# browser told about HTTP/3 (`Alt-Svc`) could never reach it. To offer it,
+		# publish 443/udp first.
+		protocols h1 h2
+
 		timeouts {
 			# an upload has no pause button: a stall is the network (sleep, Wi-Fi)
 			read_body_idle 10m
@@ -247,8 +252,10 @@
 #                       GPU UIs      cannot run under a prefix (root-absolute SPA URLs); their host
 #                                    ports are loopback only (#213), so this is the way in
 #
-# Each `redir /x /x/` makes the bare prefix work (a `handle /x/*` block does not match
-# `/x`, which used to 404). WebSocket upgrades pass through reverse_proxy untouched;
+# Each `redir /x /x/{?query}` makes the bare prefix work (a `handle /x/*` block does not
+# match `/x`, which used to 404) and keeps the query; `{?query}` is empty when there is
+# none, and the target stays a path on this host whatever the query holds. WebSocket
+# upgrades pass through reverse_proxy untouched;
 # do not add `header_up -Upgrade` (it breaks n8n's push channel, Jupyter kernels,
 # the MinIO console and Dify).
 ai.local, localhost {
@@ -271,7 +278,7 @@ ai.local, localhost {
 	# ────── Loadout Manager (GPU Orchestrator) ──────────────────────
 	# The UI uses relative asset URLs and prefixes its API calls at runtime, so it
 	# works here (prefix stripped) and on :8800 (no prefix).
-	redir /loadout /loadout/ permanent
+	redir /loadout /loadout/{?query} permanent
 	handle /loadout/* {
 		import authentik_forward_auth
 		uri strip_prefix /loadout
@@ -282,7 +289,7 @@ ai.local, localhost {
 
 	# ────── Grafana (Monitoring & Alerting) ────────────────────────
 	# GF_SERVER_SERVE_FROM_SUB_PATH=true: Grafana expects the /grafana prefix, so it is NOT stripped.
-	redir /grafana /grafana/ permanent
+	redir /grafana /grafana/{?query} permanent
 	handle /grafana/* {
 		import authentik_forward_auth
 		reverse_proxy grafana:3000
@@ -291,7 +298,7 @@ ai.local, localhost {
 	# ────── Prometheus (Metrics Database) ──────────────────────────
 	# --web.external-url=https://ai.local/prometheus/ with --web.route-prefix=/:
 	# Prometheus serves at its root and writes links/redirects with the prefix.
-	redir /prometheus /prometheus/ permanent
+	redir /prometheus /prometheus/{?query} permanent
 	handle /prometheus/* {
 		import authentik_forward_auth
 		uri strip_prefix /prometheus
@@ -304,7 +311,7 @@ ai.local, localhost {
 	# channel is a WebSocket. This route also forward-auths the webhook paths
 	# (/n8n/webhook/...), and :5678 is loopback only (#474): no outside system can call a
 	# webhook. Opening a route for them without Authentik is an open decision.
-	redir /n8n /n8n/ permanent
+	redir /n8n /n8n/{?query} permanent
 	handle /n8n/* {
 		import authentik_forward_auth
 		uri strip_prefix /n8n
@@ -331,7 +338,7 @@ ai.local, localhost {
 	# (/user/login/?next=...), and its font files (root-absolute /static/fonts/ URLs in its
 	# CSS). Not covered, a harmless 404 on ai.local: /heidi-tips (tips widget). (Its usage
 	# beacon, /__lsa/, is not sent: COLLECT_ANALYTICS=false in docker/compose.training.yml.)
-	redir /label-studio /label-studio/ permanent
+	redir /label-studio /label-studio/{?query} permanent
 	@label_studio_root path /user/login /user/login/ /static/fonts/*
 	redir @label_studio_root /label-studio{uri}
 	handle /label-studio/* {
@@ -343,7 +350,7 @@ ai.local, localhost {
 	# ────── JupyterLab (Code & Analysis) ───────────────────────────
 	# NOTEBOOK_ARGS=--ServerApp.base_url=/jupyter (prefix kept). Kernels and terminals
 	# are WebSockets, so no read/write timeout on the upstream.
-	redir /jupyter /jupyter/ permanent
+	redir /jupyter /jupyter/{?query} permanent
 	handle /jupyter/* {
 		import authentik_forward_auth
 		reverse_proxy jupyterlab:8888 {
@@ -378,7 +385,7 @@ ai.local, localhost {
 	# ────── MinIO Console (S3 Storage UI) ──────────────────────────
 	# MINIO_BROWSER_REDIRECT_URL=https://ai.local/minio/ (prefix stripped). The S3
 	# API (:9000) is not proxied here.
-	redir /minio /minio/ permanent
+	redir /minio /minio/{?query} permanent
 	handle /minio/* {
 		import authentik_forward_auth
 		uri strip_prefix /minio
@@ -421,7 +428,7 @@ ai.local, localhost {
 			header_up X-Kovati-Via caddy
 		}
 	}
-	redir /v1 /v1/ permanent
+	redir /v1 /v1/{?query} permanent
 	handle /v1/* {
 		import authentik_forward_auth
 		reverse_proxy loadout-manager-caddy:8801 {
