@@ -98,7 +98,7 @@ def _langfuse_auth():
 
 # A field of a trace nested more than MAX_DEPTH levels deep is replaced by this
 # text: whatever was logged, FastAPI cannot write it into the answer (a 500 for
-# the whole page from about 100 levels on), and nobody reads it on the page.
+# the whole page a few hundred levels down), and nobody reads it on the page.
 DEEP_FIELD = f"(not shown: {TOO_DEEP})"
 
 # Arrays and objects that open deeper than this in Langfuse's answer are cut out
@@ -107,7 +107,7 @@ DEEP_FIELD = f"(not shown: {TOO_DEEP})"
 _PARSE_DEPTH = MAX_DEPTH + 8
 
 # A JSON string (with its escapes) or a bracket: the brackets in strings are text.
-_JSON_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|[\[\]{}]', re.DOTALL)
+_JSON_TOKEN = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)|[\[\]{}]', re.DOTALL)
 
 
 def _cut_deep(text: str, depth: int) -> str:
@@ -203,7 +203,7 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
     from page `first` on, until there are `wanted` of them, Langfuse has no more,
     or MAX_SCAN_PAGES were read. complete is True when Langfuse had no more, so
     `found` is every match from there. meta is that of the last page read, and
-    read the number of traces read."""
+    read the number of different traces read."""
     found: List[Dict] = []
     seen = set()
     read = 0
@@ -216,6 +216,7 @@ async def _scan(client: httpx.AsyncClient, params: Dict, auth,
             key = trace.get("id")
             if isinstance(key, str):
                 if key in seen:
+                    read -= 1
                     continue
                 seen.add(key)
             if matches(trace):
@@ -292,9 +293,9 @@ async def get_traces(
     max_latency are applied here: Langfuse's pages are read until page `page`
     of the matches is full, at most MAX_SCAN_PAGES of them. total counts the
     matches; with total_is_lower_bound true the scan stopped early and there may
-    be more. searched_only_newest is the number of traces read when the scan
-    stopped at MAX_SCAN_PAGES before the page was full: the matches counted are
-    those among the newest that many, and older traces were not searched (null
+    be more. searched_only_newest is the number of different traces read when the
+    scan stopped at MAX_SCAN_PAGES before the page was full: the matches counted
+    are those among the newest that many, and older traces were not searched (null
     otherwise).
 
     The search stops when the caller disconnects.

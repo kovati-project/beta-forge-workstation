@@ -480,6 +480,22 @@ def test_a_scan_that_did_not_reach_its_bound_names_no_limit(api, lf, rows, param
     assert body["searched_only_newest"] is None
 
 
+def test_a_trace_read_twice_is_not_counted_twice_as_searched(api, lf):
+    size, pages = lf.traces.SCAN_PAGE_SIZE, lf.traces.MAX_SCAN_PAGES
+    rows = _rows(size * pages * 2)
+
+    def handler(request):       # one new trace arrives between two pages
+        start = (int(request.url.params["page"]) - 1) * (size - 1)
+        return httpx.Response(200, json={"data": rows[start:start + size],
+                                         "meta": {"totalPages": 2 * pages}})
+    lf.state["handler"] = handler
+
+    body = _get(api, min_latency=5)
+
+    assert len(lf.seen) == pages
+    assert body["searched_only_newest"] == size * pages - (pages - 1)
+
+
 # ── the search stops when the caller has gone (T2) ──────────────────────────
 
 def test_the_scan_stops_when_the_caller_disconnects(api, lf):
@@ -534,6 +550,42 @@ def test_the_scan_stops_when_the_caller_disconnects(api, lf):
     assert cancelled == ["1"]                   # the read it was waiting for ends too
 
 
+def test_a_caller_who_is_still_there_is_not_cancelled(api, lf):
+    import asyncio
+
+    HANG = 30
+    heard = asyncio.Event()     # the watch has had a message and asks again
+    calls = 0
+
+    async def handler(request):       # a slow Langfuse
+        await asyncio.wait_for(heard.wait(), HANG)
+        return httpx.Response(200, json={"data": _rows(3, slow={1}), "meta": {"totalPages": 1}})
+
+    lf.state["handler"] = handler
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/traces",
+             "raw_path": b"/api/traces", "query_string": b"min_latency=5",
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = []
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        if calls == 1:          # the GET's empty body: a message, but no goodbye
+            return {"type": "http.request", "body": b"", "more_body": False}
+        heard.set()
+        await asyncio.get_running_loop().create_future()
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(asyncio.wait_for(api.client.app(scope, receive, send), HANG))
+
+    assert sent[0]["status"] == 200
+    body = json.loads(b"".join(m.get("body", b"") for m in sent[1:]))
+    assert [t["id"] for t in body["traces"]] == ["t1"]
+
+
 # ── one trace nested too deeply does not take the others down (T5) ──────────
 
 def _nested(depth):
@@ -572,3 +624,5 @@ def test_brackets_in_strings_do_not_count_as_nesting():
 
     assert json.loads(traces._cut_deep(text, 4)) == {
         "data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [None]}]}
+    # Cut off inside a string: what follows the quote is still text.
+    assert traces._cut_deep('["[[[[[[', 4) == '["[[[[[['
