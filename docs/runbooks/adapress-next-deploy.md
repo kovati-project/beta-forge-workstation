@@ -107,7 +107,7 @@ sudo du -sh /data/datasets                                       # only for the 
 
 **STOP** on:
 
-- modified tracked files, another commit, or a loadout switch in progress;
+- modified tracked files (one exception below), another commit, or a loadout switch in progress;
 - Node older than 20: the update builds the UI on the host, and `react-router` 7 declares
   Node 20 or newer (`deploy-ui.sh` itself only refuses below 18). Update Node first;
 - a Docker older than 28, or no answer, unless `mcp-fetch` and `mcp-browser` are both in
@@ -122,6 +122,11 @@ sudo du -sh /data/datasets                                       # only for the 
   now are not, so check that the value is what you want;
 - `ALERT_WEBHOOK_URL`: an `@` may have to be `%40`, and n8n is reached as
   `http://n8n:5678/webhook/...` (Unreleased notes, "Saved URLs with an `@`" and #474).
+
+**Only `configs/prometheus/alertmanager.yml` is modified?** That is no STOP: the old UI saves
+changes to the alert routing in this file. Leave it as it is, and do not commit, stash or
+restore it. No commit in this range changes it, so the merge in step 2 keeps your version, and
+step 4 copies it to the new live config, with its receivers.
 
 **Choose the commit.** Pin it, so that a merge during the window changes nothing:
 
@@ -255,8 +260,27 @@ ls -l "$NBK"; echo "$NBK"
 cat "$NBK/git-head"; docker image inspect -f ok loadout-manager:pre-deploy
 ```
 
-Expect five files, none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
+Expect these five files (after a second run also the copies below), none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
 otherwise: the rollback needs all of them.
+
+Then copy the Loadout Manager's own files, and what it shows now, to compare after step 4:
+
+```bash
+sudo cp -aT /data/loadout-manager "$NBK/loadout-manager"
+sudo cp configs/prometheus/alertmanager.yml "$NBK/alertmanager.yml.old"
+api http://localhost:8800/schedule > "$NBK/schedule.txt"
+api http://localhost:8800/status > "$NBK/status.txt"
+api http://localhost:8800/api/keys > "$NBK/keys.txt"          # names, not the keys
+api http://localhost:8800/api/assistant/configs | grep -o '"name":"[^"]*"' > "$NBK/assistants.txt"
+sudo ls "$NBK/loadout-manager"; head -c 300 "$NBK"/{schedule,status,keys,assistants}.txt
+```
+
+Expect the folder's files (`state.json` and others), JSON without `"detail"` for the first three,
+and the names of your assistant configs, if you have any. **STOP** otherwise: step 4 and a rollback use these copies.
+
+**Who may read `$NBK`:** only you and root (mode 700). Keep it that way, and do not copy it to
+another machine or a share: it holds `docker/.env`, the hashes of the API keys, the API keys of
+the assistants and the WireGuard key. Step 13 says when to delete it.
 
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
@@ -481,12 +505,39 @@ docker ps -a --format '{{.Names}} {{.Status}}' | grep -v ' Up '   # stopped or r
 docker port n8n; docker port langfuse                       # 127.0.0.1 only
 docker logs loadout-manager 2>&1 | grep 'LLM endpoint'      # on :8801/v1
 docker exec n8n wget -qO- http://loadout-manager:8801/v1/models | grep -o kovati-chat | head -1
-docker logs alertmanager-init-permissions       # created the live config from configs/alertmanager/...
+docker logs alertmanager-init-permissions       # created the live config from configs/alertmanager/... (or see below)
 curl -s localhost:8800/status | grep -oE '"env_write_pending":[^,}]*'    # null
 bash scripts/setup-minio-buckets.sh --check                  # [SECRETS] MinIO buckets: OK
 docker ps --format '{{.Names}} {{.Status}}' | grep '^mcp-'   # mcp-relay, mcp-egress: healthy
 bash scripts/validate-phase08.sh                             # "0 failed", "Phase 08 READY"
 ```
+
+Then check that the Loadout Manager reads its old files. Compare with the copies from step 1:
+
+```bash
+for p in schedule api/keys api/assistant/configs api/operations/alert-routing; do
+  echo "$p $(api -o /dev/null -w '%{http_code}' "http://localhost:8800/$p")"       # 200, four times
+done
+names() { grep -oE '"(id|name|profile|time)":"[^"]*"' "$@"; }
+diff <(api http://localhost:8800/schedule | names) <(names "$NBK/schedule.txt") && echo same schedule
+diff <(api http://localhost:8800/api/keys | names) <(names "$NBK/keys.txt") && echo same keys
+diff <(api http://localhost:8800/api/assistant/configs | names) <(names "$NBK/assistants.txt") && echo same assistants
+pick() { grep -oE '"(active_profile|last_error)":("[^"]*"|null)' "$@"; }
+pick "$NBK/status.txt"                                                             # before the update
+api http://localhost:8800/status | pick                                            # the same now, last_error null
+sudo find /data/loadout-manager -name '*.damaged*'                                 # nothing
+```
+
+**STOP** on an entry that is missing, a `503`, a `*.damaged` file, another
+`active_profile` or a `last_error`, and do not go back to `5ab203c` before you have read
+[Rollback](#rollback): the old version overwrites a damaged file.
+
+If the log of `alertmanager-init-permissions` says that `configs/prometheus/alertmanager.yml` was
+changed on this host, the live config is your old file, with its receivers and also with its old
+inhibit rule. Open `/data/loadout-manager/alertmanager/alertmanager.yml` with `sudo nano`, replace
+only its `inhibit_rules` block with the one in `configs/alertmanager/alertmanager.yml`, and run
+`curl -fsS -X POST http://127.0.0.1:9093/-/reload`. Do not use "Go back to the default" in
+`configs/alertmanager/README.md`: it drops your receivers.
 
 `mcp-fetch` and `mcp-browser` now sit on an internal network (#68): clients reach them
 through `mcp-relay`, and they reach the internet through `mcp-egress`. This `update.sh`
@@ -834,8 +885,9 @@ Then:
 - The rotation of the three Postgres role passwords is still unproven
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
-- After some days without trouble, delete `$NBK` and the catch-up's `$BK`: both
-  hold secrets. So do the runs in `/data/backups-keep`, which nothing deletes for you.
+- After a week without trouble, once you are sure that you will not roll back, delete `$NBK`
+  (`sudo rm -r "${NBK:?}"`) and the catch-up's `$BK`: both hold secrets. So do the runs in
+  `/data/backups-keep`. Nothing deletes any of them for you.
 
 ### 13b. Optional: container log limit (Kasem's choice) `[DATA]` `[IRREVERSIBLE]`
 
@@ -1106,6 +1158,40 @@ No database version changes in this range, so going back needs no data restore. 
 fixing the one broken service; `docker logs <name>` usually says why. **Leave `docker/.env`
 as it is**: the old files ignore the new lines, and the old copy may lack your API key.
 
+**First check the Loadout Manager's files.** `5ab203c` takes a damaged file for an empty one and
+overwrites it at the next change. Set `NBK` to the path from step 1, then:
+
+```bash
+sudo test -d "${NBK:?}/loadout-manager" || echo "STOP: NBK is wrong: $NBK"
+for f in api_keys schedule assistant alert-history state; do
+  if ! sudo test -e "/data/loadout-manager/$f.json"; then
+    sudo test ! -e "${NBK:?}/loadout-manager/$f.json" || echo "missing: $f.json"
+  else
+    sudo cat "/data/loadout-manager/$f.json" | python3 -m json.tool >/dev/null 2>&1 || echo "damaged: $f.json"
+  fi
+done
+sudo find /data/loadout-manager -name '*.json.damaged*'
+```
+
+Put the copy from step 1 back for each file that this names (for `NAME.json.damaged` that is
+`NAME.json`), and for a store that answers `503` in the checks of step 4, even if nothing is printed
+here: `schedule` is `schedule.json`, `api/keys` is `api_keys.json`, `api/assistant/configs` is
+`assistant.json`. If all of them answer `503`, `docker/.env` is the cause (step 4), not these files. If all of them answer `401`
+with a key that worked in step 1, it is `api_keys.json`.
+
+```bash
+f=NAME.json
+sudo test -s "${NBK:?}/loadout-manager/$f" &&
+  docker stop loadout-manager &&
+  { ! sudo test -e "/data/loadout-manager/$f" ||
+    sudo mv "/data/loadout-manager/$f" "/data/loadout-manager/$f.before-putback-$(date +%H%M%S)"; } &&
+  sudo cp -a "$NBK/loadout-manager/$f" "/data/loadout-manager/$f" && echo "put back $f"
+```
+
+No `put back` line means that nothing was changed, or that the copy failed: find out why before
+you go on. What changed in that file since step 1 is lost, such as a new API key, and a key you
+deleted since then works again: delete it again. The block below starts the Loadout Manager.
+
 Full return to `5ab203c`. Set `NBK` to the path from step 1 first. The block stops before
 changing anything if that path is wrong or git refuses, and names each service that fails:
 
@@ -1157,6 +1243,12 @@ This is the `5ab203c` script, which does not fail on what it cannot check, so lo
 be no `warning: ... does not render` line, and the table must list the containers you expect
 (an empty or cut-off table means `docker ps` or a render failed).
 
+- **Switched-off services can start again.** The Loadout Manager of `5ab203c` ignores
+  `DISABLED_SERVICES`: a loadout you activate, or a scheduled switch, starts the services in that
+  line too if they are part of it, such as `label-studio` in `training-lora-image`. Stop them
+  afterwards with `docker stop <name>`, after every such switch.
+- **Schedule entries you removed before the window** are not back. Add them again
+  ([part C](#c-the-window)); `$NBK/schedule.txt` has those that were left at step 1.
 - **Authentik stays on the new container on purpose.** It is the same build under another
   image name. The old name now holds an image for another processor type, so going back could
   end all sign-ins. So until the next attempt do not run `start-all.sh`, bring up
