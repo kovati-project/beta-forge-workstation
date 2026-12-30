@@ -10,7 +10,7 @@ import logging
 import sqlite3
 import time
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import partial
 from typing import Callable
 
@@ -18,8 +18,8 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import (IDLE_STATES, Signals, is_pause, mask_private_keys, one_line, redact, render, scan,
-                     visible)
+from .digest import (IDLE_STATES, Signals, is_pause, is_sent_message, is_state, mask_private_keys, one_line,
+                     redact, render, scan, visible)
 from .openhands import UnusableAnswer
 from .store import Store
 from .supervisor import REVIEW_TIMEOUT, Decision, ModelRefused, ModelUnreachable, ReviewInput
@@ -44,6 +44,7 @@ PAUSE_CONFIRM_SECONDS = 180
 RESUME = "The review is done. Go on with your task."
 NOT_PAUSED = "the agent did not pause, and it cannot be reviewed"
 START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
+CLOSED = ("STOPPED", "ARCHIVED", "ERROR")  # conversation statuses: no agent runs, no message is taken
 # OpenHands errors (timeouts, restarts, 5xx) while watching: back off, and fail
 # the task only after this many polls in a row have failed.
 MAX_OPENHANDS_ERRORS = 5
@@ -108,6 +109,53 @@ def is_transient(e: BaseException) -> bool:
     return False
 
 
+def failure_kind(e: BaseException) -> str:
+    """How a review failed."""
+    if isinstance(e, ModelUnreachable):
+        return "unreachable"
+    return "refused" if isinstance(e, ModelRefused) else "unusable"
+
+
+def is_refusal(e: BaseException) -> bool:
+    """OpenHands refuses the request for good: trying it again would change nothing."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return False
+    code = e.response.status_code
+    return 400 <= code < 500 and code not in (408, 425, 429)
+
+
+@dataclass
+class Delivery:
+    """A decision that is being carried out. It is kept until its outcome is recorded, so
+    that it is tried again instead of being reviewed again. One that sends the agent a
+    message is on disk from before the message goes out, so that a restart does not send
+    it twice (an escalation is not: see TaskRun._save).
+
+    A message is looked for among the conversation's events (the user's `message`, with this
+    text, after `after`) before it is sent again. What cannot be told that way:
+    - OpenHands had not stored it yet when the events were read (still handling the request):
+      it is sent a second time, after a `retry` record.
+    - A message with the same text came from elsewhere in between: it is taken for this one
+      and not sent; the agent has that text.
+    - A secret that OpenHands hides makes the stored text differ: the rest is compared, so in
+      doubt it counts as arrived and is not repeated."""
+    decision: dict
+    source: str
+    upto: int
+    cut: bool
+    count_review: bool        # an operator's: the review it counts as is not recorded yet
+    cid: str = ""
+    after: int = -1           # the last event there was before the first try
+    text: str | None = None   # the message; None: an escalation
+    steer: bool = False       # the message counts as a correction
+    resend: bool = True       # False: only looked for, then dropped
+    why: str = ""             # why it is dropped then
+    stopped: bool = False     # an escalation that has stopped the old conversation
+    tries: int = 0            # that failed
+    out: bool = False         # the message is known to be in the conversation
+    released: bool = False    # the pause it ends is over
+
+
 @dataclass
 class Review:
     """A review that is out: the call to the model and what its answer covers."""
@@ -149,6 +197,8 @@ class Overseer:
         self._guard: asyncio.Task | None = None
         self._late: set[asyncio.Task] = set()  # records nobody waits for
         self.unrecorded = False  # the end of a task was lost to a damaged database
+        # Conversations still to be stopped, also here: a damaged database gives no list.
+        self.unstopped: set[str] = set()
         self.saving = asyncio.Lock()  # one change of OpenHands' settings at a time
         self.unrestored: dict | None = None  # a swap whose local settings are not back yet
         self.model_down: str | None = None  # MODEL_KEY
@@ -173,6 +223,8 @@ class Overseer:
                     if not failed:
                         failed = True
                         self.db_waiting += 1
+                        for run in self.runs.values():
+                            run.db_failed = run.db_failed or self.clock()
                         log.error("the database cannot be used, trying again: %s", e)
                         if self._guard is None or self._guard.done():
                             self._guard = asyncio.create_task(self._guard_runs(), name="database-guard")
@@ -308,7 +360,16 @@ class Overseer:
         """Restore the settings a recorded swap replaced and stop an escalated
         conversation that no task ever recorded. Raises if the restore fails.
         Call it with `lock` held."""
-        swap = await self.db(self.store.get_meta, SWAP_KEY)
+        try:
+            swap = await self.db(self.store.get_meta, SWAP_KEY)
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:  # damaged: the record cannot be read
+            if not self.unrestored:
+                raise
+            await self._save_local_settings(self.unrestored)
+            log.info("restored OpenHands' local model settings")
+            return
         if not swap:
             return
         await self._save_local_settings(swap)
@@ -324,24 +385,58 @@ class Overseer:
     # ── conversations that could not be stopped ─────────────────────────────
 
     def remember_unstopped(self, cid: str) -> None:
-        cids = self.store.get_meta(UNSTOPPED_KEY) or []
-        if cid not in cids:
-            self.store.set_meta(UNSTOPPED_KEY, [*cids, cid])
+        self.unstopped.add(cid)
+        try:
+            cids = self.store.get_meta(UNSTOPPED_KEY) or []
+            if cid not in cids:
+                self.store.set_meta(UNSTOPPED_KEY, [*cids, cid])
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:  # damaged: only this process knows of it now
+            self.stop_leftovers_later()
+            raise
 
     async def stop_leftovers(self) -> None:
-        """Stop every remembered conversation; raises if one cannot be stopped.
-        Call it with `lock` held."""
-        await self.settle_start()
-        for cid in await self.db(self.store.get_meta, UNSTOPPED_KEY) or []:
+        """Stop every remembered conversation, those added meanwhile too; raises if one
+        cannot be stopped. With a damaged database, those this process remembers are stopped
+        and then that is raised. Call it with `lock` held."""
+        damaged = None
+        try:
+            await self.settle_start()
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError as e:
+            damaged = e
+        done = set()
+        while True:
+            stored = []
+            try:
+                stored = await self.db(self.store.get_meta, UNSTOPPED_KEY) or []
+            except sqlite3.OperationalError:
+                raise
+            except sqlite3.DatabaseError as e:
+                damaged = e
+            cid = next((c for c in [*stored, *sorted(self.unstopped)] if c not in done), None)
+            if cid is None:
+                break
             try:
                 await self.oh.stop(cid)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (404, 410):  # gone is as good as stopped
                     raise
-            await self.db(self._forget_unstopped, cid)
+            done.add(cid)
+            try:
+                await self.db(self._forget_unstopped, cid)
+            except sqlite3.OperationalError:
+                raise
+            except sqlite3.DatabaseError as e:
+                damaged = e
             log.info("stopped leftover conversation %s", cid)
+        if damaged:
+            raise damaged
 
     def _forget_unstopped(self, cid: str) -> None:
+        self.unstopped.discard(cid)
         left = [c for c in self.store.get_meta(UNSTOPPED_KEY) or [] if c != cid]
         if left:
             self.store.set_meta(UNSTOPPED_KEY, left)
@@ -365,16 +460,16 @@ class Overseer:
     async def start_conversation(self, message: str, repository: str | None = None,
                                  branch: str | None = None, start: dict | None = None,
                                  write=None, created: Callable[[str], None] | None = None,
-                                 stopped: Callable[[], object] | None = None) -> str:
+                                 stopped: Callable[[], object] | None = None, task: str | None = None) -> str:
         """Start a conversation. Call it with `lock` held, after stop_leftovers.
-        With `start` (record_start) the caller has recorded the request, and drops the
-        record itself once the ID is on disk; `write` then makes the other records
-        without waiting. `created` is told the ID as soon as there is one, and
-        `stopped` says whether it is still wanted once the request is recorded."""
+        The request is recorded before it is sent, and the caller drops the record itself
+        once the ID is on disk, with `task` here or in `start`. With `start` (record_start)
+        the caller has recorded it already; `write` then makes the other records without
+        waiting. `created` is told the ID as soon as there is one, and `stopped` says whether
+        it is still wanted once the request is recorded."""
         write = write or self.db
-        owned = start is None
-        if owned:
-            start = await self.record_start(message)
+        if start is None:
+            start = await self.record_start(message, task)
             if stopped and stopped():
                 await write(self.store.delete_meta, START_KEY)
                 raise StopRequested()
@@ -398,8 +493,6 @@ class Overseer:
             raise
         if created:
             created(cid)
-        if owned:
-            await write(self.store.delete_meta, START_KEY)
         return cid
 
     async def settle_start(self) -> None:
@@ -444,12 +537,16 @@ class Overseer:
                     await self.stop_leftovers()
                 return
             except Exception as e:  # noqa: BLE001
-                left = None
+                left = set(self.unstopped)
                 with suppress(sqlite3.Error):  # a damaged database must not end the loop
-                    left = await self.db(self.store.get_meta, UNSTOPPED_KEY)
+                    left.update(await self.db(self.store.get_meta, UNSTOPPED_KEY) or [])
+                left = sorted(left)
                 if left:
                     log.error("conversation of an ended task still running (%s); next attempt in %ss: %s",
                               ", ".join(left), delay, redact(repr(e)))
+                elif isinstance(e, sqlite3.Error):
+                    log.warning("the database cannot be read; looking for leftover conversations again "
+                                "in %ss: %s", delay, redact(repr(e)))
                 else:
                     log.warning("a start request got no answer; looking for its conversation again in %ss: %s",
                                 delay, redact(repr(e)))
@@ -467,7 +564,7 @@ class Overseer:
             out.append("the overseer's database cannot be written")
         if swap and not self.lock.locked():
             out.append("OpenHands' local model settings are not restored after an escalation")
-        if unstopped:
+        if unstopped or self.unstopped:
             out.append("a conversation of an ended task could not be stopped")
         if self.supervisor and self.model_down == "refused":
             out.append("the reviewing model refuses the request (check its key and model access)")
@@ -591,7 +688,11 @@ class TaskRun:
         self.pause_polls = 0
         self.pause_report: str | None = None  # made by the guard before it stopped the agent
         self.oh_errors = 0    # OpenHands errors in a row
-        self.undelivered = 0  # reviews in a row whose decision could not be carried out
+        self.undelivered = 0  # tries in a row to carry out a decision that failed
+        self.delivery: Delivery | None = None  # as in the store: a decision being carried out
+        self.ends_pause: float | None = None   # the pause that decision ends, by its start
+        # When the database failed for the first time since a poll of this run got through.
+        self.db_failed: float | None = None
         self.reviewed_state: str | None = None
         self.last_review = self.last_activity = 0.0
         # After a message to the agent, its state flips back to running a few
@@ -614,7 +715,16 @@ class TaskRun:
                 # still starting when it died. _create_once stops it.
                 queued = t["status"] == "queued"
                 self.started = self._started(t)
+                ends = [d["reason"] for d in await self.ov.db(self.store.decisions, self.tid)
+                        if d["action"] == "end"]
+                if ends:
+                    await self._finish_end(ends[-1])
+                    return
                 self._load(t)
+                if self.delivery and self.delivery.after < t["last_event_id"]:
+                    # An older version, which does not know the record, has reviewed on since.
+                    self.undelivered = 0
+                    await self._give_up("discarded", "the run was reviewed past it since")
                 waited = queued and await self._await_model(t)
                 if queued and (waited or not t["started"]):  # queue time doesn't count against limits
                     def begin():
@@ -647,10 +757,22 @@ class TaskRun:
                 if self.review:  # a shutdown: close the connection
                     self.review.call.cancel()
 
+    async def _finish_end(self, recorded: str) -> None:
+        """The `end` is on record and the status is not: an older version wrote them apart
+        and was killed in between. The task is over, as recorded."""
+        status, _, outcome = recorded.partition(": ")
+        await self.ov.db(self.store.update, self.tid, status=status, outcome=outcome,
+                         delivery=None, paused_since=None)
+        self.ended = True
+        self.due_event.set()
+
     def _load(self, t: dict) -> None:
         self.unreviewed_since = t["unreviewed_since"]
         self.paused_since, self.paused_total = t["paused_since"], t["paused_total"]
         self.pause_recorded = self.paused_since is not None
+        dv = t["delivery"]
+        self.delivery = Delivery(**dv) if dv and dv["cid"] == t["conversation"] else None
+        self.undelivered = self.delivery.tries if self.delivery else 0
 
     async def _await_model(self, t: dict) -> bool:
         """Before a task starts: while the last request to the reviewing model failed,
@@ -711,8 +833,12 @@ class TaskRun:
                 self.halted = (f"runtime limit ({self.cfg.max_runtime_minutes} min)", "limit")
             else:
                 # Meanwhile no review is asked for and no answer applied. With no failed
-                # one to count from: the one that is out, or the last that was answered.
-                await self._pause_if_due(now, self.review.started if self.review else self.reviewed_at)
+                # one to count from: the one that is out, or the last that was answered, but
+                # not from before the failure, when a long review interval was as configured.
+                blind = self.review.started if self.review else self.reviewed_at
+                if blind is not None and self.db_failed is not None:
+                    blind = max(blind, self.db_failed)
+                await self._pause_if_due(now, blind)
                 if reason := self._pause_spent(now):
                     await self._halt_paused(cid, reason)
                 else:
@@ -814,6 +940,7 @@ class TaskRun:
         async with self.ov.lock:
             # If either fails, _create tries again and says why: never start on the
             # cloud model, and never put two agents in the same /workspace.
+            # (START_KEY stays until the task has the ID, so a kill in between leaves none unknown.)
             await self.ov.recover_swap()
             leftover = (await self.ov.db(self.store.task, self.tid))["conversation"]
             if leftover:
@@ -823,18 +950,20 @@ class TaskRun:
             await self.ov.stop_leftovers()
             if self.stop_reason or self.halted:  # perhaps while the database was waited for
                 raise StopRequested()
-            cid = await self.ov.start_conversation(message, repository, branch,
+            cid = await self.ov.start_conversation(message, repository, branch, task=self.tid,
                                                    created=partial(setattr, self, "live"),
                                                    stopped=lambda: self.stop_reason or self.halted)
             try:
                 # Recorded before it runs, so a crash from here on does not leak it.
                 await self.ov.db(self.store.update, self.tid, conversation=cid)
+                await self.ov.db(self.store.delete_meta, START_KEY)
                 await self._wait_running(cid)
             except BaseException:  # failed, timed out, stopped or cancelled: don't leak it
                 if await self._stop_once(cid):
                     self.live = None
                     with suppress(sqlite3.OperationalError):  # only when cancelled
                         await self.ov.db(self.store.update, self.tid, conversation=None)
+                        await self.ov.db(self.store.delete_meta, START_KEY)
                 raise
         return cid
 
@@ -877,11 +1006,23 @@ class TaskRun:
                 self.ov.stop_leftovers_later()
                 reason += "; its conversation could not be stopped yet, retrying"
             await self._drop_review(f"the run ended ({status})")  # after the agent is stopped
-            paused = {} if self.paused_since is None else {
-                "paused_since": None, "paused_total": self.paused_total + self.ov.clock() - self.paused_since}
-            recorded = (await db(self.store.task, self.tid))["conversation"]
-            await db(self.store.add_decision, self.tid, recorded, source, "end", reason=f"{status}: {reason}")
-            await db(self.store.update, self.tid, status=status, outcome=reason, report=report, **paused)
+            row = await db(self.store.task, self.tid)
+            recorded, fields = row["conversation"], {"delivery": None}
+            dv, self.delivery = self.delivery, None
+            if dv:  # nothing is asked of OpenHands about it: a stop does not wait
+                if dv.out or self._arrived(dv):
+                    fields["steers"] = row["steers"] + dv.steer
+                else:
+                    await db(self.store.add_decision, self.tid, recorded, dv.source, "discarded",
+                             f"{dv.decision['action']} not known to have been carried out, "
+                             f"the run ended ({status})")
+            if self.paused_since is not None:
+                fields.update(paused_since=None,
+                              paused_total=self.paused_total + self.ov.clock() - self.paused_since)
+            elif dv and dv.released:
+                fields.update(paused_since=None, paused_total=self.paused_total)
+            # One write: a kill cannot leave the record without the status.
+            await db(self.store.end, self.tid, recorded, source, status, reason, report=report, **fields)
         except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
             raise
         except sqlite3.DatabaseError as e:  # a damaged file: waiting does not help
@@ -918,6 +1059,8 @@ class TaskRun:
                             self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact(repr(e)))
                 continue
             self.oh_errors, delay = 0, cfg.poll_seconds
+            if not ov.db_waiting:
+                self.db_failed = None
 
     async def _nap(self, seconds: float) -> None:
         """Until the next poll. The answer to a review and a stop end it at once."""
@@ -1023,6 +1166,10 @@ class TaskRun:
                 raise
             return await self._end_paused("the agent could not be seen to pause")
 
+        if self.delivery:  # before the pause is looked at: a message that arrived ends it
+            await self._settle(now)
+            t = await ov.db(self.store.task, self.tid)
+
         if self.paused_since is not None and await self._hold(cid, now):
             return True
 
@@ -1032,6 +1179,10 @@ class TaskRun:
             return True
 
         await self._pause_if_due(now)
+        if self.delivery:  # a decision that is kept: no review is bought meanwhile
+            if not self._outdated():
+                return now >= self.retry_after and await self._retry(now)
+            await self._give_up("discarded", "the agent did more meanwhile, so it is reviewed again")
         if self.review:  # one is out already
             return False
 
@@ -1114,22 +1265,151 @@ class TaskRun:
         try:
             ended = await self._take(decision, usage, "supervisor", now, review.upto, review.cut)
         except httpx.HTTPError as e:
-            # Counted apart from oh_errors, which the polls until the next answer reset:
-            # else a decision that is never taken would be bought again and again.
-            self.undelivered += 1
-            if self.undelivered >= MAX_OPENHANDS_ERRORS:
-                raise RuntimeError(cause(e)) from e
-            self.retry_after = self.ov.clock() + min(self.cfg.poll_seconds * 2 ** self.undelivered,
-                                                     OPENHANDS_BACKOFF_MAX)
-            raise
+            return await self._undelivered(e)
         self.undelivered = 0
         return ended
+
+    # ── a decision that could not be carried out, or was cut off by a restart ──
+
+    async def _undelivered(self, e: httpx.HTTPError) -> bool:
+        """Carrying out a decision failed. A message or an escalation is kept and tried again;
+        for `done` and `stop` the run is reviewed again. True when the run has ended."""
+        # Counted apart from oh_errors, which the polls in between reset.
+        self.undelivered += 1
+        dv, refused, last = self.delivery, is_refusal(e), self.undelivered >= MAX_OPENHANDS_ERRORS
+        backoff = min(self.cfg.poll_seconds * 2 ** self.undelivered, OPENHANDS_BACKOFF_MAX)
+        # A conversation that is not running takes no message, however often it is sent
+        # (OpenHands 0.59 answers 500, `no_conversation`): a restart while it was being
+        # stopped leaves such a one. Only an answer can say so, so only then is it asked.
+        status = None
+        if dv and dv.text is not None and isinstance(e, httpx.HTTPStatusError):
+            with suppress(httpx.HTTPError):  # not to be read: tried again, as any failure is
+                status = await self._status(dv.cid)
+        if status in CLOSED:
+            if dv.source == "operator":
+                self.undelivered = 0
+            elif last:  # reviews that only ever send it messages do not go on for ever
+                raise RuntimeError(f"the conversation is {status} and takes no message: {cause(e)}") from e
+            # Not sent again. The next poll looks whether it arrived all the same, drops
+            # it if not, and the run is reviewed again: `done` and an escalation need no
+            # running conversation.
+            self.retry_after = self.ov.clock() + backoff
+            dv.resend, dv.tries, dv.why = False, self.undelivered, f"the conversation is {status}"
+            await self._save(dv)
+            log.warning("task %s: the conversation is %s and takes no message", self.tid, status)
+            return False
+        if dv and dv.source == "operator":  # of before a restart: theirs to decide again
+            if refused or last:
+                await self._give_up("undeliverable", f"given up: {cause(e)[:500]}")
+                self.undelivered = 0
+                return False
+        elif dv and refused:
+            return await self._refused(dv, e)
+        if last:
+            raise RuntimeError(cause(e)) from e
+        self.retry_after = self.ov.clock() + backoff
+        if dv is None:
+            raise e
+        dv.tries = self.undelivered
+        await self._save(dv)
+        log.warning("task %s: OpenHands did not take `%s`, try %d/%d: %s", self.tid, dv.decision["action"],
+                    self.undelivered, MAX_OPENHANDS_ERRORS, redact(repr(e)))
+        return False
+
+    async def _refused(self, dv: Delivery, e: httpx.HTTPError) -> bool:
+        """OpenHands refuses it for good: it is not tried again. An agent that goes on without
+        it is watched further; one that cannot be moved ends the task. True then."""
+        why = cause(e)[:500]
+        await self.ov.db(self.store.add_decision, self.tid, dv.cid, "error", "undeliverable",
+                         reason=f"{dv.decision['action']} refused by OpenHands: {why}")
+        self.delivery = None
+        stuck = self.paused_since is not None or self.sig.agent_state in IDLE_STATES
+        if dv.text is None or stuck or self.undelivered >= MAX_OPENHANDS_ERRORS:
+            what = "escalation" if dv.text is None else "message to the agent"
+            await self._end("failed", f"OpenHands refused the {what}: {why}", "limit", stop_conversation=True)
+            return True
+        # Working: what was reviewed counts, so the same review is not bought again.
+        d = Decision(**dv.decision)
+        d = d.model_copy(update={"progress_summary": f"{d.progress_summary}\n(The last message to the agent "
+                                                     "was refused by OpenHands and did not reach it.)".strip()})
+        now = self.ov.clock()
+        await self._applied(dv, d, self._state_at(dv.upto), False, False, now, self.ov.db_waited)
+        return False
+
+    def _arrived(self, dv: Delivery) -> dict | None:
+        """The event that shows the message of `dv` is in the conversation."""
+        if dv.text is None:
+            return None
+        return next((e for e in self.pending if e["id"] > dv.after and is_sent_message(e, dv.text)), None)
+
+    def _outdated(self) -> bool:
+        """Whether the agent did something since the first try, so that the kept decision no
+        longer fits. A change of its state alone is the tail of what was reviewed, and an
+        escalation that has stopped the old agent stays wanted."""
+        dv = self.delivery
+        if dv.text is None and dv.stopped:
+            return False
+        return visible([e for e in self.pending if e["id"] > dv.after and not is_pause(e) and not is_state(e)])
+
+    async def _settle(self, now: float) -> None:
+        """A kept decision whose message turns out to be in the conversation is done: it is
+        recorded and not sent again. One that was only to be looked for is dropped."""
+        dv = self.delivery
+        message = self._arrived(dv)
+        if message:
+            waited = self.ov.db_waited
+            d = Decision(**dv.decision)
+            # Not if the agent was paused again behind it.
+            again = any(is_pause(e) for e in self.pending if e["id"] > message["id"])
+            self.ends_pause = None if again else self.paused_since
+            reviewed_state = self._state_at(dv.upto)
+            await self.ov.db(self.store.add_decision, self.tid, dv.cid, dv.source, "delivered",
+                             "the message is in the conversation: it is not sent again")
+            dv.out = True
+            self.undelivered, self.retry_after = 0, 0.0
+            await self._applied(dv, d, reviewed_state, dv.steer, False, now, waited)
+        elif not dv.resend:
+            await self._give_up("discarded", dv.why or "it failed and is not sent again")
+
+    async def _retry(self, now: float) -> bool:
+        """Carry out the kept decision again. True when the run has ended."""
+        try:
+            ended = await self._carry_out(self.delivery, now, self.ov.db_waited)
+        except httpx.HTTPError as e:
+            return await self._undelivered(e)
+        self.undelivered = 0
+        return ended
+
+    async def _give_up(self, action: str, why: str) -> None:
+        """Drop the kept decision, on record."""
+        dv, self.delivery = self.delivery, None
+        await self.ov.db(self.store.add_decision, self.tid, dv.cid, dv.source, action,
+                         f"{dv.decision['action']} dropped, {why}")
+        counted = {}
+        if dv.count_review:
+            counted["reviews"] = (await self.ov.db(self.store.task, self.tid))["reviews"] + 1
+        await self.ov.db(self.store.update, self.tid, delivery=None, **counted)
+
+    async def _supersede(self) -> None:
+        """An operator's decision takes the place of one that is still kept."""
+        dv = self.delivery
+        if not dv:
+            return
+        self.undelivered = 0
+        if not self._arrived(dv):
+            await self._give_up("discarded", "an operator decided")
+            return
+        self.delivery = None
+        t = await self.ov.db(self.store.task, self.tid)
+        await self.ov.db(self.store.add_decision, self.tid, dv.cid, dv.source, "delivered",
+                         "the message is in the conversation")
+        counted = {"reviews": t["reviews"] + 1} if dv.count_review else {}
+        await self.ov.db(self.store.update, self.tid, delivery=None, steers=t["steers"] + dv.steer, **counted)
 
     async def _failed(self, review: Review, e: Exception) -> bool:
         """A review gave no decision. Returns True when the run has ended."""
         ov = self.ov
-        kind = ("unreachable" if isinstance(e, ModelUnreachable)
-                else "refused" if isinstance(e, ModelRefused) else "unusable")
+        kind = failure_kind(e)
         waited = ov.db_waited
         self.unreviewed_since = self.unreviewed_since or review.started
         if kind == "unreachable":
@@ -1144,10 +1424,7 @@ class TaskRun:
         refund = 1 if getattr(e, "free", False) else 0  # it did not cost anything
         await ov.db(self.store.update, self.tid, reviews=t["reviews"] - refund,
                     unreviewed_since=self.unreviewed_since)
-        if kind == "unusable":  # the model did answer
-            await ov.model_answered()
-        else:
-            await ov.model_failed(kind)
+        await self._note_model(kind)
         log.warning("task %s review failed (%s): %s", self.tid, kind, one_line(redact(e)))
         if kind != "unreachable":
             if self.failures >= MAX_SUPERVISOR_FAILURES:
@@ -1166,12 +1443,29 @@ class TaskRun:
         if not call.done():
             call.cancel()
             await asyncio.wait({call}, timeout=5)
-        if call.done() and not call.cancelled() and call.exception() is None:
-            await self._discard(*call.result(), why)
-            return
+        error = None
+        if call.done() and not call.cancelled():
+            error = call.exception()
+            if error is None:
+                await self._discard(*call.result(), why)
+                return
+        elif self.ov.clock() - review.started >= REVIEW_TIMEOUT:
+            error = ModelUnreachable(f"no answer within {REVIEW_TIMEOUT} s")
         cid = (await self.ov.db(self.store.task, self.tid))["conversation"]
-        await self.ov.db(self.store.add_decision, self.tid, cid, "supervisor", "discarded",
-                         f"review cancelled, {why}")
+        if error is None:
+            await self.ov.db(self.store.add_decision, self.tid, cid, "supervisor", "discarded",
+                             f"review cancelled, {why}")
+            return
+        # It failed, and nobody collected it: a queued task still has to ask the model first.
+        await self.ov.db(self.store.add_decision, self.tid, cid, "error", "review_failed",
+                         reason=cause(error)[:500])
+        await self._note_model(failure_kind(error))
+
+    async def _note_model(self, kind: str) -> None:
+        if kind == "unusable":  # the model did answer
+            await self.ov.model_answered()
+        else:
+            await self.ov.model_failed(kind)
 
     async def _discard(self, d: Decision, usage: dict | None, why: str) -> None:
         cid = (await self.ov.db(self.store.task, self.tid))["conversation"]
@@ -1209,14 +1503,9 @@ class TaskRun:
 
     async def _hold(self, cid: str, now: float) -> bool:
         """A poll of a paused task. Returns True when the run has ended."""
-        try:
-            status = (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (404, 410):
-                raise
-            status = "STOPPED"
+        status = await self._status(cid)
         # Not while a decision is being carried out again: an escalation stops it itself.
-        if status in ("STOPPED", "ARCHIVED", "ERROR") and not self.undelivered:
+        if status in CLOSED and not self.undelivered:
             return await self._end_paused("OpenHands closed the conversation while the task was paused")
         if self.sig.agent_state not in IDLE_STATES:
             if self.pause_asked is None:  # woken again, or found working after a restart
@@ -1236,6 +1525,15 @@ class TaskRun:
                              reason="no review was possible; the agent waits for one")
             self.pause_recorded = True
         return False
+
+    async def _status(self, cid: str) -> str:
+        """The conversation's status; one that OpenHands does not have is STOPPED."""
+        try:
+            return (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 410):
+                raise
+            return "STOPPED"
 
     async def _end_paused(self, reason: str) -> bool:
         await self._end("stopped", reason, "limit", stop_conversation=True)
@@ -1290,19 +1588,15 @@ class TaskRun:
         restarted, a paused agent is held (unless it is steered) and an idle one is not
         nudged: the next review, which is due at once, sees the rest.
 
-        If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
-        run is reviewed again (or the caller, who gets the error, decides again)."""
+        If OpenHands fails meanwhile, what was to be reviewed stays unreviewed. A message
+        or an escalation of the supervisor is kept and tried again (_undelivered); after a
+        `done` or `stop` the run is reviewed again, and an operator, who gets the error,
+        decides again."""
         waited = self.ov.db_waited
-        releases = not cut or d.action == "steer"  # a message makes a paused agent go on
-        # Reviewed: a pause not yet reported no longer has to be. If the decision cannot
-        # be carried out and the agent works on, the next poll asks again.
-        if releases:
+        # Reviewed: a pause not yet reported no longer has to be (see _carry_out).
+        if not cut or d.action == "steer":
             self.pause_asked = None
         t = await self.ov.db(self.store.task, self.tid)
-        reviewed_state = self._state_at(upto)
-        # An agent that stopped after the reviewer looked is not nudged on: that stop
-        # still has to be reviewed.
-        idle = self.sig.agent_state in IDLE_STATES and reviewed_state in IDLE_STATES
         action, why = d.action, d.reason
         if cut and action in ("done", "escalate"):
             action, why = "discarded", f"{d.action} not applied, newer activity was not shown yet: {d.reason}"
@@ -1312,40 +1606,79 @@ class TaskRun:
         if source == "operator":
             record()  # nothing is done yet: the caller gets the error and can decide again
             await self._drop_review("an operator decided during it")
+            await self._supersede()
         else:
             await self.ov.db(record)  # the review is paid for
         # An operator's decision counts as a review; the supervisor's was counted when asked.
-        counted = {"reviews": t["reviews"] + 1} if source == "operator" else {}
-        was_paused = self.paused_since is not None  # the guard may pause while this is carried out
+        dv = Delivery(d.model_dump(), source, upto, cut, count_review=source == "operator")
         try:
-            ended = await self._apply(d, idle, source, cut)
+            return await self._carry_out(dv, now, waited)
+        except httpx.HTTPError as e:
+            if source == "operator" and self.delivery:  # the caller is told: it is not sent again
+                never = is_refusal(e) or isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout))
+                # A message may have arrived: the next poll looks, so that it counts. There
+                # is nothing to look for after an escalation.
+                self.delivery = None if never or dv.text is None else dv
+                dv.resend = False
+                await self.ov.db(self.store.update, self.tid, delivery=self.delivery and asdict(dv))
+            raise
+
+    async def _carry_out(self, dv: Delivery, now: float, waited: float) -> bool:
+        """Carry out a recorded decision, for the first time or again. Returns True when the
+        run has ended."""
+        d = Decision(**dv.decision)
+        releases = not dv.cut or d.action == "steer"  # a message makes a paused agent go on
+        # If the decision cannot be carried out and the agent works on, the next poll asks
+        # it to pause again.
+        if releases:
+            self.pause_asked = None
+        t = await self.ov.db(self.store.task, self.tid)
+        reviewed_state = self._state_at(dv.upto)
+        # An agent that stopped after the reviewer looked is not nudged on: that stop
+        # still has to be reviewed.
+        idle = self.sig.agent_state in IDLE_STATES and reviewed_state in IDLE_STATES
+        # The guard may pause while this is carried out: that pause is not the one it ends.
+        self.ends_pause = self.paused_since if releases else None
+        try:
+            ended = await self._apply(dv, d, idle)
         except httpx.HTTPError as e:
             await self.ov.db(self.store.add_decision, self.tid, t["conversation"], "error", "apply_failed",
                              reason=redact(f"{d.action}: {e!r}")[:500])
-            if counted:  # it still cost a review
-                await self.ov.db(self.store.update, self.tid, **counted)
+            if dv.count_review:  # it still cost a review
+                dv.count_review = False
+                await self.ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)
             raise
+        await self._applied(dv, d, reviewed_state, idle, ended, now, waited)
+        return ended
+
+    async def _applied(self, dv: Delivery, d: Decision, reviewed_state: str | None, idle: bool,
+                       ended: bool, now: float, waited: float) -> None:
+        """Record the outcome of a decision. All that a restart needs goes into one write, so
+        that a message is never counted without being done with, nor the other way round."""
+        source, upto, cut = dv.source, dv.upto, dv.cut
+        t = await self.ov.db(self.store.task, self.tid)
         if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
             upto, self.pending, self.unshown = -1, [], -1
         # What the reviewer saw is now reviewed; a restart resumes after it.
-        fields = {"notes": d.progress_summary, "last_event_id": upto, **counted}
+        fields = {"notes": d.progress_summary, "last_event_id": upto, "delivery": None}
+        if dv.count_review:
+            fields["reviews"] = t["reviews"] + 1
+        if dv.out and dv.steer:
+            fields["steers"] = t["steers"] + 1
         if upto >= self.unshown:
             self.unshown = -1
-        resumed = not ended and was_paused and releases
+        if not ended:
+            self._release_pause(dv)
+        resumed = not ended and dv.released
         if source == "operator":
-            self.failures = self.unreachable = self.undelivered = 0
-            self.retry_after, self.unreviewed_since = 0.0, None
-            self.reviewed_at = self.ov.clock()
+            self._operator_reviewed()
             fields["unreviewed_since"] = None
-        if resumed:
-            self.paused_total += self.ov.clock() - self.paused_since
-            self.paused_since = self.pause_asked = None
-            self.pause_sent = self.pause_recorded = False
-            self.grace_until = self.ov.clock() + self.grace_seconds()
+        if dv.released:
             fields.update(paused_since=None, paused_total=self.paused_total)
         await self.ov.db(self.store.update, self.tid, **fields)
+        self.delivery = None
         if ended:
-            return True
+            return
         if resumed:
             await self.ov.db(self.store.add_decision, self.tid, t["conversation"], source, "resumed")
         self.pending = [e for e in self.pending if e["id"] > upto and not (resumed and is_pause(e))]
@@ -1359,6 +1692,55 @@ class TaskRun:
             self.sig, self.reviewed_state = Signals(), None
         if d.action in ("steer", "escalate") or (d.action == "continue" and idle and not cut):
             self.grace_until = max(self.grace_until, now + self.grace_seconds())
+
+    def _release_pause(self, dv: Delivery) -> None:
+        """The agent goes on: the pause that `dv` ends is over, whether or not that can be
+        written now."""
+        if self.ends_pause is None or self.paused_since != self.ends_pause:
+            return
+        self.paused_total += self.ov.clock() - self.paused_since
+        self.paused_since = self.pause_asked = self.ends_pause = None
+        self.pause_sent = self.pause_recorded = False
+        self.grace_until = self.ov.clock() + self.grace_seconds()
+        dv.released = True
+
+    def _operator_reviewed(self) -> None:
+        """An operator's decision is a review that worked."""
+        self.failures = self.unreachable = self.undelivered = 0
+        self.retry_after, self.unreviewed_since = 0.0, None
+        self.reviewed_at = self.ov.clock()
+
+    async def _keep(self, dv: Delivery, **at) -> None:
+        """Keep `dv` before something is sent for it, with where the events stood at its
+        first try."""
+        if self.delivery is dv:
+            await self.ov.db(self.store.add_decision, self.tid, dv.cid, dv.source, "retry",
+                             f"{dv.decision['action']} is tried again")
+        else:
+            dv.after, self.delivery = self.seen_id, dv
+        for name, value in at.items():
+            setattr(dv, name, value)
+        await self._save(dv)
+
+    async def _save(self, dv: Delivery) -> None:
+        """Write a message's record. An escalation is kept in memory only: a restart during
+        one is made safe by START_KEY and SWAP_KEY, and the task is reviewed again."""
+        if dv.text is not None:
+            await self.ov.db(self.store.update, self.tid, delivery=asdict(dv))
+
+    async def _send(self, dv: Delivery, cid: str, text: str, steer: bool) -> bool:
+        """Send the agent a message so that a restart cannot send it twice (see Delivery).
+        Returns True if the run was stopped instead."""
+        await self._keep(dv, cid=cid, text=text, steer=steer)
+        if self.stop_reason or self.halted:  # while that was being written
+            await self._end_stopped()
+            return True
+        await self.oh.send_message(cid, text)
+        dv.out = True
+        # At once: the records may have to wait for the database, and the agent works now.
+        self._release_pause(dv)
+        if dv.source == "operator":
+            self._operator_reviewed()
         return False
 
     # ── external supervisor (an operator or Claude Code, through the API) ────
@@ -1429,11 +1811,11 @@ class TaskRun:
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
 
-    async def _apply(self, d: Decision, idle: bool, source: str = "supervisor", cut: bool = False) -> bool:
-        """Carry out a decision. Returns True when the run has ended."""
+    async def _apply(self, dv: Delivery, d: Decision, idle: bool) -> bool:
+        """Do what a decision asks for. Returns True when the run has ended."""
         t = await self.ov.db(self.store.task, self.tid)
         cid = t["conversation"]
-        action = d.action
+        action, source, cut = d.action, dv.source, dv.cut
         # Stopped while the decision was being recorded: nothing more is carried out.
         if action != "stop" and (self.stop_reason or self.halted):
             await self._end_stopped()
@@ -1442,8 +1824,7 @@ class TaskRun:
             return False  # neither let go nor nudged before the rest has been seen
         if action == "continue" and self.paused_since is not None and (
                 self.pause_sent or self.sig.agent_state == "paused"):
-            await self.oh.send_message(cid, RESUME)  # not a correction: no steer is counted
-            return False
+            return await self._send(dv, cid, RESUME, steer=False)  # not a correction: no steer is counted
         if action == "continue" and idle:
             action = "steer"  # an idle agent never continues on its own
 
@@ -1454,9 +1835,7 @@ class TaskRun:
                 await self._end("stopped", f"steer limit ({self.cfg.max_steers}); last reason: {d.reason}",
                                 "limit", stop_conversation=True)
                 return True
-            await self.oh.send_message(cid, d.message_to_agent.strip() or NUDGE)
-            await self.ov.db(self.store.update, self.tid, steers=t["steers"] + 1)
-            return False
+            return await self._send(dv, cid, d.message_to_agent.strip() or NUDGE, steer=True)
         if action == "done":
             report = await self._report(t, d)
             await self._end("done", d.reason, source, stop_conversation=True, report=report)
@@ -1470,11 +1849,12 @@ class TaskRun:
                 await self._end("stopped", f"escalation requested but unavailable: {d.reason}",
                                 "limit", stop_conversation=True, report=await self._report(t, d))
                 return True
-            await self._escalate(t, d)
+            await self._keep(dv, cid=cid)
+            await self._escalate(t, d, dv)
             return False
         raise ValueError(f"unknown action {action}")
 
-    async def _escalate(self, t: dict, d: Decision) -> None:
+    async def _escalate(self, t: dict, d: Decision, dv: Delivery) -> None:
         """Restart the task on the cloud model in the same workspace.
 
         The old conversation is stopped before the new one starts, on purpose:
@@ -1482,6 +1862,7 @@ class TaskRun:
         RUNNING it is stopped too, and the task fails."""
         old = t["conversation"]
         await self.oh.stop(old)
+        dv.stopped = True
         token = await asyncio.to_thread(self.ov.mint_token)
         handoff = (
             f"{d.message_to_agent.strip()}\n\n"
@@ -1536,17 +1917,22 @@ class TaskRun:
                     await record(self.store.set_meta, SWAP_KEY, {**swap, "conversation": new})
                     await self._wait_running(new)
                     started = True
+                    # The handoff is out: at once, the run is that of the new agent, unpaused.
+                    self.live, self.seen_id, self.pending, self.unshown = new, -1, [], -1
+                    self.sig, self.reviewed_state = Signals(), None
+                    self._release_pause(dv)
                 finally:
                     if new and not started and not await self._stop_quietly(new):
-                        await record(self.ov.remember_unstopped, new)
+                        self.ov.unstopped.add(new)
                         self.ov.stop_leftovers_later()
+                        # A damaged database: kept in memory, and the local model comes first.
+                        with suppress(sqlite3.DatabaseError):
+                            await record(self.ov.remember_unstopped, new)
                     # A conversation keeps the model it started with; restore the
                     # local model for everything that starts after it.
                     restored = await self.ov.restore_settings(swap)
                     if not restored:
                         self.ov.recover_settings_later()  # retries; holds `lock` meanwhile
-                    if started:
-                        self.live = new
                     with suppress(sqlite3.OperationalError):  # only when cancelled
                         for call, args in later:
                             await self.ov.db(call, *args)
@@ -1556,11 +1942,12 @@ class TaskRun:
                         if restored and not started:
                             await self.ov.db(self.store.delete_meta, SWAP_KEY)
                 # Still under `lock`: recovery would stop `new` until the task records it.
+                paused = {"paused_since": None, "paused_total": self.paused_total} if dv.released else {}
                 await self.ov.db(self.store.update, self.tid, conversation=new,
                                  conversations=t["conversations"] + [new], last_event_id=-1,
-                                 escalated=1, escalations=t["escalations"] + 1)
-                taken = True
-                self.seen_id = -1
+                                 escalated=1, escalations=t["escalations"] + 1, notes=d.progress_summary,
+                                 **paused)
+                taken, self.delivery = True, None
                 await self.ov.db(self.store.delete_meta, START_KEY)
                 if restored:  # only now: until the task records `new`, recovery would stop it
                     await self.ov.db(self.store.delete_meta, SWAP_KEY)

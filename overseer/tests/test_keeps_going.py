@@ -26,7 +26,7 @@ FINISH = [ev(4, "finish", args={"final_thought": "Done."}), state(5, "finished")
 ASK = [ev(4, "message", args={"content": "Should I add tests?"}), state(5, "awaiting_user_input")]
 RESUME = [state(6, "running"), ev(7, "run", args={"command": "pytest"})]
 FINISH2 = [ev(9, "finish", args={"final_thought": "Done with tests."}), state(10, "finished")]
-WRITES = ("create_task", "update", "add_decision", "set_meta", "delete_meta")
+WRITES = ("create_task", "update", "add_decision", "set_meta", "delete_meta", "end")
 READS = ("task", "get_meta", "tasks", "decisions")
 
 
@@ -752,7 +752,10 @@ async def test_a_damaged_database_is_not_retried_and_the_end_is_not_silent(harne
         calls.append(a)
         damaged()
 
-    after(oh, "events_since", lambda: setattr(ov.store, "add_decision", broken))
+    def damage():  # the decision and the end
+        ov.store.add_decision = ov.store.end = broken
+
+    after(oh, "events_since", damage)
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)  # the runner itself does not die of it
     assert len(calls) == 2 and not ov.db_waiting and ov.runs[tid].ended and oh.stopped == ["c1"]

@@ -239,7 +239,7 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 | `POST /tasks` | `{"task", "repository"?, "branch"?}` → `{"id"}` |
 | `GET /tasks`, `GET /tasks/{id}` | list; one task with every decision and the report |
 | `GET /tasks/{id}/digest?wait=N` | activity since the last decision; `log_stops_short` if there is more than `log` shows; `wait` (≤ 300 s) blocks until a review is due or the run ends |
-| `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?, "cursor"}`; `steer` needs `message`, all but `stop` need the digest's `cursor`; 409 if it is out of date, or `done` on a digest that stops short |
+| `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?, "cursor"}`; `steer` needs `message`, all but `stop` need the digest's `cursor`; 409 if it is out of date, or `done` on a digest that stops short; 502 if OpenHands did not take it (it is not tried again) |
 | `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle; 409 while the task is paused |
 | `POST /tasks/{id}/stop` | stop the run |
 
@@ -284,6 +284,9 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   for a new conversation that begins with the same message and stops it before it
   starts another one. It waits up to 3 minutes for that. Other conversations, such as
   one you opened yourself meanwhile, are left alone.
+- **If a message or an escalation does not get through** (see
+  [below](#when-a-message-or-an-escalation-does-not-get-through)), the supervisor's
+  decision is kept and tried again without a new review.
 - If a run ends but its conversation cannot be stopped, or OpenHands' local model
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
@@ -307,8 +310,52 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   overseer: what it has not recorded yet is lost with it (a task stopped meanwhile
   would count as running or queued again). A **damaged** database file is not waited
   out: the run ends, `/health` lists the database, and the log says which task's end
-  could not be recorded.
+  could not be recorded. A conversation that could not be stopped, and local model
+  settings that could not be restored, are still tried again, as long as the overseer
+  is not restarted: check the OpenHands UI and its settings before you restart it.
 - Logs: `docker logs -f openhands-overseer`.
+
+### When a message or an escalation does not get through
+
+This is about a `steer`, a nudge, the message that ends a pause, and an escalation.
+`show <id>` lists what happened: `apply_failed`, `retry`, `delivered`, `discarded`,
+`undeliverable`.
+
+- **The supervisor's decision** is kept and tried again after 30 s, 1, 2 and 4 minutes;
+  after 5 failed tries the task fails. No review is bought meanwhile. `stop`, the runtime
+  limit, the pause limits and your own decision work as usual, and your decision takes the
+  place of the kept one.
+- **A refusal** (a 4xx other than 408, 425 and 429) is not tried again. An agent that is
+  working goes on without the message, and its next review is told that it did not arrive.
+  An agent that waits for it, or a refused escalation, ends the task as `failed`.
+- **If the agent did something meanwhile** (not only a change of its state), the kept
+  message is dropped and the run is reviewed again.
+- **Your own decision** that OpenHands did not take answers 502 and is not tried again:
+  read the digest and decide again. If the message arrived all the same, it is counted
+  (`delivered`).
+- **A restart of the overseer while a message is being sent:** the message is recorded
+  before it goes out. After the restart the overseer looks for it among the conversation's
+  events (your message, the same text, behind what was there before) and sends it only if
+  it is not there. An escalation that a restart cuts off is not resumed: the task is
+  reviewed again.
+- **What cannot be told that way.** If OpenHands was still handling the request when the
+  overseer looked, the message is sent a second time; `show` then has a `retry` for it. If
+  the same text reached the conversation from elsewhere in between, or OpenHands hid a
+  secret in it and the rest matches, it is taken as arrived and not sent. A run that ends
+  before the overseer has looked records that the message is `not known to have been
+  carried out`.
+- **A conversation that is not running** takes no message. After a send that OpenHands
+  answered with an error, the overseer reads the conversation's status: if it is `STOPPED`,
+  `ARCHIVED` or `ERROR` (or gone), the message is not sent again but dropped (`discarded`),
+  and the run is reviewed again. `done` and an escalation need no running conversation, so
+  the task can still finish. The fifth failed send in a row fails the task. The overseer
+  does not start a stopped conversation again. If the status cannot be read, the message is
+  tried again as above.
+- **A restart of the overseer while a conversation is being stopped** (a `done`, a `stop` or
+  an escalation under way) can leave the task `running` with its conversation stopped. The
+  decision is not carried on: the task is reviewed again, as above. A `stop` or decision of
+  your own that the restart cut off is forgotten, so give it again (`stop <id>`). The `end`
+  record and the task's final status are written together.
 
 ## Bedrock mode
 
@@ -411,8 +458,10 @@ one that hangs counts as failed only then.
   is, with the same limits.
 - **While the overseer's database cannot be used,** no review is asked for and no answer
   applied, so the agent is paused then too, after `OVERSEER_MAX_UNREVIEWED_MINUTES`. They
-  count from the first failed review if there is one, else from when the review that is out
-  was asked for, or the last one that was answered. The pause has its usual maximum.
+  count from the first failed review if there is one, else from when the database failed
+  (or from the last review asked for, if that was later): a long
+  `OVERSEER_REVIEW_SECONDS` does not get a healthy agent paused for a short failure. The
+  pause has its usual maximum.
 - **What a pause cannot do:** the step the agent is in is still finished, so one more
   command can run, and a program already running in the sandbox goes on.
 - **It is checked:** if the agent has not reported that it paused after 3 minutes (and two
@@ -434,7 +483,8 @@ one that hangs counts as failed only then.
   is stopped too.
 - **A restart of the overseer** keeps the pause and when it began.
 - **Queued tasks** stay `queued`: before one starts, a request like a review's, with next
-  to no input, has to succeed, at the same intervals. `stop` ends one that waits.
+  to no input, has to succeed, at the same intervals. `stop` ends one that waits. This
+  holds too when the run before ended just as its review failed.
 - `/health` lists under `problems` that the model cannot be reached or refuses, that a
   task is paused and that queued tasks wait, and `healthcheck.sh` warns. `show <id>`
   lists `review_failed`, `paused` and `resumed`.

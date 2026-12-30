@@ -133,6 +133,7 @@ def create_app(build_overseer) -> FastAPI:
             raise HTTPException(404, "no such task")
         t["decisions"] = ov.store.decisions(tid)
         report = t.pop("report")  # redacted when it was written; a second pass could only change its diffs
+        t.pop("delivery")  # the loop's own record; what it holds is among the decisions
         return {**_redacted(t), "report": report}
 
     @app.post("/tasks/{tid}/stop")
