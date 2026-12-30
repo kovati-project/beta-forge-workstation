@@ -629,11 +629,12 @@ stop_during() {
         sink="$WORK/case$N/pipe"; mkfifo "$sink"
         cat "$sink" > /dev/null & reader=$!
     fi
-    # python3: a background job of this shell ignores INT, and Ctrl-C has to be tried too
+    # python3: a background job of this shell ignores INT, and Ctrl-C has to be tried too. Python
+    # itself ignores PIPE; the script must get that one as a terminal would give it
     env DISABLED_SERVICES= BACKUP_INCLUDE_DATASETS= PATH="$STUB:$PATH" DATA_ROOT="$DATA" \
         BACKUP_ROOT="$ROOT" BACKUP_MIN_FREE_GB=0 STUB_VOLUMES="$ALL_VOLUMES" STUB_DOCKER_LOG="$LOG" \
         STUB_HANG_SOURCE="$source" STUB_HANG_PIDFILE="$pidfile" "$@" \
-        python3 -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])' \
+        python3 -c 'import os,signal,sys; [signal.signal(s, signal.SIG_DFL) for s in (signal.SIGINT, signal.SIGPIPE)]; os.execvp("bash", ["bash"] + sys.argv[1:])' \
         "$SCRIPT" "$mode" > "$sink" 2>&1 &
     script_pid=$!
     while [ ! -s "$pidfile" ] && kill -0 "$script_pid" 2>/dev/null; do sleep 0.1; done
