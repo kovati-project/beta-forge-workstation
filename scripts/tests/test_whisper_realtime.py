@@ -9,8 +9,10 @@ raised in this process. An interval timer fails a run that hangs (POSIX only).
 
 The fake connection follows faster-whisper-server 0.5.0, which the script is
 written for: each reply is {"text": the whole transcript so far}, the server ends
-the session (after silence, or when no more audio arrives) and sends nothing once
-the client has closed. Like websockets, its close() waits for a peer that stopped
+the session (after silence, or when no more audio arrives) by sending the transcript
+once more and closing with code 1000 and no reason, and it sends nothing once the
+client has closed. The handshake errors have the class names of websockets 10.4 and
+of current versions, which the script tells apart only by their base class. Like websockets, its close() waits for a peer that stopped
 reading until the transport is aborted.
 
 Usage: python3 scripts/tests/test_whisper_realtime.py      (exit 0 = all passed)
@@ -41,6 +43,26 @@ IDLE = 0.3        # after the microphone stopped: the fake server's "no more aud
 
 class Hung(BaseException):
     """Not an Exception: the script must not be able to swallow it."""
+
+
+class InvalidHandshake(Exception):
+    """websockets.exceptions: the base of every failed opening handshake."""
+
+
+class InvalidMessage(InvalidHandshake):
+    """No HTTP response (10.4 and current)."""
+
+
+class InvalidStatusCode(InvalidHandshake):
+    """An HTTP answer that is no upgrade, as websockets 10.4 raises it."""
+
+
+class InvalidStatus(InvalidHandshake):
+    """The same, as current websockets raises it."""
+
+
+class InvalidUpgrade(InvalidHandshake):
+    """A 101 answer with wrong headers."""
 
 
 class FakeStream:
@@ -151,6 +173,8 @@ class FakeWS:
       send_delay   seconds every send() takes
       on_send      async hook(ws), run after each accepted chunk
       no_audio     send the replies without waiting for audio
+      no_final     close without sending the transcript once more
+      close_code, close_reason   of the server's close (1000 and "")
     """
 
     def __init__(self, state):
@@ -163,8 +187,18 @@ class FakeWS:
         self.stays_open = any(state.get(k) is not None
                               for k in ("stays_open", "never_ends", "idle_ends"))
         self.last_audio = None
+        self.transcript = reply("")
+        self.flushed = bool(state.get("no_final"))
         self.lost = asyncio.Event()  # the TCP connection is gone
         self.transport = types.SimpleNamespace(abort=self.abort)
+
+    @property
+    def close_code(self):
+        return self.state.get("close_code", 1000) if self.closed else None
+
+    @property
+    def close_reason(self):
+        return self.state.get("close_reason", "") if self.closed else None
 
     def abort(self):
         if not self.aborted:
@@ -222,13 +256,18 @@ class FakeWS:
             await asyncio.sleep(TICK)
         if self.aborted:
             raise ConnectionError("no close frame received")
-        if self.client_closed_first or not self.messages:
+        if self.client_closed_first or (not self.messages and self.flushed):
             self.closed = True
             raise StopAsyncIteration
+        if not self.messages:
+            self.flushed = True
+            return self.transcript
         msg = self.messages.pop(0)
         if isinstance(msg, BaseException):
             self.closed = True
             raise msg
+        if isinstance(msg, str) and msg.startswith('{"text": "'):
+            self.transcript = msg
         return msg
 
 
@@ -259,7 +298,10 @@ def fake_modules(state):
         return FakeConnect(state["ws"], state.get("connect_error"))
 
     ws.connect = connect
-    return {"pyaudio": pa, "websockets": ws}
+    exceptions = types.ModuleType("websockets.exceptions")
+    exceptions.InvalidHandshake = InvalidHandshake
+    ws.exceptions = exceptions
+    return {"pyaudio": pa, "websockets": ws, "websockets.exceptions": exceptions}
 
 
 def load(state, env=None, modules=None):
@@ -421,12 +463,103 @@ class WhisperRealtime(unittest.TestCase):
     def test_a_bad_message_is_reported_and_the_stream_goes_on(self):
         mod = load(self.state)
         bad = ["not json", '{"other": 1}', '"text"', '{"text": 5}']
-        self.state["messages"] = [*bad, reply("after")]
+        self.state["messages"] = [reply("before"), *bad, reply("after")]
         code, out = run_main(mod)
         for message in bad:
             self.assertIn(f"ERROR: Could not parse message: {message}", out)
         self.assertIn("Full text: after", out)
+        self.assertIn("Whisper ended the session", out)
         self.assertEqual(code, 0)
+
+    def session(self, **state):
+        """One run against a server behaving as `state` says; returns (exit code, output)."""
+        FakePyAudio.reset()
+        self.state.clear()
+        self.state.update(state)
+        code, out = run_main(load(self.state))
+        self.assert_released()
+        return code, out
+
+    def assert_failed(self, code, out, *said):
+        self.assertEqual(code, 1, out)
+        for text in said:
+            self.assertIn(text, out)
+        self.assertNotIn("Whisper ended the session", out)
+        self.assertIn("docker logs whisper", out)
+
+    def test_an_error_reply_fails_and_says_what_the_server_said(self):
+        for message in ('{"error": "model failed to load"}',
+                        '{"error": {"message": "out of memory"}}',
+                        '{"detail": "not available"}',
+                        '{"type": "error", "message": "busy"}',
+                        '{"text": "", "error": "gave up"}'):
+            with self.subTest(message=message):
+                code, out = self.session(messages=[reply("so far"), message])
+                self.assert_failed(code, out, f"ERROR: Whisper reported an error: {message}\n",
+                                   "Full text: so far")
+
+    def test_an_error_field_with_nothing_in_it_is_not_an_error(self):
+        code, out = self.session(messages=['{"text": "fine", "error": null}'])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("ERROR", out)
+
+    def test_what_the_server_said_is_shown_on_one_printable_shortened_line(self):
+        raw = '{"error":\n\t"' + "x" * 500 + '"}'
+        code, out = self.session(messages=[raw])
+        line = next(l for l in out.splitlines() if l.startswith("ERROR"))
+        self.assertEqual(line, "ERROR: Whisper reported an error: "
+                         + ('{"error": "' + "x" * 500)[:200] + "...")
+        self.assertEqual(code, 1)
+        for messages, state in ((["\x1b]0;title\x07"], {}),
+                                ([], {"close_reason": "\x1b]0;title\x07"}),
+                                ([ConnectionResetError("\x1b]0;title\x07")], {})):
+            with self.subTest(messages=messages, state=state):
+                code, out = self.session(messages=messages, no_final=True, **state)
+                self.assert_failed(code, out, "?]0;title?")
+                self.assertNotIn("\x1b", out)
+        code, out = self.session(messages=[b"\xff\xfe\x00"], no_final=True)
+        self.assert_failed(code, out, "ERROR: Could not parse message: ")
+
+    def test_a_close_the_server_does_not_end_a_session_with_fails(self):
+        for state, said in (
+                ({"close_reason": "model failed to load"},
+                 "ERROR: Whisper closed the connection: model failed to load (code 1000)"),
+                ({"close_code": 1001},
+                 "ERROR: Whisper closed the connection: no reason given (code 1001)")):
+            with self.subTest(state=state):
+                code, out = self.session(messages=[reply("so far")], **state)
+                self.assert_failed(code, out, said, "Full text: so far")
+
+    def test_a_close_without_any_reply_fails(self):
+        for state in ({}, {"no_audio": True}):     # after some audio, and before any
+            with self.subTest(state=state):
+                FakePyAudio.chunk_limit = None
+                code, out = self.session(no_final=True, **state)
+                self.assert_failed(code, out,
+                                   "ERROR: Whisper closed the connection without any reply",
+                                   "Nothing was transcribed.")
+
+    def test_a_session_whose_last_reply_cannot_be_read_fails(self):
+        for messages in (["not json"], ["not json", "nor this"], [reply("so far"), "not json"]):
+            with self.subTest(messages=messages):
+                code, out = self.session(messages=messages, no_final=True)
+                self.assert_failed(code, out, "ERROR: Could not parse message: not json",
+                                   "ERROR: Whisper's last reply could not be read")
+
+    def test_no_http_answer_or_a_wrong_one_explains_the_tunnel_and_says_why(self):
+        # through the SSH tunnel, a Whisper that is off accepts and closes: InvalidMessage
+        for error in (InvalidMessage("did not receive a valid HTTP response"),
+                      ConnectionResetError(104, "Connection reset by peer"),
+                      InvalidStatusCode("server rejected WebSocket connection: HTTP 502"),
+                      InvalidStatus("server rejected WebSocket connection: HTTP 403"),
+                      InvalidUpgrade("missing Connection header")):
+            with self.subTest(error=error):
+                code, out = self.session(connect_error=error)
+                self.assertEqual(code, 1, out)
+                self.assertIn("ERROR: Could not connect to Whisper WebSocket at "
+                              f"ws://127.0.0.1:9099/v1/audio/transcriptions: {error}\n", out)
+                self.assertIn("SSH tunnel", out)
+                self.assertIn("docker ps --filter name=whisper", out)
 
     def test_connection_refused_explains_the_tunnel_and_fails(self):
         mod = load(self.state)

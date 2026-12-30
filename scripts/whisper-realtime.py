@@ -10,6 +10,10 @@ The server ends the session by itself after about 2.5 s without speech (not in t
 first 5 s of audio) or 1 s without audio. The script says so and exits: run it again
 to continue.
 
+Anything else that ends a session is an error, shown with what the server said, and exit
+status 1: an error reply, a close with a reason or with a code other than 1000, a close
+without any reply, a last reply that cannot be read, or a lost connection.
+
 Whisper's port 9099 is bound to the workstation's loopback (#213), so from a client
 machine open an SSH tunnel first and the default URL below goes through it:
 
@@ -34,6 +38,7 @@ import sys
 try:
     import pyaudio
     import websockets
+    from websockets.exceptions import InvalidHandshake
 except ImportError as e:
     print(f"ERROR: {e.name or e} not installed")
     print("Install with: sudo apt install python3-pyaudio python3-websockets")
@@ -50,6 +55,8 @@ SEND_TIMEOUT = 10.0  # while stopping: seconds without progress before giving up
 END_TIMEOUT = 15.0   # after the last audio: seconds for the server to send the rest and close
 OPEN_TIMEOUT = 60.0  # the server answers only once its model is loaded
 CLOSE_WAIT = 1.0     # after a failed send: seconds for the receiver to see a clean close
+SHOWN_CHARS = 200    # most of what the server said that is shown
+LOG_HINT = "Whisper's log on the workstation may say why: docker logs whisper"
 
 
 class Microphone:
@@ -108,6 +115,31 @@ class Microphone:
             await asyncio.sleep(MIC_TIMEOUT)
             if self.captured == before:
                 return
+
+
+def shown(said):
+    """What the server said, fit to print: one line, printable and not too long."""
+    if isinstance(said, bytes):
+        said = said.decode(errors="replace")
+    line = "".join(c if c.isprintable() else "?" for c in " ".join(str(said).split()))
+    return line if len(line) <= SHOWN_CHARS else line[:SHOWN_CHARS] + "..."
+
+
+def close_fault(code, reason, readable):
+    """Why a closed session did not end the way the server ends one, or None.
+
+    faster-whisper-server 0.5.0 sends the whole transcript once more and then closes with
+    code 1000 and no reason; when it fails it drops the connection instead. `readable`
+    says whether the last reply could be read, None that there was no reply.
+    """
+    if code != 1000 or reason:
+        said = shown(reason) if reason else "no reason given"
+        return f"Whisper closed the connection: {said} (code {code})"
+    if readable is None:
+        return "Whisper closed the connection without any reply"
+    if not readable:
+        return "Whisper's last reply could not be read, so words may be missing"
+    return None
 
 
 def device_name(info):
@@ -217,7 +249,7 @@ async def run_session(ws, mic, stream, receive, stop):
             # first to notice; after a clean close by the server that is not an error.
             await asyncio.wait([receiver], timeout=CLOSE_WAIT)
             if not receiver.done():
-                print(f"ERROR in send_audio: {sender.exception()}")
+                print(f"ERROR in send_audio: {shown(sender.exception())}")
                 return 1
             if not receiver.result():
                 return 1
@@ -276,7 +308,8 @@ async def transcribe_realtime(device=None):
     `device` is the --device value; None means the system's default input.
     Returns the exit status: 0 when the server ended the session or Ctrl+C stopped
     it, 1 when the device or Whisper could not be used, or either failed during
-    the stream, 130 when a second Ctrl+C did not wait for the rest.
+    the stream (Whisper also by reporting an error or ending the session wrongly),
+    130 when a second Ctrl+C did not wait for the rest.
     """
     status = 0
 
@@ -319,30 +352,46 @@ async def transcribe_realtime(device=None):
             text = ""
 
             async def receive_transcriptions():
-                """Print what each reply adds. True if the server closed cleanly."""
+                """Print what each reply adds. True if the session ended as the server ends one."""
                 nonlocal text
+                readable = None   # could the last reply be read? None: there was no reply
                 try:
                     async for message in ws:
                         try:
+                            data = json.loads(message)
+                            if isinstance(data, dict) and (data.get("error") or data.get("detail")
+                                                           or data.get("type") == "error"):
+                                print(f"ERROR: Whisper reported an error: {shown(message)}")
+                                print(LOG_HINT)
+                                return False
                             # the server puts two spaces between words
-                            latest = " ".join(json.loads(message)["text"].split())
+                            latest = " ".join(data["text"].split())
                         except (ValueError, KeyError, TypeError, AttributeError):
-                            print(f"ERROR: Could not parse message: {message}")
+                            # every reply is the whole transcript: a later one makes up for this one
+                            print(f"ERROR: Could not parse message: {shown(message)}")
+                            readable = False
                             continue
+                        readable = True
                         if latest and latest != text:
                             added = latest[len(text):] if latest.startswith(text) else latest
                             print(added.strip(), flush=True)
                             text = latest
-                    return True
+                    fault = close_fault(ws.close_code, ws.close_reason, readable)
+                    if not fault:
+                        return True
+                    print(f"ERROR: {fault}")
                 except Exception as e:
-                    print(f"ERROR in receive_transcriptions: {e}")
-                    return False
+                    print(f"ERROR in receive_transcriptions: {shown(e)}")
+                print(LOG_HINT)
+                return False
 
             status = await stream_audio(ws, mic, stream, receive_transcriptions())
             print(f"\nFull text: {text}" if text else "\nNothing was transcribed.")
 
-    except ConnectionRefusedError:
-        print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}")
+    # Through the SSH tunnel, a Whisper that is not running is not "connection refused":
+    # the tunnel accepts and closes, so there is no HTTP response.
+    except (ConnectionError, InvalidHandshake) as e:
+        print(f"ERROR: Could not connect to Whisper WebSocket at {WHISPER_WS}: {shown(e)}")
         print("Make sure the SSH tunnel to the workstation is open (see the top of this script) "
               "and Whisper is running: it only runs in loadouts that include it "
               "(docker ps --filter name=whisper; switch loadout in the Loadout Manager)")
