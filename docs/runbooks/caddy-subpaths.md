@@ -434,7 +434,8 @@ old='/data/caddy/Caddyfile.bak.<time>' &&
 
 **Caddy is not running** (or restarts in a loop), so there is nothing to `docker exec` into.
 Check in a throwaway container of the same image, then keep what is on disk, copy and start,
-as one block. `new` is the file to put there: the checkout's, or a saved copy.
+as one block. `new` is the file to put there: the checkout's, or a saved copy. If this follows a
+failed reload, use the copy from before your first try: the failed file passes the check.
 
 ```bash
 new="$PWD/configs/caddy/Caddyfile.security"
