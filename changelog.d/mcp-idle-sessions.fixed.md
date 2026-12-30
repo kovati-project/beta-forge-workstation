@@ -1,1 +1,1 @@
-- `mcp-fetch` and `mcp-filesystem` use less memory: a finished answer is released at once, and no longer kept until the next call of the same client.
+- `mcp-fetch` and `mcp-filesystem` use less memory: an answer on `/mcp` is released once it has been handed on, and no longer kept until the next call of the same client.
