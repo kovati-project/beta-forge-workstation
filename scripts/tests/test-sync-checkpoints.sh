@@ -7,6 +7,7 @@
 #
 # Usage: bash scripts/tests/test-sync-checkpoints.sh [-h|--help]   (exit 0 = all passed)
 
+# shellcheck disable=SC2016  # the single-quoted words after `eval` are expanded by eval
 set -uo pipefail
 
 case "${1-}" in
@@ -44,7 +45,7 @@ echo '{}' > "$WORK/home/.mc/config.json"
 cp -R "$ROOT/scripts/lib" "$REPO/scripts/"
 sed "s|/data/|$DATA/|g" "$ROOT/scripts/sync-checkpoints.sh" > "$REPO/scripts/sync-checkpoints.sh"
 
-for tool in bash env cat sed awk grep dirname basename readlink ls rm mktemp python3 flock printenv timeout; do
+for tool in bash env cat sed awk grep dirname basename readlink ls ln rm mktemp python3 flock printenv timeout; do
     # the system's own first: under `env -i` a toolcache python may not start
     path=$(PATH="/usr/bin:/bin:$PATH"; type -P "$tool") || { echo "ABORT: $tool not found" >&2; exit 1; }
     ln -s "$path" "$TOOLS/$tool"
@@ -69,9 +70,16 @@ done
 #   STUB_RM_KILL         rm of a path that ends in this text removes one file, then
 #                        sends SIGTERM to the script
 #   STUB_ALIAS_RC        exit status of `alias ls`
+#   STUB_ALIAS_SET_ERR   `alias set` fails with this reason
+#   STUB_HANG            a command starting with this never answers ("$" at its end:
+#                        only the whole command); the timeout stub cuts it after 1 s
+#   STUB_HANG_INT        the same start: SIGINT to the script, which runs mc through
+#                        timeout, then exit 1
+#   STUB_GROUP_HUP       a command starting with this sends SIGHUP to its process
+#                        group (only under setsid)
 cat > "$STUB/mc" <<'EOF'
 #!/usr/bin/env python3
-import json, os, re, shutil, signal, sys
+import json, os, re, shutil, signal, sys, time
 
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as log:
@@ -80,6 +88,17 @@ store = os.environ["STUB_STORE"]
 words = [a for a in args if not a.startswith("--")]
 command = words[0]
 knob = os.environ.get
+if knob("STUB_HANG") and (" ".join(args) + "$").startswith(knob("STUB_HANG")):
+    time.sleep(30)
+    sys.exit(1)
+if knob("STUB_GROUP_HUP") and " ".join(args).startswith(knob("STUB_GROUP_HUP")):
+    os.kill(0, signal.SIGHUP)
+    time.sleep(5)
+if knob("STUB_HANG_INT") and " ".join(args).startswith(knob("STUB_HANG_INT")):
+    with open("/proc/%d/stat" % os.getppid()) as handle:
+        script = int(handle.read().rpartition(")")[2].split()[1])
+    os.kill(script, signal.SIGINT)
+    sys.exit(1)
 
 
 def path_of(url):
@@ -101,6 +120,9 @@ if command == "alias":
     if words[1] == "ls":
         sys.exit(int(knob("STUB_ALIAS_RC", "0")))
     sys.stdin.read()
+    if knob("STUB_ALIAS_SET_ERR"):
+        sys.exit("mc: <ERROR> Unable to initialize new alias from the provided credentials. "
+                 + knob("STUB_ALIAS_SET_ERR"))
     sys.exit(0)
 if command == "mirror":
     source, dest = words[1], words[2]
@@ -134,6 +156,8 @@ elif command == "pipe":
     data = sys.stdin.buffer.read()
     with open(path_of(words[1]), "wb") as handle:
         handle.write(data)
+elif command == "ls" and words[1:] == ["local/"]:
+    pass
 elif command == "ls" and "--recursive" in args:
     url = words[1]
     how = None
@@ -173,6 +197,30 @@ else:
     sys.exit("stub mc: unhandled: " + " ".join(args))
 EOF
 
+# mktemp, or what a full disk makes of it. /dev/full is only linked to: rm removes the link.
+REAL_MKTEMP="$(readlink "$TOOLS/mktemp")"
+cat > "$STUB/mktemp" <<EOF
+#!/usr/bin/env bash
+case "\${STUB_MKTEMP:-}" in
+    fail) echo "mktemp: failed to create file: No space left on device" >&2; exit 1 ;;
+    full) ln -s /dev/full "\$TMPDIR/tmp.full" && echo "\$TMPDIR/tmp.full" ;;
+    *) exec "$REAL_MKTEMP" "\$@" ;;
+esac
+EOF
+
+# timeout is the real one. The script's own calls are logged, and the one that STUB_HANG
+# names is cut after 1 s: all others keep the script's limit, however busy the machine.
+{
+    printf '#!/usr/bin/env bash\nreal=%q\n' "$TOOLS/timeout"
+    cat <<'EOF'
+if [ "${1:-}" = --foreground ]; then   # --foreground -k 5 SECONDS mc ...
+    echo "timeout $*" >> "$STUB_LOG"
+    if [ -n "${STUB_HANG:-}" ] && [[ "${*:6}\$" == "$STUB_HANG"* ]]; then set -- "${@:1:3}" 1 "${@:5}"; fi
+fi
+exec "$real" "$@"
+EOF
+} > "$STUB/timeout"
+
 REAL_DATE="$(type -P date)"
 cat > "$STUB/date" <<EOF
 #!/usr/bin/env bash
@@ -189,7 +237,7 @@ done
 chmod +x "$STUB"/*
 
 # A stub that is not executable would fall through to the real command
-for c in mc date $TRAPPED; do
+for c in mc date mktemp timeout $TRAPPED; do
     for tools in "$TOOLS" "$NOFLOCK"; do
         found=$(env -i PATH="$STUB:$tools" "$TOOLS/bash" -c 'command -v "$1"' _ "$c")
         [ "$found" = "$STUB/$c" ] && [ -x "$STUB/$c" ] \
@@ -762,6 +810,77 @@ RUN_TOOLS="$TOOLS"
 rm -rf "$DATA"
 run --
 check "no data directory to lock: warns and goes on" eval 'ok_and_no_rm && says "cannot open $DATA to lock it"'
+
+echo "the list of files cannot be written"
+no_temp() { [ -z "$(ls -A "$WORK/tmp")" ]; }
+new_case
+run STUB_MKTEMP=full -- --keep 1
+check "a full /tmp: exit 1, says which write failed" eval '[ "$RC" -eq 1 ] && says "cannot write the list of files to upload" && says "No space left on device"'
+check "...and does not blame the checkpoints" eval 'says "checkpoints are not at fault" && ! says "cannot read everything" && ! says "training"'
+check "...nothing uploaded or deleted" eval '! called "^mc \(mirror\|rm\)"'
+check "...and no temp file is left" no_temp
+new_case
+run STUB_MKTEMP=fail --
+check "no temp file to be had: exit 1, says so" eval '[ "$RC" -eq 1 ] && says "cannot make a temporary file" && ! called "^mc mirror"'
+
+echo "a MinIO that does not answer"
+LIMIT=90   # as set; the timeout stub cuts only the call that hangs
+new_case
+run STUB_HANG="ls local/" MC_CALL_TIMEOUT=$LIMIT --
+check "it takes the connection and says nothing: exit 1, says so" eval '[ "$RC" -eq 1 ] && says "MinIO gave no answer in ${LIMIT}s" && says "docker logs minio"'
+check "...before anything is uploaded" eval '! called "^mc mirror"'
+check "...and no temp file is left" no_temp
+run --
+check "...and the lock is free for the next run" [ "$RC" -eq 0 ]
+new_case
+run STUB_ALIAS_RC=1 STUB_HANG="alias set" MC_CALL_TIMEOUT=$LIMIT --
+check "a login that hangs: exit 1, says so" eval '[ "$RC" -eq 1 ] && says "cannot set up the mc alias" && says "gave no answer in ${LIMIT}s"'
+check "...before anything is uploaded" eval '! called "^mc mirror"'
+new_case
+run STUB_HANG="ls --recursive --json local/models/unsloth/$NOW/" MC_CALL_TIMEOUT=$LIMIT -- --keep 1
+check "a listing that hangs: that source fails and says why" eval '[ "$RC" -eq 1 ] && says "gave no answer in ${LIMIT}s" && says "not synced: unsloth"'
+check "...and nothing is deleted" no_rm
+new_case
+run STUB_HANG="ls --recursive --json local/models/unsloth/\$" MC_CALL_TIMEOUT=$LIMIT -- --keep 1
+check "the listing of older copies hangs: says why, and the copy is not marked" eval \
+    'says "cannot compare with the older copies in local/models/unsloth/" && [ -z "$(marks unsloth)" ]'
+# the same listing is asked for again to prune: it says so both times
+check "...and both times it is given up after the limit" [ "$(grep -c "gave no answer in ${LIMIT}s" <<<"$OUT")" -eq 2 ]
+three_old
+run STUB_HANG="ls --recursive --json local/models/unsloth/\$" MC_CALL_TIMEOUT=$LIMIT -- --keep 1 --prune-only
+check "the listing to prune by hangs: says why" \
+    eval 'says "gave no answer in ${LIMIT}s" && says "cannot list local/models/unsloth/: nothing deleted there"'
+check "...and that source keeps its copies" has_copies unsloth 20260101-000000 20260201-000000 20260301-000000
+new_case
+run MC_CALL_TIMEOUT=0 --
+# a timeout of 0 would be none at all: the limit is read off the call
+check "MC_CALL_TIMEOUT=0 is the default of 120 s" called "^timeout --foreground -k 5 120 mc ls local/"
+check "the upload has no time limit" eval 'called "^mc mirror" && ! called "^timeout .* mc mirror"'
+new_case
+run STUB_HANG_INT="ls local/" --
+check "Ctrl-C while waiting for MinIO: exit 130, no upload" eval '[ "$RC" -eq 130 ] && ! called "^mc mirror"'
+
+# 8 times: without a trap of its own bash loses the cleanup only now and then
+new_case
+left=0
+for _ in 1 2 3 4 5 6 7 8; do
+    : > "$LOG"
+    setsid -w env -i PATH="$STUB:$TOOLS" HOME="$RUN_HOME" TMPDIR="$WORK/tmp" STUB_LOG="$LOG" \
+        STUB_STORE="$STORE" STUB_NOW="$NOW" STUB_GROUP_HUP="ls --recursive" \
+        "$TOOLS/bash" "$REPO/scripts/sync-checkpoints.sh" > /dev/null 2>&1
+    RC=$?
+    [ "$RC" -eq 129 ] && no_temp || left=$((left + 1))
+    rm -f "$WORK/tmp"/*
+done 2>/dev/null
+OUT=""
+check "SIGHUP while listing, 8 times: exit 129, no temp file left" [ "$left" -eq 0 ]
+
+new_case
+run STUB_ALIAS_RC=1 STUB_ALIAS_SET_ERR='Invalid secret key `fake-test-value`.' --
+check "a password mc calls too short: says so" eval '[ "$RC" -eq 1 ] && says "too short"'
+check "...in the script's own words" eval '! says "fake-test-value"'
+run STUB_ALIAS_RC=1 STUB_ALIAS_SET_ERR="Access Denied." --
+check "another refusal keeps mc's reason" eval '[ "$RC" -eq 1 ] && says "Access Denied." && ! called "^mc mirror"'
 
 echo "everything that was run"
 rm_target='local/models/(axolotl|loras|unsloth|kohya-outputs)/[0-9]{8}-[0-9]{6}'
