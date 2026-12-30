@@ -4,6 +4,7 @@ a Caddy that does not start, what is left behind, and where it listens. Skipped 
 a caddy binary (CADDY_BIN, or `caddy` on PATH).
 """
 
+import secrets
 import socket
 from contextlib import contextmanager
 
@@ -36,8 +37,25 @@ def held(port, shared):
         yield
 
 
+def claimed(port):
+    """Whether a harness run holds `port` (the name is what other runs look for)."""
+    with socket.socket(socket.AF_UNIX) as s:
+        try:
+            s.bind(f"\0caddy-harness-port-{port}")
+        except OSError:
+            return True
+    return False
+
+
+def offer_first(monkeypatch, *ports):
+    """The next random picks are `ports`, then chance again."""
+    real, first = secrets.randbelow, iter(ports)
+    monkeypatch.setattr(secrets, "randbelow", lambda n: next((p - 20000 for p in first), None) or real(n))
+
+
 def gone(caddy, authentik_port):
-    """Nothing is left of `caddy`: no folder, no process, no stand-in."""
+    """Nothing is left of `caddy`: no folder, no process, no stand-in, no claimed port."""
+    assert not any(claimed(port) for port in caddy._ports())
     assert not caddy.dir.exists()
     assert caddy.proc is None or caddy.proc.poll() is not None
     with pytest.raises(ConnectionRefusedError):
@@ -50,32 +68,59 @@ def test_a_held_port_is_replaced(app, shared):
     taken = caddy.port
     with held(taken, shared), caddy:
         assert caddy.port != taken
+        assert claimed(caddy.port) and not claimed(taken)
         for _ in range(10):         # a shared port would give some of these to the other listener
             assert caddy.request(HOST, "/x", SIGNED_IN)[:2] == (200, {"upstream": "langfuse", "path": "/x"})
 
 
-def test_every_port_of_the_whole_file_is_chosen_anew():
-    ups = {name: Upstream(name) for name in containers()}
-    caddy = WholeFile(ups, admin=True)
+def test_every_port_of_the_whole_file_is_chosen_anew(app, monkeypatch):
+    caddy = WholeFile(dict.fromkeys(containers(), app), admin=True)
     before = (caddy.port, caddy.http_port, caddy.metrics_port, caddy.admin_port)
+    offer_first(monkeypatch, *before)       # chance could offer an old one again
     with held(caddy.admin_port, shared=False), caddy:
         after = (caddy.port, caddy.http_port, caddy.metrics_port, caddy.admin_port)
         assert all(a != b for a, b in zip(after, before))
         caddy.reload()              # on the new admin port
-    for up in ups.values():
-        up.stop()
 
 
-def test_a_config_caddy_cannot_load_is_raised_at_once_and_leaves_nothing():
-    ups = {name: Upstream(name) for name in containers()}
-    caddy = WholeFile(ups, edits=[("grace_period 5s", "grace_period nonsense")])
+@pytest.mark.parametrize("name", ["http_port", "metrics_port", "admin_port"])
+def test_a_shared_port_of_the_whole_file_is_noticed(app, name):
+    caddy = WholeFile(dict.fromkeys(containers(), app), admin=True)
+    taken = getattr(caddy, name)
+    with held(taken, shared=True), caddy:
+        assert getattr(caddy, name) != taken
+
+
+def test_a_port_another_run_has_claimed_is_not_chosen(app, monkeypatch):
+    first = CaddySite([HOST], {"langfuse": app})       # not listening yet: only the claim tells
+    offer_first(monkeypatch, first.port)
+    assert CaddySite([HOST], {"langfuse": app}).port != first.port
+    port = caddy_harness.free_port()
+    caddy_harness._release([port])                      # as if it were another process's
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind(f"\0caddy-harness-port-{port}")
+        offer_first(monkeypatch, port)
+        assert caddy_harness.free_port() != port
+
+
+def test_it_cannot_be_entered_twice(app):
+    caddy = CaddySite([HOST], {"langfuse": app})
+    with caddy:
+        with pytest.raises(RuntimeError, match="only once"):
+            caddy.__enter__()
+        assert caddy.request(HOST, "/x", SIGNED_IN)[0] == 200      # the running one is unharmed
+    assert not claimed(caddy.port)
+    with pytest.raises(RuntimeError, match="only once"):
+        caddy.__enter__()
+
+
+def test_a_config_caddy_cannot_load_is_raised_at_once_and_leaves_nothing(app):
+    caddy = WholeFile(dict.fromkeys(containers(), app), edits=[("grace_period 5s", "grace_period nonsense")])
     port, authentik_port = caddy.port, caddy.authentik.port
     with pytest.raises(RuntimeError, match="(?s)caddy exited: .*nonsense"):
         caddy.__enter__()
     assert caddy.port == port       # not tried again
     gone(caddy, authentik_port)
-    for up in ups.values():
-        up.stop()
 
 
 @pytest.mark.parametrize("script,message,starts", [

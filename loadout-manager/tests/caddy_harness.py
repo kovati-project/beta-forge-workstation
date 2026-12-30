@@ -15,9 +15,10 @@ keeps the global options and the logs.
 
 Ports: Python stand-ins bind port 0. Caddy cannot say which port it picked, so its ports
 are chosen at random below the ephemeral ones, and Caddy is started again with new ones
-if one is taken. Caddy binds with SO_REUSEPORT, so two of them can share a port without
-an error: "ready" also means that nothing else listens on its ports (read from /proc,
-so Linux).
+if one is taken. Caddy binds with SO_REUSEPORT, so two of them, or Caddy and another such
+listener, can share a port without an error. Harness runs keep off each other's ports by
+claiming them (abstract unix sockets, so Linux), and "ready" also means that nothing else
+listens on Caddy's ports (read from /proc, Linux too).
 """
 
 import http.client
@@ -28,6 +29,7 @@ import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -55,17 +57,40 @@ def block(text, header):
     raise AssertionError(f"unbalanced block {header!r}")
 
 
+_claims = {}            # port -> the socket that keeps other harness runs off it (None off Linux)
+
+
 def free_port():
-    """A port for Caddy that nothing listens on now: random, so that parallel runs seldom
-    pick the same one, and below Linux's ephemeral range (port 0, outgoing connections)."""
+    """A port for Caddy that nothing listens on and no harness run has claimed, claimed
+    until _release(). Random, so that runs seldom try the same one, and below Linux's
+    ephemeral range (port 0, outgoing connections)."""
     while True:
         port = 20000 + secrets.randbelow(12768)
+        if port in _claims:
+            continue
         with socket.socket() as s:
             try:
                 s.bind(("127.0.0.1", port))
             except OSError:
                 continue
+        claim = None
+        if sys.platform == "linux":
+            # an abstract name: seen by every process, gone when its socket closes, no file
+            claim = socket.socket(socket.AF_UNIX)
+            try:
+                claim.bind(f"\0caddy-harness-port-{port}")
+            except OSError:
+                claim.close()
+                continue
+        _claims[port] = claim
         return port
+
+
+def _release(ports):
+    for port in ports:
+        claim = _claims.pop(port, None)
+        if claim:
+            claim.close()
 
 
 def _listeners(port):
@@ -142,6 +167,7 @@ class CaddySite:
         self.upstreams = dict(upstreams)
         self._choose_ports()
         self.proc = None
+        self._entered = False
         # made on entering, so an object that is never entered leaves nothing behind
         self.dir = Path(tempfile.gettempdir()) / f"caddy-harness-{secrets.token_hex(8)}"
 
@@ -186,6 +212,10 @@ class CaddySite:
         return {**os.environ, "XDG_DATA_HOME": str(self.dir / "data"), "XDG_CONFIG_HOME": str(self.dir / "cfg")}
 
     def __enter__(self):
+        # its stand-in, folder and ports are given up on exit
+        if self._entered:
+            raise RuntimeError(f"a {type(self).__name__} can be entered only once: make a new one")
+        self._entered = True
         try:
             self.dir.mkdir(mode=0o700)
             for attempt in range(1, self.TRIES + 1):
@@ -195,7 +225,9 @@ class CaddySite:
                 self._stop_caddy()
                 if "address already in use" not in error or attempt == self.TRIES:
                     raise RuntimeError(error)
-                self._choose_ports()
+                old = self._ports()
+                self._choose_ports()        # before releasing, so none of the old ones comes back
+                _release(old)
         except BaseException:
             self.__exit__()
             raise
@@ -235,6 +267,7 @@ class CaddySite:
         self._stop_caddy()
         if self._authentik is not None:
             self._authentik.stop()
+        _release(self._ports())
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def request(self, host, raw_path, headers=None, method="GET"):
@@ -281,11 +314,8 @@ class WholeFile(CaddySite):
         self.root_certificate = self.dir / "data" / "caddy" / "pki" / "authorities" / "local" / "root.crt"
 
     def _choose_ports(self):
-        ports = set()
-        while len(ports) < 4:
-            ports.add(free_port())
-        self.port, self.http_port, self.metrics_port, admin_port = ports
-        self.admin_port = admin_port if self._admin else None
+        self.port, self.http_port, self.metrics_port = free_port(), free_port(), free_port()
+        self.admin_port = free_port() if self._admin else None
 
     def _ports(self):
         return [p for p in (self.port, self.http_port, self.metrics_port, self.admin_port) if p]
