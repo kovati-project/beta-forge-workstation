@@ -212,6 +212,8 @@ jobs:
       - run: bash scripts/tests/test-deploy-phase11-overseer.sh
       # validate-phase11 checks the vLLM services the active loadout has; docker and curl are stubs.
       - run: bash scripts/tests/test-validate-phase11.sh
+      # validate-phase09's Langfuse and Qdrant verdicts; docker, curl and sleep are stubs.
+      - run: bash scripts/tests/test-validate-phase09.sh
       # Phase 13 gives Authentik's empty media/template dirs to uid 1000; docker and sudo are stubs.
       - run: bash scripts/tests/test-phase13-data-owner.sh
       # Phase 13: Caddy reload and messages, the CA and SSH checks, compose rendering; all stubbed.

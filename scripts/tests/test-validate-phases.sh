@@ -81,6 +81,8 @@ healthy() { # restore every answer and file to the healthy state
     # loadout-manager's /metrics with no active loadout
     echo 'loadout_switching 0' > "$WWW/metrics"
     rm -f "$WWW/targets.later"
+    # validate-phase09 asks for its state and health (test-validate-phase09.sh)
+    echo 'running healthy' > "$WWW/inspect.langfuse"
     printf '%s\n' '"Env": ["WEBUI_SECRET_KEY=not-a-real-secret",' '"ENABLE_SIGNUP=false"],' > "$WWW/inspect.open-webui"
     echo 0 > "$WWW/gpus.comfyui"
     rm -rf "$REPO/configs/searxng/settings.yml"
