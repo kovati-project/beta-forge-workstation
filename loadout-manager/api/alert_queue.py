@@ -14,7 +14,6 @@ then be sent that was sent before, or that is no longer the newest.
 
 import json
 import logging
-import math
 import os
 import time
 from pathlib import Path
@@ -29,19 +28,22 @@ logger = logging.getLogger(__name__)
 ALERT_QUEUE_PATH = Path(os.getenv(
     "ALERT_QUEUE_PATH", "/data/loadout-manager/alert-queue.json"))
 CHANNELS = ("webhook", "email")
-# Messages per channel; the oldest go first. A message holds one group of alerts, and a
+# Messages per channel. Over it the oldest goes, one with no firing alert before one that
+# has any. A message holds one group of alerts, and a
 # reminder replaces the one before it, so this many are never waiting in normal use.
 MAX_WAITING = 100
+_clock = time.monotonic     # the tests set the time
 
 
 class Message:
     """One notification for one channel. ``payload`` is Alertmanager's, with only the
     alerts that are still to be sent. The rest below is not in the file."""
 
-    def __init__(self, channel: str, payload: Dict[str, Any], at: float):
+    def __init__(self, channel: str, payload: Dict[str, Any], at: float, age: float = 0.0):
         self.channel = channel
         self.payload = payload
         self.at = at                # time.time() when it came in
+        self._born = _clock() - age     # so that setting the clock does not make it old
         self.failures = 0           # rounds of attempts that failed
         self.due = 0.0              # when to try (api/notify.py _clock)
         self.recipients: Any = None     # email: who still has to get it
@@ -49,6 +51,11 @@ class Message:
     @property
     def alerts(self) -> List[Dict[str, Any]]:
         return self.payload["alerts"]
+
+    @property
+    def age(self) -> float:
+        """Seconds since it came in."""
+        return _clock() - self._born
 
 
 _waiting: List[Message] = []
@@ -75,7 +82,7 @@ def _message(entry: Any) -> Optional[Message]:
     channel, at, payload = entry.get("channel"), entry.get("at"), entry.get("payload")
     alerts = payload.get("alerts") if isinstance(payload, dict) else None
     if (channel not in CHANNELS or isinstance(at, bool) or not isinstance(at, (int, float))
-            or not math.isfinite(at) or not isinstance(alerts, list) or not alerts):
+            or not 0 <= at < 1e11 or not isinstance(alerts, list) or not alerts):
         return None
     for alert in alerts:
         if not (isinstance(alert, dict) and isinstance(alert.get("fingerprint", ""), str)
@@ -83,15 +90,17 @@ def _message(entry: Any) -> Optional[Message]:
                         and all(isinstance(v, str) for v in (alert.get(part) or {}).values())
                         for part in ("labels", "annotations"))):
             return None
-    return Message(channel, payload, at)
+    now = time.time()
+    at = min(at, now)       # the clock was ahead when it was written
+    return Message(channel, payload, at, now - at)
 
 
-def load() -> None:
-    """Read the file, once. A damaged one is kept under another name, and what can be
+def load() -> bool:
+    """Read the file, once. False while that cannot be done. A damaged one is kept under another name, and what can be
     used of it is carried over."""
     global _loaded
     if _loaded:
-        return
+        return True
     entries: Any = []
     try:
         try:
@@ -115,7 +124,7 @@ def load() -> None:
         warn_occasionally(logger, "The waiting alert messages %s cannot be read (%s): the file is "
                           "not changed, and new messages are kept in memory until it can be",
                           ALERT_QUEUE_PATH, type(e).__name__)
-        return
+        return False
     _loaded = True
     newer = list(_waiting)
     _waiting[:] = [m for m in read if m]
@@ -124,6 +133,7 @@ def load() -> None:
     _waiting.extend(newer)
     if None in read or newer:
         save()
+    return True
 
 
 def save() -> None:
@@ -152,10 +162,10 @@ def add(channel: str, payload: Dict[str, Any]) -> None:
     _waiting.append(Message(channel, payload, time.time()))
     mine = waiting(channel)
     if len(mine) > MAX_WAITING:
-        warn_occasionally(logger, "More than %d alert messages wait for the %s channel: the "
-                          "oldest are dropped", MAX_WAITING, channel)
-        for message in mine[:-MAX_WAITING]:
-            _waiting.remove(message)
+        warn_occasionally(logger, "More than %d alert messages wait for the %s channel: old "
+                          "ones are dropped", MAX_WAITING, channel)
+        ended = [m for m in mine if all(a.get("status") == "resolved" for a in m.alerts)]
+        _waiting.remove((ended or mine)[0])
 
 
 def waiting(channel: str) -> List[Message]:

@@ -50,6 +50,7 @@ import os
 import smtplib
 import socket
 import ssl
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -76,6 +77,9 @@ _TRUE = {"1", "true", "yes", "on"}
 
 HTTP_TIMEOUT_S = 10.0
 SMTP_TIMEOUT_S = 15.0
+# The two above count for each read, so an answer that never ends would never time out.
+# This is for a whole attempt: a channel sends one message at a time.
+ATTEMPT_LIMIT_S = 60.0
 CONFIG_READ_TIMEOUT_S = HTTP_TIMEOUT_S     # for GET /api/alerts/channels
 # A thread stuck on a hanging file system cannot be stopped, so these reads have
 # their own two and leave asyncio's pool to everything else.
@@ -87,12 +91,14 @@ BACKOFF_S = (2.0, 10.0)
 # notification is this old.
 RETRY_S = (60.0, 120.0, 300.0)
 KEEP_TRYING_S = 24 * 3600.0
+AGAIN = " (will be tried again)"
 # A message sent this long after the notification came in says so.
 LATE_S = 60.0
 
 # name -> {"ok": bool, "at": iso8601, "error": str | None}; last delivery result
 # per channel, for GET /api/alerts/channels. Held in memory only.
 _last: Dict[str, Dict[str, Any]] = {}
+_failing: set = set()       # channels whose last message is still to be tried again
 # channel -> (the task that sends its messages one by one, what wakes it for a new one)
 _workers: Dict[str, Tuple[asyncio.Task, asyncio.Event]] = {}
 # Replaceable in tests so retries cost nothing.
@@ -112,15 +118,18 @@ def _env(name: str) -> str:
 
 def _secret(name: str) -> str:
     """``<name>_FILE`` (a path) wins over ``<name>``. Raises ConfigError if the
-    file cannot be read, so a typo disables the channel loudly instead of
-    sending without credentials."""
+    file cannot be read or is empty (a rewrite empties it for a moment), so a typo
+    disables the channel loudly instead of sending without credentials."""
     path = _env(name + "_FILE")
     if path:
         try:
             with open(path, "r", encoding="utf-8") as f:
-                return f.read().strip()
+                value = f.read().strip()
         except (OSError, UnicodeError) as e:
             raise ConfigError(f"{name}_FILE is not readable ({type(e).__name__})")
+        if not value:
+            raise ConfigError(f"the file {name}_FILE names is empty")
+        return value
     return _env(name)
 
 
@@ -244,8 +253,11 @@ def channel_states() -> Dict[str, Dict[str, Any]]:
             error = None
         except ConfigError as e:
             cfg, error = None, str(e)
+        last = _last.get(name)
+        if last and not last["ok"] and name in _failing and alert_queue.waiting(name):
+            last = {**last, "error": last["error"] + AGAIN}
         state: Dict[str, Any] = {"enabled": cfg is not None, "error": error,
-                                 "last_result": _last.get(name)}
+                                 "last_result": last}
         if cfg is not None and name == "webhook":
             state.update(host=cfg["host"], scheme=cfg["scheme"], auth=cfg["auth"], format=cfg["format"])
         if cfg is not None and name == "email":
@@ -379,11 +391,27 @@ async def _post_webhook(cfg: Dict[str, Any], payload: Dict[str, Any], alerts: Li
         headers["Authorization"] = f"Basic {raw}"
     with request_logged_as(cfg["shown"]):
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S, follow_redirects=False) as client:
-            resp = await client.post(cfg["url"], headers=headers, **kwargs)
+            resp = await asyncio.wait_for(client.post(cfg["url"], headers=headers, **kwargs),
+                                          ATTEMPT_LIMIT_S)
     if resp.status_code >= 500 or resp.status_code in (408, 429):
         raise _Retryable(f"HTTP {resp.status_code}")
     if not 200 <= resp.status_code < 300:
         raise _Permanent(f"HTTP {resp.status_code}")
+
+
+def _cut_off(smtp: smtplib.SMTP, ended: threading.Event, cut: threading.Event) -> None:
+    """End the connection of an attempt that takes longer than ATTEMPT_LIMIT_S: its thread
+    cannot be stopped, and could send its mail after newer news."""
+    if ended.wait(ATTEMPT_LIMIT_S):
+        return
+    cut.set()
+    while True:
+        sock = getattr(smtp, "sock", None)      # not there yet while it connects
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        if ended.wait(0.5):
+            return
 
 
 def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str, to: List[str]) -> Dict[str, Any]:
@@ -395,23 +423,33 @@ def _send_email_blocking(cfg: Dict[str, Any], subject: str, body: str, to: List[
     msg["To"] = ", ".join(cfg["to"])
     msg.set_content(body)
     ctx = ssl.create_default_context()
-    if cfg["security"] == "ssl":
-        smtp: smtplib.SMTP = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S, context=ctx)
-    else:
-        smtp = smtplib.SMTP(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S)
+    kind = smtplib.SMTP_SSL if cfg["security"] == "ssl" else smtplib.SMTP
+    # In two steps, because __init__ connects and reads the greeting: _cut_off() needs the
+    # object before that is done.
+    smtp = kind.__new__(kind)
+    ended, cut = threading.Event(), threading.Event()
+    threading.Thread(target=_cut_off, args=(smtp, ended, cut), daemon=True,
+                     name="alert-mail-limit").start()
     try:
-        if cfg["security"] == "starttls":
-            smtp.starttls(context=ctx)
-        if cfg["user"]:
-            smtp.login(cfg["user"], cfg["password"])
-        return smtp.send_message(msg, to_addrs=to)
-    finally:
-        # Not `with smtp:`, which raises on an odd answer to QUIT: a mail that was
-        # accepted would count as failed and be sent again.
+        smtp.__init__(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT_S,
+                      **({"context": ctx} if cfg["security"] == "ssl" else {}))
         try:
-            smtp.quit()
-        except (smtplib.SMTPException, OSError):
-            smtp.close()
+            if cfg["security"] == "starttls":
+                smtp.starttls(context=ctx)
+            if cfg["user"]:
+                smtp.login(cfg["user"], cfg["password"])
+            if cut.is_set():
+                raise TimeoutError
+            return smtp.send_message(msg, to_addrs=to)
+        finally:
+            # Not `with smtp:`, which raises on an odd answer to QUIT: a mail that was
+            # accepted would count as failed and be sent again.
+            try:
+                smtp.quit()
+            except (smtplib.SMTPException, OSError):
+                smtp.close()
+    finally:
+        ended.set()
 
 
 class _Recipients:
@@ -479,7 +517,7 @@ async def _deliver_one(send: Callable[[], Awaitable[None]], attempts: int) -> Tu
             break
         except _Retryable as e:
             error = str(e)
-        except httpx.TransportError as e:   # connect/read timeout, DNS, TLS handshake
+        except (httpx.TransportError, OSError) as e:    # timeout, DNS, TLS, no free file handle
             error = type(e).__name__        # never str(e): it can contain the URL
         except Exception as e:
             error, again = type(e).__name__, False
@@ -558,7 +596,7 @@ def schedule(payload: Dict[str, Any]) -> None:
         channels = _channels_in_use()
         if not channels:
             return
-        alert_queue.load()
+        alert_queue.load()      # or later: it is tried again each time
         # Before the filters: an alert that ended is over, sent or not.
         alert_queue.supersede(payload)
         alerts = select_alerts(payload)
@@ -572,8 +610,23 @@ def schedule(payload: Dict[str, Any]) -> None:
 
 
 def start() -> None:
-    """At start-up: send what was still waiting when the service stopped."""
-    alert_queue.load()
+    """At start-up: send what was still waiting when the service stopped. Never raises."""
+    try:
+        if alert_queue.load():
+            _start_workers()
+        else:
+            _workers["file"] = (asyncio.get_running_loop().create_task(_load_later()), asyncio.Event())
+    except Exception as e:
+        logger.warning("The waiting alert messages were not taken up: %s", type(e).__name__)
+
+
+async def _load_later() -> None:
+    """The file could not be read at start-up. The next alert would try again, but what
+    waits should not have to wait for that."""
+    while True:
+        await _sleep(RETRY_S[0])
+        if alert_queue.load():
+            break
     _start_workers()
 
 
@@ -615,6 +668,16 @@ async def _work(channel: str, wake: asyncio.Event) -> None:
             await _pause(wake, wait)
         else:
             await _send_waiting(message)
+    _failing.discard(channel)
+
+
+def _channel_works(name: str) -> None:
+    """A message got through: send what waits now, not each at its next time."""
+    if name in _failing:
+        _failing.discard(name)
+        log_event("alert_notify", f"{name} notifications work again")
+    for message in alert_queue.waiting(name):
+        message.due = 0.0
 
 
 def _sender(cfg: Dict[str, Any], message: alert_queue.Message) -> Callable[[], Awaitable[None]]:
@@ -624,9 +687,9 @@ def _sender(cfg: Dict[str, Any], message: alert_queue.Message) -> Callable[[], A
         if not alert_queue.holds(message):
             raise _Permanent("replaced by newer news")
         late = ""
-        if time.time() - message.at > LATE_S:
+        if message.age > LATE_S:
             since = datetime.fromtimestamp(message.at, timezone.utc)
-            late = f"Sent late: this is from {since:%Y-%m-%d %H:%M} UTC"
+            late = f"Sent late: this message is from {since:%Y-%m-%d %H:%M} UTC"
         if message.channel == "webhook":
             await _post_webhook(cfg, message.payload, alerts, late)
         else:
@@ -639,44 +702,55 @@ def _sender(cfg: Dict[str, Any], message: alert_queue.Message) -> Callable[[], A
 async def _send_waiting(message: alert_queue.Message) -> None:
     """One round of attempts for a message: it is sent, dropped, or gets its next time."""
     name = message.channel
-    if time.time() - message.at > KEEP_TRYING_S:
+    if message.age > KEEP_TRYING_S:
         alert_queue.remove(message)
-        logger.warning("Alert notification via %s given up: not sent within %d hours",
-                       name, KEEP_TRYING_S // 3600)
-        log_event("alert_notify", f"{name} notification given up: not sent within "
-                                  f"{KEEP_TRYING_S / 3600:.0f} hours")
+        _failed(name, f"given up, not sent within {KEEP_TRYING_S / 3600:.0f} hours")
         return
     try:
-        cfg = _config(name)
+        # In a thread: this comes back every few minutes, and a *_FILE can hang
+        cfg = await asyncio.wait_for(asyncio.get_running_loop().run_in_executor(
+            _config_reads, _config, name), CONFIG_READ_TIMEOUT_S)
     except ConfigError as e:        # kept: the settings can be right after the next start
         outcome, again = {"ok": False, "at": _now(), "error": f"not configured: {e}"}, True
+    except asyncio.TimeoutError:
+        outcome, again = {"ok": False, "at": _now(), "error": "the settings could not be read in time"}, True
     else:
         if cfg is None:             # switched off since
-            alert_queue.remove(message)
+            dropped = alert_queue.waiting(name)
+            for old in dropped:
+                alert_queue.remove(old)
+            log_event("alert_notify", f"{name} is switched off; messages that waited for it: "
+                                      f"{len(dropped)}, dropped")
             return
         outcome, again = await _deliver_one(_sender(cfg, message),
                                             1 if message.failures else ATTEMPTS)
-    if not alert_queue.holds(message):      # replaced while it was being sent
-        if outcome["ok"]:
-            _last[name] = outcome
-        return
+    held = alert_queue.holds(message)       # else it was replaced while it was being sent
     if outcome["ok"]:
-        alert_queue.remove(message)
-        if message.failures:
-            log_event("alert_notify", f"{name} notification sent "
-                                      f"{(time.time() - message.at) / 60:.0f} min late")
-        for other in alert_queue.waiting(name):     # the channel works again
-            other.due = 0.0
-    elif again:
+        _last[name] = outcome
+        if held:
+            alert_queue.remove(message)
+        _channel_works(name)
+    elif held and again:
         message.due = _clock() + RETRY_S[min(message.failures, len(RETRY_S) - 1)]
         message.failures += 1
-        outcome["error"] += " (will be tried again)"
-    else:
+        _last[name] = outcome
+        if name not in _failing:        # once, not for each message and each try
+            _failing.add(name)
+            _report_failure(name, outcome["error"] + AGAIN)
+    elif held:
         alert_queue.remove(message)
-    _last[name] = outcome
-    if not outcome["ok"] and (message.failures <= 1 or not again):      # not at each retry
-        logger.warning("Alert notification via %s failed: %s", name, outcome["error"])
-        log_event("alert_notify", f"{name} notification failed: {outcome['error']}")
+        _failed(name, outcome["error"])
+
+
+def _failed(name: str, error: str) -> None:
+    """A message is lost."""
+    _last[name] = {"ok": False, "at": _now(), "error": error}
+    _report_failure(name, error)
+
+
+def _report_failure(name: str, error: str) -> None:
+    logger.warning("Alert notification via %s failed: %s", name, error)
+    log_event("alert_notify", f"{name} notification failed: {error}")
 
 
 # ── routes ───────────────────────────────────────────────────────────────────
@@ -724,6 +798,10 @@ async def test_channels() -> Dict[str, Any]:
     if not results:
         raise HTTPException(status_code=409, detail="No notification channel is configured "
                             "(see docs/runbooks/alert-notifications.md)")
+    for name, result in results.items():
+        if result["ok"]:        # what waits does not have to wait for its next time
+            _channel_works(name)
+    _start_workers()
     log_event("alert_notify", "test notification sent: " + ", ".join(
         f"{n} {'ok' if r['ok'] else 'failed'}" for n, r in results.items()))
     return {"results": results}

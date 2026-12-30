@@ -48,22 +48,30 @@ it under `/data/loadout-manager/alertmanager/`
 Sending runs in the background and cannot fail the Alertmanager webhook call. For
 transient errors (5xx, 408, 429, connection problems) a message is tried 3 times within
 about 12 seconds (longer when the channel doesn't answer at all), then after 1 and 2 more
-minutes, and from then on every 5 minutes for up to 24 hours. It is also sent as soon as
-another message gets through. Permanent errors (401, 403, 404, rejected SMTP login) are
-not tried again. The first failure, a late success and giving up are logged as
-`alert_notify` events in the Dashboard activity feed; the last result is shown by
-`GET /api/alerts/channels`.
+minutes, and from then on every 5 minutes for up to 24 hours. An attempt that takes longer
+than a minute is ended and counts as such an error. When any message gets through, the test
+message included, all that wait are sent at once. Permanent errors (401, 403, 404, rejected
+SMTP login) are not tried again. The activity feed on the Dashboard says when a channel
+starts to fail, when it works again, and when a message is lost (`alert_notify` events);
+the last result is shown by `GET /api/alerts/channels`.
 
 While a message waits:
 
 - Only the newest state of an alert is kept. If the alert ends before its start could be
   sent, you get only the "resolved" message, never a "firing" after it. With
   `ALERT_NOTIFY_RESOLVED=false` you then get nothing; the alert is in the history.
-- It is in `/data/loadout-manager/alert-queue.json`, so a restart doesn't lose it.
+- It is in `/data/loadout-manager/alert-queue.json`, so a restart doesn't lose it. While the
+  disk is full that file can't be written: a restart then can lose a message, or send one
+  again that is out of date.
 - A message that arrives more than a minute late starts with
-  `Sent late: this is from <time> UTC` (not in the JSON format, which has `startsAt`).
-- If a channel's settings are wrong, its messages are kept in the same way. Correct the settings and
-  recreate loadout-manager within 24 hours, and they are sent.
+  `Sent late: this message is from <time> UTC`. That is when Alertmanager sent it: for a
+  reminder, the time of the reminder and not of the alert's start. The JSON format has no
+  such line, but each alert's `startsAt`.
+- If `GET /api/alerts/channels` shows an `error` for the channel (settings that can't be used, such as
+  an unreadable or empty `_FILE`), its messages are kept in the same way. Correct the settings and
+  recreate loadout-manager within 24 hours, and they are sent. A token or URL that the
+  other side refuses (401, 404) is a permanent error: those messages are lost.
+- At most 100 messages wait for each channel.
 
 Secrets, URLs and server messages are never logged or returned: only the
 exception class and the HTTP/SMTP status code.
@@ -94,7 +102,7 @@ docker compose -f docker/compose.loadout.yml up -d loadout-manager
 
 Any secret can instead be a file: set `<NAME>_FILE` to a path as seen inside the
 container (`/data/loadout-manager/` is mounted from the host) and the file wins
-over `<NAME>`. If a `_FILE` path is set but unreadable, the channel is reported
+over `<NAME>`. If a `_FILE` path is set but the file is unreadable or empty, the channel is reported
 as not configured and nothing is sent; it never falls back to sending without
 the credential.
 
