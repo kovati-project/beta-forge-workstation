@@ -235,9 +235,17 @@ recreate loadout-manager.
 
 ## Notes and limits
 
-- Forwarding runs inside loadout-manager. While it is down, Alertmanager's
-  webhook calls fail and are retried by Alertmanager, but nothing is sent off the
-  box until it is back. This is not an independent paging path.
+- **No message doesn't mean that all is well.** Alerts leave the box only while the
+  server, Prometheus, Alertmanager and loadout-manager all run. When one of them is down,
+  or the server is off or has no network, nothing arrives, and nothing tells you so: the
+  `ServiceDown` alert for loadout-manager itself waits for loadout-manager too. Only
+  something outside this server could notice that, and the stack has no such check.
+- After loadout-manager was down, Alertmanager sends it what is still on, so those alerts
+  arrive late. One that began and ended meanwhile can arrive only as "resolved".
+- An end can arrive twice. Alertmanager sends alerts in groups (same name and component):
+  when one of them has ended and another is still on, the ended one can be in the group's
+  next message again. After Alertmanager was cut off (a power loss, say), a start can
+  arrive twice too.
 - Delivery is tested here against stubbed SMTP and HTTP, not a real mail server,
   ntfy or Discord. Run the test endpoint once after configuring.
 - The repo ships no URL: which ntfy server or Discord channel (or SMTP relay)

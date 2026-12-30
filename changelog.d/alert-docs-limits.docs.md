@@ -1,0 +1,1 @@
+- The guide for alert notifications says when no alert can arrive: while the server, Prometheus, Alertmanager or the Loadout Manager is down, and that nothing on the server can report that. It also says why an alert can arrive late, only as "resolved", or twice.
