@@ -89,7 +89,7 @@ esac
 exit 0
 STUBEOF
 # curl: /status answers STUB_STATUS_JSON; ports in STUB_DOWN refuse; STUB_404
-# ports answer 404 (so `-f` fails, and `-w %{http_code}` prints it).
+# ports answer 404 (so `-f` fails, and `-w %{http_code}` prints it), STUB_401 ports 401.
 cat > "$STUB/curl" <<'STUBEOF'
 #!/usr/bin/env bash
 url="" fail=0 code=0
@@ -111,8 +111,9 @@ port=${url#*://*:}; port=${port%%/*}
 [[ " ${STUB_LATE:-} " == *" $port "* ]] && (( $(grep -cxF "curl $url" "$LOG") < 3 )) && exit 7
 status=200
 [[ " ${STUB_404:-} " == *" $port "* ]] && status=404
+[[ " ${STUB_401:-} " == *" $port "* ]] && status=401
 (( code )) && printf '%s' "$status"
-(( fail && status == 404 )) && exit 22
+(( fail && status >= 400 )) && exit 22
 exit 0
 STUBEOF
 # sudo: answers the reads of validate-phase13, logs and ignores the rest.
@@ -723,6 +724,12 @@ db deploy-phase09.sh STUB_DOWN=3002 STUB_HAVE="postgres qdrant" STUB_UNHEALTHY=p
 check "phase09, Langfuse held back: not waited for"         asked -eq 0
 db deploy-phase09.sh STUB_DOWN="3002 6333"
 check "phase09, already failing: not waited for"            eval 'rc_is 1 && asked -eq 0'
+check "...Qdrant does not answer"                           says '✗ Qdrant not responding'
+db deploy-phase09.sh STUB_401=6333
+check "phase09, Qdrant wants an API key: fails"             rc_is 1
+check "...says so"                                          says '✗ Qdrant on :6333 gives no access (HTTP 401)'
+check "...and where to look"                                says 'QDRANT__SERVICE__API_KEY, ...READ_ONLY_API_KEY or ...ALT_API_KEY'
+check "...not that it does not respond"                     lacks 'Qdrant not responding'
 
 # ── phase 13: a crash loop is not running ────────────────────────────────────
 db deploy-phase13.sh STUB_RESTARTING=authentik-worker

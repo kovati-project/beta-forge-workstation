@@ -310,6 +310,8 @@ class SetupQdrant(unittest.TestCase):
                     self.assertEqual(rc, 3)
                     self.assertIn(f"no access to Qdrant at {self.url}: HTTP {status}", err)
                     self.assertIn("it wants an API key", err)
+                    for setting in ("QDRANT__SERVICE__API_KEY", "READ_ONLY_API_KEY", "ALT_API_KEY"):
+                        self.assertIn(setting, err)
                     self.assertIn("If it is another server, check the URL", err)
                     self.assertNotIn("not reachable", err)
                     self.assertNotIn("Start it with", err)
