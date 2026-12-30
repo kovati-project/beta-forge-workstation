@@ -1359,48 +1359,66 @@ async def _model_turn(cfg: Dict, convo: List[Dict], step: int):
 _WRITES = {"create_loadout": "created", "update_loadout": "updated"}
 
 
-def _with_done(error: Exception, actions: List[Dict]) -> str:
-    """``error``'s text, followed by the loadouts already written in this turn: a
-    failed request returns no `actions`. Switches and stops are only proposals.
+def _done(actions: List[Dict]) -> str:
+    """The loadouts already written in this turn. Switches and stops are only proposals.
     The names are ones the write accepted, never the server's text."""
-    done = dict.fromkeys(f'{_WRITES[a["tool"]]} loadout "{a["args"].get("name")}"'
-                         for a in actions if a["ok"] and a["tool"] in _WRITES)
-    if not done:
-        return str(error)
-    return f"{str(error).rstrip(' .')}. Already done before that: {', '.join(done)}."
+    return ", ".join(dict.fromkeys(f'{_WRITES[a["tool"]]} loadout "{a["args"].get("name")}"'
+                                   for a in actions if a["ok"] and a["tool"] in _WRITES))
+
+
+def _with_done(error: Exception, actions: List[Dict]) -> str:
+    """``error``'s text, followed by _done(): a failed request returns no `actions`."""
+    done = _done(actions)
+    return f"{str(error).rstrip(' .')}. Already done before that: {done}." if done else str(error)
 
 
 async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                gpu_count: int, card_gb: float) -> Dict:
-    """Run one user turn. Returns {reply, actions, proposals, model, self}."""
+    """Run one user turn. Returns {reply, actions, proposals, model, self}.
+
+    When it is cancelled (the caller left), nobody sees what it proposed: that is
+    withdrawn. A loadout it has already written stays, as the activity log says."""
     require_usable(cfg)
     history = _sanitize_history(messages)
     self_info = resolve_self(cfg, catalog)
     refusal = switch_refusal(self_info, catalog)
-    if not cfg.get("model"):
-        if cfg.get("provider") == "bedrock":
-            raise ValueError("This Bedrock config has no model. Enter a model or inference "
-                             "profile ID in the assistant settings.")
-        models = await list_models(cfg)
-        if not models:
-            raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
-        cfg = {**cfg, "model": models[0]}
-
     convo = [{"role": "system",
               "content": _system_prompt(catalog, self_info, refusal, gpu_count, card_gb)},
              *history]
     actions: List[Dict] = []
     proposals: List[Dict] = []
+    try:
+        if not cfg.get("model"):
+            if cfg.get("provider") == "bedrock":
+                raise ValueError("This Bedrock config has no model. Enter a model or inference "
+                                 "profile ID in the assistant settings.")
+            models = await list_models(cfg)
+            if not models:
+                raise AssistantUnavailable(f"{_mask_url(describe_endpoint(cfg))} serves no models")
+            cfg = {**cfg, "model": models[0]}
+        reply = await _steps(cfg, convo, ops, refusal, actions, proposals)
+    except asyncio.CancelledError:
+        for proposal in proposals:
+            take_proposal(proposal["id"])
+        logger.info("assistant: the caller left, turn stopped; already done: %s",
+                    _done(actions) or "nothing")
+        raise
+    return {"reply": reply, "actions": actions, "proposals": proposals,
+            "model": cfg["model"], "provider": cfg.get("provider", "openai"),
+            "self": self_info}
+
+
+async def _steps(cfg: Dict, convo: List[Dict], ops, refusal: Optional[str],
+                 actions: List[Dict], proposals: List[Dict]) -> str:
+    """The model's reply, after the tools it asked for. Adds to ``convo``, and what was
+    done to ``actions`` and ``proposals``."""
     for step in range(MAX_STEPS):
         try:
             content, calls, read, cut_off = await _model_turn(cfg, convo, step)
         except AssistantUnavailable as e:
             raise AssistantUnavailable(_with_done(e, actions)) from e
         if not calls:
-            return {"reply": _reply_text(content, cut_off),
-                    "actions": actions, "proposals": proposals,
-                    "model": cfg["model"], "provider": cfg.get("provider", "openai"),
-                    "self": self_info}
+            return _reply_text(content, cut_off)
         convo.append({"role": "assistant", "content": content or "",
                       "tool_calls": calls})
         for call, (_, args, error) in zip(calls, read):
@@ -1422,7 +1440,4 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
                                 "result": result})
             convo.append({"role": "tool", "tool_call_id": call["id"],
                           "content": json.dumps(result, default=str)[:12000]})
-    return {"reply": "Stopped after too many steps; check the actions below.",
-            "actions": actions, "proposals": proposals,
-            "model": cfg["model"], "provider": cfg.get("provider", "openai"),
-            "self": self_info}
+    return "Stopped after too many steps; check the actions below."
