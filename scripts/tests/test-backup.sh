@@ -34,7 +34,9 @@ mkdir -p "$STUB"
 #   STUB_VOLUMES="a b"        names `docker volume ls -q` prints / inspect knows
 #   STUB_FAIL_SOURCES="x y"   `docker run` for these sources writes half an
 #                             archive, prints to stderr and exits 1
-#   STUB_PG_RUNNING="c d"     containers `docker inspect` reports running
+#   STUB_PG_RUNNING="c d"     containers `docker inspect` reports running; so are the two core
+#                             databases when they are in STUB_CONTAINERS
+#   STUB_STOPPED="c d"        containers that exist and are not running, whatever the others say
 #   STUB_MC_ALIAS=1          `docker exec <c> mc ls local` succeeds (alias configured)
 #   STUB_MC_ALIAS_FILE=file  `mc alias set` with the container's keys succeeds and creates
 #                            <file>; the alias works once it exists. Unset: it is refused
@@ -83,12 +85,15 @@ case "$1" in
     esac ;;
   ps)
     # `docker ps -a --format {{.Names}}`: the containers in STUB_CONTAINERS (any state)
-    case " $* " in *" --format "*) [ -n "${STUB_PS_FAIL:-}" ] && exit 1; for c in ${STUB_CONTAINERS:-}; do echo "$c"; done; exit 0 ;; esac
+    case " $* " in *" --format "*) [ -n "${STUB_PS_FAIL:-}" ] && exit 1; for c in ${STUB_CONTAINERS:-} ${STUB_STOPPED:-}; do echo "$c"; done; exit 0 ;; esac
     # `docker ps -aq --filter volume=<v>`: prints an id when v is in STUB_VOLUMES_IN_USE
     for a in "$@"; do case "$a" in volume=*) in_list "${a#volume=}" "${STUB_VOLUMES_IN_USE:-}" && echo "container-id" ;; esac; done ;;
   inspect)
     c=${!#}
-    if in_list "$c" "${STUB_PG_RUNNING:-}"; then echo true; else
+    running=${STUB_PG_RUNNING:-}
+    for d in postgres authentik-postgres; do in_list "$d" "${STUB_CONTAINERS:-}" && running+=" $d"; done
+    if in_list "$c" "${STUB_STOPPED:-}"; then echo false
+    elif in_list "$c" "$running"; then echo true; else
       echo "Error: No such object: $c" >&2; exit 1; fi ;;
   exec)
     shift
@@ -369,9 +374,44 @@ check "dump is mode 600" [ "$(stat -c %a "$RUN/dify-db-dump.sql.gz")" = "600" ]
 echo "backup.sh: Dify database not running -> dump SKIPPED"
 new_env
 stamp
-STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="postgres" run_backup volumes
+STUB_VOLUMES="$ALL_VOLUMES" STUB_PG_RUNNING="postgres" STUB_STOPPED="dify-db" run_backup volumes
 check "exits 0" [ "$RC" -eq 0 ]
 check "manifest SKIPPED line for dify-db-dump" grep -q "^SKIPPED dify-db-dump: container dify-db not running" "$RUN/MANIFEST.txt"
+
+for db in postgres authentik-postgres; do
+    dump=$([ "$db" = postgres ] && echo postgres-dump || echo authentik-db-dump)
+    echo "backup.sh: $db exists but is not running -> $dump FAILED, nothing pruned"
+    new_env
+    make_old "$ROOT/20200101-000000"
+    stamp
+    STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="postgres authentik-postgres" STUB_STOPPED="$db" run_backup volumes
+    check "exits 1" [ "$RC" -eq 1 ]
+    check "manifest FAILED lists only $dump" [ "$(manifest_failed)" = "$dump" ]
+    check "says what to do" grep -q "container $db not running.*docker start $db" <<<"$OUT"
+    check "the other database is dumped" [ "$(find "$RUN" -name '*-dump.sql.gz' | wc -l)" -eq 1 ]
+    check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+done
+
+echo "backup.sh: an interrupted recreate left postgres renamed -> postgres-dump FAILED, nothing pruned"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" STUB_CONTAINERS="0a1b2c3d4e5f_postgres" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists only postgres-dump" [ "$(manifest_failed)" = "postgres-dump" ]
+check "says where to look" grep -q "docker ps -a.*<hash>_postgres" <<<"$OUT"
+check "does not suggest starting it" bash -c '! grep -q "docker start" <<<"$1"' _ "$OUT"
+check "old run directory is kept" [ -d "$ROOT/20200101-000000" ]
+
+echo "backup.sh: no database container -> dumps SKIPPED with that reason"
+new_env
+make_old "$ROOT/20200101-000000"
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 0" [ "$RC" -eq 0 ]
+check "all three are SKIPPED, without a guess about why" \
+    [ "$(grep -c '^SKIPPED .*-dump: no container named [a-z-]*$' "$RUN/MANIFEST.txt")" = 3 ]
+check "retention still runs" [ ! -e "$ROOT/20200101-000000" ]
 
 echo "backup.sh: container-written archives belong to the invoking user"
 new_env
@@ -510,8 +550,10 @@ new_env
 stamp
 STUB_PS_FAIL=1 STUB_CONTAINERS="" STUB_VOLUMES="ai-webui_open-webui-data ai-training_label-studio-data ai-storage_postgres-data" run_backup volumes
 check "exits 1" [ "$RC" -eq 1 ]
-check "manifest FAILED lists qdrant and invokeai-db, and the MinIO copy (it may be deployed)" \
-    [ "$(manifest_failed)" = $'invokeai-db\nqdrant\nminio-sync' ]
+check "manifest FAILED lists qdrant and invokeai-db, the core dumps, and the MinIO copy (they may be deployed)" \
+    [ "$(manifest_failed)" = $'invokeai-db\npostgres-dump\nauthentik-db-dump\nqdrant\nminio-sync' ]
+check "says so for a dump" grep -q "docker could not say whether container postgres is running" <<<"$OUT"
+check "Dify's dump is only SKIPPED" grep -q "^SKIPPED dify-db-dump: docker could not say" "$RUN/MANIFEST.txt"
 check "the error says docker could not say" grep -q "docker could not say whether 'qdrant' is deployed" <<<"$OUT"
 
 echo "backup.sh: optional volumes absent, core present -> exit 0"

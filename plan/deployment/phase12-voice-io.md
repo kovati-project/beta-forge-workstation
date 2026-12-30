@@ -115,7 +115,7 @@ sudo apt install -y python3-pyaudio python3-websockets
 python3 scripts/whisper-realtime.py
 ```
 
-Start speaking within 5 seconds. Text appears in pieces while you speak. Whisper ends the session by itself after a pause of about 2.5 seconds (not in the first 5 seconds); the script says so and exits, so run it again to continue. `Ctrl+C` stops the microphone and waits for the last words; a second `Ctrl+C` quits without them.
+Start speaking within 5 seconds. Text appears in pieces while you speak. Whisper ends the session by itself after a pause of about 2.5 seconds (not in the first 5 seconds); the script says so and exits, so run it again to continue. `Ctrl+C` stops the microphone and waits for the last words; a second `Ctrl+C` quits without them. If Whisper reports an error, or ends the session in any other way, the script shows what it said and exits with status 1.
 
 The system's default input is used. `--list-devices` shows the inputs; `--device NUMBER_OR_NAME` picks one.
 
@@ -161,6 +161,7 @@ ssh kasemo@10.10.10.2 "docker logs -f whisper"
 | `CUDA out of memory` in Whisper logs | GPU 0 occupied by another container. Check `nvidia-smi` and switch to a voice-compatible loadout profile |
 | Open WebUI microphone icon does nothing | STT API base must include `/v1` — check the Settings → Audio config |
 | Piper TTS returns empty audio | Voice model not yet downloaded — `docker logs piper` will show download progress |
-| Realtime transcription ends on its own | Whisper ends a session after about 2.5 s without speech (not in the first 5 s). `Nothing was transcribed` means it heard no speech: check the input with `--list-devices` and `--device` |
+| Realtime transcription ends on its own | Whisper ends a session after about 2.5 s without speech (not in the first 5 s). `Nothing was transcribed` with no `ERROR` line above it means it heard no speech: check the input with `--list-devices` and `--device` |
+| Realtime transcription prints `ERROR` | `Could not connect`: open the SSH tunnel and check that Whisper is running (`docker ps --filter name=whisper`). After `Connected`, an `ERROR` that names `Whisper`, `receive_transcriptions` or `send_audio`: `docker logs whisper` on the workstation. One about the microphone or audio device is local: check the input with `--list-devices` and `--device` |
 | Realtime transcription: `Whisper did not answer within 60s` | Whisper answers only once its model is loaded, and the script waits 60 s; a first download can take longer. Follow `docker logs -f whisper`, then run it again |
 | Piper has no GPU reservation | Correct by design — Piper is CPU-only. TTS is fast enough on CPU; no GPU needed |
