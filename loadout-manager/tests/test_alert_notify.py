@@ -88,12 +88,13 @@ class Net:
 
 @pytest.fixture
 def notify(lm, monkeypatch, tmp_path):
-    from api import activity, alerts as alerts_mod, notify as mod
+    from api import activity, alert_queue, alerts as alerts_mod, notify as mod
     for var in ENV_VARS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(alerts_mod, "ALERT_HISTORY_PATH", tmp_path / "alert-history.json")
     monkeypatch.setattr(alerts_mod, "_history", {})
     monkeypatch.setattr(alerts_mod, "_loaded", False)
+    monkeypatch.setattr(alert_queue, "ALERT_QUEUE_PATH", tmp_path / "alert-queue.json")
     monkeypatch.setattr(mod, "_last", {})
     activity.activity_log.clear()
 
@@ -179,7 +180,7 @@ async def test_nothing_enabled_by_default(notify):
     assert notify.net.requests == [] and notify.net.smtp == []
     states = notify.mod.channel_states()
     assert states["webhook"]["enabled"] is False and states["email"]["enabled"] is False
-    assert notify.mod._any_channel_configured() is False
+    assert notify.mod._channels_in_use() == []
 
 
 def test_status_endpoint_and_test_endpoint_when_off(notify):
@@ -195,7 +196,7 @@ def test_status_endpoint_and_test_endpoint_when_off(notify):
 def test_webhook_endpoint_creates_no_task_when_off(notify):
     r = notify.client.post("/api/alerts/webhook", json=_payload(_alert()))
     assert r.status_code == 200 and r.json()["recorded"] == 1
-    assert notify.mod._tasks == set()
+    assert notify.mod._workers == {}
     assert notify.net.requests == []
 
 
@@ -721,7 +722,9 @@ async def test_a_scheduled_notification_is_delivered(notify, monkeypatch, url):
     """What the Alertmanager webhook calls; a broken setting is recorded too."""
     monkeypatch.setenv("ALERT_WEBHOOK_URL", url)
     notify.mod.schedule(_payload(_alert()))
-    await asyncio.gather(*notify.mod._tasks)
+    while not notify.mod.channel_states()["webhook"]["last_result"]:
+        await asyncio.sleep(0)
+    await notify.mod.stop()
     assert notify.mod.channel_states()["webhook"]["last_result"]["ok"] is (url == SECRET_URL)
     assert len(notify.net.requests) == (url == SECRET_URL)
 
