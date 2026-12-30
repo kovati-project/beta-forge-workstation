@@ -5,9 +5,10 @@ auth in front (#138, #164).
 mcp-proxy 0.14.0 has no server-side auth option. It builds one Starlette app in
 ``mcp_proxy.mcp_server.run_mcp_server``, so this swaps that module's
 ``Starlette`` for a subclass that puts BearerAuthMiddleware on the app, then
-runs mcp-proxy's own main(). It also releases an answer once it has been handed
-on, see released_answers(). Command line and behaviour are otherwise identical. Pinned to mcp-proxy==0.14.0 in the Dockerfile; the test in
-tests/test_auth_proxy.py fails if an upgrade stops applying the middleware.
+runs mcp-proxy's own main(). It also releases each answer on /mcp once it has
+been handed on, see released_answers(). Command line and behaviour are otherwise
+identical. Pinned to mcp-proxy==0.14.0 in the Dockerfile; tests/test_auth_proxy.py
+fails if an upgrade stops applying either of the two.
 """
 
 import contextlib
@@ -58,7 +59,10 @@ def released_answers(connect):
             async def send_and_release(message):
                 await send(message)
                 if not isinstance(message.message.root, JSONRPCNotification):
-                    with contextlib.suppress(anyio.ClosedResourceError, anyio.BrokenResourceError):
+                    # Shielded: a client may cancel its call just now, and a cancel that is felt here
+                    # would end the session. The limit is for a loop that is stuck.
+                    with (contextlib.suppress(anyio.ClosedResourceError, anyio.BrokenResourceError),
+                          anyio.move_on_after(1, shield=True)):
                         await send(filler)
 
             write_stream.send = send_and_release
