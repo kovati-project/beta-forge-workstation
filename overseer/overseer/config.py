@@ -47,6 +47,9 @@ class Config:
     max_steers: int
     max_escalations: int
     digest_chars: int
+    # When the reviewing model cannot be asked (bedrock only)
+    max_unreviewed_minutes: int  # after this long without a review, the agent is paused
+    max_pause_minutes: int       # after this long paused, the task is stopped
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -76,4 +79,6 @@ class Config:
             max_steers=_int("MAX_STEERS", 8, 0),
             max_escalations=_int("MAX_ESCALATIONS", 1, 0),
             digest_chars=_int("DIGEST_CHARS", 24000),
+            max_unreviewed_minutes=_int("MAX_UNREVIEWED_MINUTES", 15),
+            max_pause_minutes=_int("MAX_PAUSE_MINUTES", 45),
         )

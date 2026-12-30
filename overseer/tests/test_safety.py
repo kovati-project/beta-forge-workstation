@@ -4,7 +4,6 @@ lost, and a failed cleanup neither lets two agents share /workspace nor blocks u
 import asyncio
 import difflib
 import logging
-import threading
 import time
 from pathlib import Path
 
@@ -81,18 +80,17 @@ async def test_the_next_task_waits_until_the_old_conversation_is_stopped(harness
 @pytest.mark.parametrize("action", ["done", "steer", "escalate", "continue"])
 async def test_a_stop_during_a_review_wins(harness, action):
     ov, oh, sup, _ = harness([decision(action, "Do it.")], scripts=[[WORK, ASK]])
-    entered, release = threading.Event(), threading.Event()
+    entered, release = asyncio.Event(), asyncio.Event()
     review = sup.review
 
-    def slow(r, s):
+    async def slow(r, s):
         entered.set()
-        release.wait(5)
-        return review(r, s)
+        await release.wait()
+        return await review(r, s)
 
     sup.review = slow
     tid = ov.submit(TASK)
-    while not entered.is_set():
-        await asyncio.sleep(0)
+    await asyncio.wait_for(entered.wait(), timeout=5)
     await ov.stop_task(tid)
     release.set()
     await asyncio.wait_for(ov.runs[tid].handle, timeout=5)
@@ -212,10 +210,10 @@ async def test_bedrock_does_not_finish_a_run_that_went_on_during_the_review(harn
     ov, oh, sup, _ = harness([decision("done"), decision("done")], scripts=[[WORK, FINISH]])
     review = sup.review
 
-    def slow(r, s):
+    async def slow(r, s):
         if len(sup.reviews) == 0:
             oh.scripts["c1"].append(PUSH)
-        return review(r, s)
+        return await review(r, s)
 
     sup.review = slow
     _, t = await run_task(ov)

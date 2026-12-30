@@ -505,6 +505,13 @@ def _line(e: dict) -> str | None:
     return f"{head} {kind.upper()}: {_clip(e.get('message'), 300)}"
 
 
+def is_pause(e: dict) -> bool:
+    """An event that only says the agent was paused: it did nothing."""
+    kind = _event_kind(e)
+    return kind == "change_agent_state" or (
+        kind == "obs:agent_state_changed" and (e.get("extras") or {}).get("agent_state") == "paused")
+
+
 def visible(events: list[dict]) -> bool:
     """Whether a reviewer would see anything of these events."""
     return any(_line(e) for e in events)

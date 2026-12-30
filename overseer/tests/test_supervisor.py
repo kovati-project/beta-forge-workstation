@@ -1,3 +1,4 @@
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ class FakeMessages:
     def __init__(self, response):
         self.response, self.calls = response, []
 
-    def create(self, **kw):
+    async def create(self, **kw):
         self.calls.append(kw)
         return self.response
 
@@ -27,6 +28,10 @@ def response(text, stop_reason="end_turn"):
         stop_reason=stop_reason, model="anthropic.claude-opus-5-5",
         content=[SimpleNamespace(type="thinking", thinking=""), SimpleNamespace(type="text", text=text)],
         usage=SimpleNamespace(input_tokens=900, output_tokens=120, cache_read_input_tokens=0))
+
+
+def ask(sup):
+    return asyncio.run(sup.review(REVIEW, BetaFallbackState()))
 
 
 def supervisor_with(resp):
@@ -42,7 +47,7 @@ GOOD = json.dumps({"action": "steer", "reason": "tests fail", "message_to_agent"
 
 def test_request_shape():
     sup, msgs = supervisor_with(response(GOOD))
-    d, usage = sup.review(REVIEW, BetaFallbackState())
+    d, usage = ask(sup)
     assert d.action == "steer" and d.message_to_agent == "Fix test_cli.py"
     kw = msgs.calls[0]
     assert kw["model"] == "anthropic.claude-opus-5-5"
@@ -62,7 +67,7 @@ def test_schema_is_strict():
 def test_unusable_stop_reasons_raise(stop_reason):
     sup, _ = supervisor_with(response(GOOD, stop_reason))
     with pytest.raises(SupervisorError):
-        sup.review(REVIEW, BetaFallbackState())
+        ask(sup)
 
 
 @pytest.mark.parametrize("text", ["not json", json.dumps({"action": "merge", "reason": "", "message_to_agent": "",
@@ -70,7 +75,7 @@ def test_unusable_stop_reasons_raise(stop_reason):
 def test_invalid_decisions_raise(text):
     sup, _ = supervisor_with(response(text))
     with pytest.raises(SupervisorError):
-        sup.review(REVIEW, BetaFallbackState())
+        ask(sup)
 
 
 def test_review_text_carries_the_run_state():
@@ -98,5 +103,5 @@ def test_the_whole_review_text_is_redacted():
 def test_an_unreadable_decision_is_redacted_before_it_is_cut(text):
     sup, _ = supervisor_with(response(text))
     with pytest.raises(SupervisorError) as error:
-        sup.review(REVIEW, BetaFallbackState())
+        ask(sup)
     assert "Zx9" not in str(error.value)

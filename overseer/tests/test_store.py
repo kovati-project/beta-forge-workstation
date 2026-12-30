@@ -12,7 +12,7 @@ def test_decisions_include_notes_and_are_indexed():
     assert "decisions_task" in plan
 
 
-def test_an_older_database_gets_the_started_column(tmp_path):
+def test_an_older_database_gets_the_newer_columns(tmp_path):
     import sqlite3
 
     from overseer.store import Store
@@ -29,9 +29,12 @@ def test_an_older_database_gets_the_started_column(tmp_path):
     db.commit()
     db.close()
     s = Store(str(path))
-    assert s.task("a")["started"] is None
-    s.update("a", started=5.0)
-    assert s.task("a")["started"] == 5.0
+    t = s.task("a")
+    assert t["started"] is None and t["unreviewed_since"] is None and t["paused_since"] is None
+    assert t["paused_total"] == 0
+    s.update("a", started=5.0, unreviewed_since=6.0, paused_since=7.0, paused_total=8.0)
+    t = s.task("a")
+    assert [t[k] for k in ("started", "unreviewed_since", "paused_since", "paused_total")] == [5, 6, 7, 8]
     s._db.close()
 
 
