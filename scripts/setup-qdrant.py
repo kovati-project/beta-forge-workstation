@@ -44,16 +44,23 @@ class NoAnswer(Exception):
     """No usable answer: refused, dropped, timed out, or a 200 that isn't Qdrant's."""
 
 
+class NotQdrant(NoAnswer):
+    """Something answered, but not as Qdrant does: the URL is probably wrong."""
+
+
 def request(method, url, body=None, timeout=10):
     """(status, parsed JSON or None). Raises NoAnswer when Qdrant can't be reached."""
     try:
         status, answer = _request(method, url, body, timeout)
     except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
-        raise NoAnswer(str(getattr(e, "reason", "") or e) or type(e).__name__) from e
+        # a first line that is not HTTP; a connection closed without one is also an OSError
+        garbled = isinstance(e, http.client.BadStatusLine) and not isinstance(e, OSError)
+        why = str(getattr(e, "reason", "") or e).strip() or type(e).__name__
+        raise (NotQdrant if garbled else NoAnswer)(why) from e
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise NoAnswer("the answer is not JSON; is this Qdrant?") from e
+        raise NotQdrant("the answer is not JSON; is this Qdrant?") from e
     if status == 200 and not isinstance(answer, dict):
-        raise NoAnswer("the answer is not a JSON object; is this Qdrant?")
+        raise NotQdrant("the answer is not a JSON object; is this Qdrant?")
     return status, answer
 
 
@@ -75,24 +82,25 @@ def dig(answer, *keys):
     """answer[key1][key2]...; NoAnswer when the answer is not shaped like that."""
     for key in keys:
         if not isinstance(answer, dict) or key not in answer:
-            raise NoAnswer(NOT_QDRANT)
+            raise NotQdrant(NOT_QDRANT)
         answer = answer[key]
     return answer
 
 
 def wait_for_qdrant(base, timeout):
-    """None once Qdrant answers, or what was wrong with the last try."""
+    """None once Qdrant answers, or what was wrong with the last try: a NoAnswer."""
     deadline = time.time() + timeout
     while True:
         try:
             status, answer = request("GET", f"{base}/collections", timeout=5)
             if status == 200:
                 if not isinstance(dig(answer, "result", "collections"), list):
-                    raise NoAnswer(NOT_QDRANT)
+                    raise NotQdrant(NOT_QDRANT)
                 return None
-            problem = f"HTTP {status}"
+            # a 5xx can be a Qdrant in trouble; below that, another server or the wrong path
+            problem = (NoAnswer if status >= 500 else NotQdrant)(f"HTTP {status}")
         except NoAnswer as e:
-            problem = str(e)
+            problem = e
         if time.time() >= deadline:
             return problem
         time.sleep(2)
@@ -115,7 +123,7 @@ def differences(info):
     params = dig(info, "result", "config", "params")
     vectors = params.get("vectors", {}) if isinstance(params, dict) else None
     if not isinstance(vectors, dict):
-        raise NoAnswer(NOT_QDRANT)
+        raise NotQdrant(NOT_QDRANT)
     if list(vectors) == [""] and isinstance(vectors[""], dict):
         vectors = vectors[""]       # the unnamed vector, spelled out
     if not vectors:
@@ -160,7 +168,12 @@ def main(argv=None):
     problem = wait_for_qdrant(base, args.wait)
     if problem:
         print(f"ERROR: Qdrant not reachable at {base} after {args.wait}s: {problem}", file=sys.stderr)
-        print("Start it with: docker compose -f docker/compose.storage.yml up -d qdrant", file=sys.stderr)
+        if isinstance(problem, NotQdrant):
+            print("Something answers there, but not as Qdrant does: check the URL (--url or $QDRANT_URL).",
+                  file=sys.stderr)
+        else:
+            print("Start it with: docker compose -f docker/compose.storage.yml up -d qdrant",
+                  file=sys.stderr)
         return 3
 
     try:
@@ -174,14 +187,16 @@ def main(argv=None):
 
 def setup_collections(base, check):
     rc = 0
+    mismatch = missing = False
     for name, description in COLLECTIONS:
+        refused = ""    # why the create was refused, if it was with a 409
         status, info = read_collection(f"{base}/collections/{name}")
         if status == 404 and not check:
             status, body = request("PUT", f"{base}/collections/{name}",
                                    {"vectors": {"size": EMBEDDING_DIM, "distance": DISTANCE}})
             if status == 200:
                 if dig(body, "result") is not True:
-                    raise NoAnswer(NOT_QDRANT)
+                    raise NotQdrant(NOT_QDRANT)
                 print(f"  created  {name} - {description}")
                 continue
             if status != 409:
@@ -189,26 +204,31 @@ def setup_collections(base, check):
                 rc = 1
                 continue
             # already exists: another run created it just now, so judge it like any other
+            refused = f" (after PUT returned 409 {body})"
             status, info = read_collection(f"{base}/collections/{name}")
 
         if status == 200:
             found = differences(info)
             if found:
                 print(f"  MISMATCH {name}: {'; '.join(found)}")
-                rc = 1
+                rc, mismatch = 1, True
             else:
                 print(f"  ok       {name} ({dig(info, 'result').get('points_count')} points)")
         elif status == 404 and check:
             print(f"  MISSING  {name}")
-            rc = 1
+            rc, missing = 1, True
         else:
-            print(f"  FAILED   {name}: GET returned {status} {info}")
+            print(f"  FAILED   {name}: GET returned {status} {info}{refused}")
             rc = 1
 
     if rc == 0:
         print("Qdrant collections: OK")
-    elif check:
-        print("Qdrant collections: missing or mismatched (run without --check to create)")
+    if missing:
+        print("Qdrant collections: missing (run without --check to create)")
+    if mismatch:
+        print("Qdrant collections: running this again does not change a MISMATCH. The collection has to\n"
+              "be recreated and its documents ingested again; this deletes what is in it. Steps:\n"
+              'plan/deployment/phase09-storage-rag.md, "Recreating a collection"')
     return rc
 
 

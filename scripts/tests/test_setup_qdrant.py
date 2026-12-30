@@ -51,6 +51,9 @@ class Handler(BaseHTTPRequestHandler):
             if trouble == "taken":
                 qdrant.sizes.setdefault(name, 768)
             self.answer(409, b'{"status": {"error": "Wrong input: it already exists!"}}')
+        elif trouble == "not http":
+            self.wfile.write(b"SSH-2.0-OpenSSH\r\n")
+            self.close_connection = True
         elif trouble == "cut":
             self.answer(200, b"{", length=100)
             self.close_connection = True
@@ -191,6 +194,50 @@ class SetupQdrant(unittest.TestCase):
                 self.assertIn(said, out)
                 self.assertIn("created  security", out)
 
+    def test_a_failed_read_after_a_409_says_why_the_create_was_refused(self):
+        for gets, create, said in (([404], "taken, then gone", "GET returned 404"),
+                                   ([404] + [500] * 50, "taken", "GET returned 500")):
+            with self.subTest(said=said), mock.patch.object(setup_qdrant, "BUSY_WAIT", 0.3):
+                self.sizes = {}
+                self.trouble = {"GET /collections/code": list(gets), "PUT /collections/code": create,
+                                "GET /collections/research": 403}
+                rc, out, _ = self.run_script()
+                self.assertEqual(rc, 1, out)
+                lines = {line.split()[1]: line for line in out.splitlines() if "FAILED" in line}
+                self.assertIn(said, lines["code:"])
+                self.assertIn("after PUT returned 409", lines["code:"])
+                self.assertIn("Wrong input: it already exists!", lines["code:"])
+                self.assertNotIn("409", lines["research:"])     # not carried to the next one
+
+    def test_a_mismatch_says_what_to_do_instead_of_running_again(self):
+        doc = SCRIPT.parents[1] / "plan/deployment/phase09-storage-rag.md"
+        self.assertIn("\n## Recreating a collection\n", doc.read_text(encoding="utf-8"))
+        for args, others_missing in (((), False), (("--check",), False), (("--check",), True)):
+            with self.subTest(args=args, others_missing=others_missing):
+                self.sizes = {"code": 384}
+                if not others_missing:
+                    self.sizes = dict.fromkeys(NAMES, 768) | self.sizes
+                rc, out, _ = self.run_script(*args)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("running this again does not change a MISMATCH", out)
+                self.assertIn("recreated and its documents ingested again; this deletes what is in it", out)
+                self.assertIn('plan/deployment/phase09-storage-rag.md, "Recreating a collection"', out)
+                self.assertEqual("run without --check to create" in out, others_missing)
+
+    def test_without_a_mismatch_nothing_is_to_be_recreated(self):
+        rc, out, _ = self.run_script("--check")          # everything missing
+        self.assertEqual(rc, 1)
+        self.assertIn("Qdrant collections: missing (run without --check to create)", out)
+        self.assertNotIn("recreated", out)
+        self.sizes = dict.fromkeys(NAMES, 768)
+        self.trouble["GET /collections/code"] = 403      # one cannot be read
+        for args in ((), ("--check",)):
+            with self.subTest(args=args):
+                rc, out, _ = self.run_script(*args)
+                self.assertEqual(rc, 1, out)
+                self.assertNotIn("run without --check", out)
+                self.assertNotIn("recreated", out)
+
     def test_an_answer_that_is_not_qdrants_from_the_start_is_status_3(self):
         for answer in (b"{}", b'{"data": []}', b'{"result": []}', b'{"result": {"collections": {}}}'):
             with self.subTest(answer=answer):
@@ -198,6 +245,8 @@ class SetupQdrant(unittest.TestCase):
                 rc, out, err = self.run_script()
                 self.assertEqual(rc, 3)
                 self.assertIn("doesn't look like Qdrant", err)
+                self.assertIn("check the URL", err)
+                self.assertNotIn("Start it with", err)
                 self.assertNotIn("ok", out)
                 self.assertEqual(set(self.calls), {"GET /collections"})
 
@@ -228,14 +277,21 @@ class SetupQdrant(unittest.TestCase):
         self.assertIn("security", self.sizes)
 
     def test_not_there_from_the_start_is_status_3(self):
-        for trouble, reason in (("drop", "closed connection"), ("cut", "IncompleteRead"), (503, "HTTP 503"),
-                                (b"<html>", "not JSON"), (b"", "not a JSON object"), (b"[1]", "not a JSON object")):
+        # no answer, or a Qdrant in trouble: start it. Another server's answer: check the URL
+        start, check = "Start it with:", "check the URL"
+        for trouble, reason, advice in (
+                ("drop", "closed connection", start), ("cut", "IncompleteRead", start),
+                (503, "HTTP 503", start), (b"<html>", "not JSON", check),
+                (b"", "not a JSON object", check), (b"[1]", "not a JSON object", check),
+                (404, "HTTP 404", check), (401, "HTTP 401", check), ("not http", "SSH-2.0", check)):
             with self.subTest(trouble):
                 self.trouble["GET /collections"] = trouble
                 rc, _, err = self.run_script()
                 self.assertEqual(rc, 3)
                 self.assertIn("not reachable", err)
                 self.assertIn(reason, err)
+                self.assertIn(advice, err)
+                self.assertNotIn(check if advice == start else start, err)
 
     def test_an_unusable_url_is_a_usage_error_without_waiting(self):
         for url in ("http://127.0.0.1:abc", "http://a b/", "http://[::1", "localhost:6333", ""):
