@@ -116,7 +116,7 @@ ssh kasemo@10.10.10.2 "cd ~/ai-workstation && \
 ssh kasemo@10.10.10.2 "cd ~/ai-workstation && bash scripts/validate-phase03.sh"
 ```
 
-All automated checks must pass before proceeding to Phase 05. `validate-phase03.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). In that case `vllm-4gpu` is left out while another `vllm-*` chat server runs, as that one uses its GPUs, and every such server that runs must have a healthy container. Every other `vllm-*` service of the active loadout must have a healthy container: one that is still loading its model fails too. During a loadout switch it fails; run it again.
+All automated checks must pass before proceeding to Phase 05. `validate-phase03.sh` checks `vllm-4gpu` and `vllm-embed` when the active loadout has them, and also when the Loadout Manager does not say what should run (it is not deployed yet, or no loadout is active). In that case `vllm-4gpu` is left out while another `vllm-*` chat server runs, as that one uses its GPUs, and every such server that runs must have a healthy container. `vllm-embed` is left out too while `vllm-pair-b` runs and neither `vllm-embed` nor `vllm-4gpu` does: pair B leaves no room for it on GPU 1. (`inference-4gpu-large` has no `vllm-embed` either, but its containers look like those of `inference-4gpu`, so without the Loadout Manager its absence still fails.) Every other `vllm-*` service of the active loadout must have a healthy container: one that is still loading its model fails too. During a loadout switch it fails; run it again.
 
 ---
 
