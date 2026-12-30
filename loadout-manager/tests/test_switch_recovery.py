@@ -684,6 +684,21 @@ async def test_a_switch_refused_before_the_teardown_keeps_the_old_mark(box, monk
     assert box.saved()["switch_in_progress"]["holds"] == A
 
 
+
+@pytest.mark.anyio
+async def test_a_switch_that_breaks_before_the_teardown_keeps_the_old_mark(box, monkeypatch):
+    """An unexpected error, not a refusal: the mark it did not save is not its to drop."""
+    await _marked(box, A, record=A, docker_down=True)
+
+    def broken(*_a):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(box.main.optional_services, "unverifiable_reason", broken)
+
+    await box.switch(B)
+
+    assert "failed during" in box.main.state["last_error"]
+    assert box.saved()["switch_in_progress"]["holds"] == A
+
 # ── while it is undecided ────────────────────────────────────────────────────
 
 @pytest.fixture
@@ -701,6 +716,18 @@ def test_status_says_it_is_busy_and_not_switching(undecided):
     assert status["switching"] is False
 
 
+
+@pytest.mark.parametrize("busy, said", [
+    ({"rotating": True}, "A secret rotation is in progress"),
+    ({"switching": True}, "Profile switch already in progress"),
+])
+def test_what_runs_besides_the_check_is_named_first(undecided, monkeypatch, busy, said):
+    """The check names itself only when nothing else holds the slot."""
+    for key, value in busy.items():
+        monkeypatch.setitem(undecided.main.state, key, value)
+
+    assert undecided.main._busy_detail() == said
+
 @pytest.mark.parametrize("path", [f"/activate/{B}", "/api/services/vllm-4gpu/start"])
 def test_activating_and_starting_a_gpu_service_are_refused(undecided, path):
     response = undecided.lm.client.post(path)
@@ -709,6 +736,13 @@ def test_activating_and_starting_a_gpu_service_are_refused(undecided, path):
     assert "Still checking what an interrupted switch left" in response.text
     assert undecided.lm.docker.starts == []
 
+
+
+def test_the_assistant_does_not_propose_a_switch(undecided):
+    from api import assistant as assistant_api
+
+    with pytest.raises(assistant_api.ToolRefused, match="Still checking what an interrupted"):
+        asyncio.run(undecided.main._AssistantOps().propose_activate(B))
 
 @pytest.mark.anyio
 async def test_a_due_scheduled_switch_is_refused(box, monkeypatch):
@@ -758,6 +792,31 @@ async def test_a_stop_that_fails_there_keeps_what_may_run_on_record(box):
     assert box.record() == (B, ["unsloth"])
     assert box.saved()["switch_in_progress"] is None
 
+
+
+@pytest.mark.anyio
+async def test_a_stop_names_the_loadout_an_undecided_mark_holds(box):
+    """Nothing is recorded, the mark holds A: the Stop takes A over and stops it."""
+    from api import activity
+    box.runs("vllm-4gpu", "vllm-embed", "whisper")
+    await _marked(box, A, record=None, docker_down=True)
+
+    await box.stop()
+
+    assert f"stopped loadout '{A}'" in [e["detail"] for e in activity.activity_log]
+
+
+@pytest.mark.anyio
+async def test_a_stop_that_breaks_leaves_no_mark(box, monkeypatch):
+    async def broken():
+        raise RuntimeError("boom")
+    box.active(A)
+    monkeypatch.setattr(box.main.switch_steps, "stop_all_services", broken)
+
+    await box.stop()
+
+    assert box.main.state["last_error"].startswith("Stop failed")
+    assert box.saved()["switch_in_progress"] is None
 
 @pytest.mark.anyio
 async def test_a_stop_during_the_docker_read_wins(box, monkeypatch):
