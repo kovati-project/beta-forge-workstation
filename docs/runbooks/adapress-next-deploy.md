@@ -522,13 +522,14 @@ names() { grep -oE '"(id|name|profile|time)":"[^"]*"' "$@"; }
 diff <(api http://localhost:8800/schedule | names) <(names "$NBK/schedule.txt") && echo same schedule
 diff <(api http://localhost:8800/api/keys | names) <(names "$NBK/keys.txt") && echo same keys
 diff <(api http://localhost:8800/api/assistant/configs | names) <(names "$NBK/assistants.txt") && echo same assistants
-for s in "$NBK/status.txt" <(api http://localhost:8800/status); do
-  grep -oE '"(active_profile|last_error)":("[^"]*"|null)' "$s"                    # the same twice, no last_error
-done
+pick() { grep -oE '"(active_profile|last_error)":("[^"]*"|null)' "$@"; }
+pick "$NBK/status.txt"                                                             # before the update
+api http://localhost:8800/status | pick                                            # the same now, last_error null
 sudo find /data/loadout-manager -name '*.damaged*'                                 # nothing
 ```
 
-**STOP** on an entry that is missing, a `503` or a `*.damaged` file, and do not go back to `5ab203c` before you have read
+**STOP** on an entry that is missing, a `503`, a `*.damaged` file, another
+`active_profile` or a `last_error`, and do not go back to `5ab203c` before you have read
 [Rollback](#rollback): the old version overwrites a damaged file.
 
 If the log of `alertmanager-init-permissions` says that `configs/prometheus/alertmanager.yml` was
@@ -1161,6 +1162,7 @@ as it is**: the old files ignore the new lines, and the old copy may lack your A
 overwrites it at the next change. Set `NBK` to the path from step 1, then:
 
 ```bash
+sudo test -d "${NBK:?}/loadout-manager" || echo "STOP: NBK is wrong: $NBK"
 for f in api_keys schedule assistant alert-history state; do
   if ! sudo test -e "/data/loadout-manager/$f.json"; then
     sudo test ! -e "${NBK:?}/loadout-manager/$f.json" || echo "missing: $f.json"
@@ -1174,7 +1176,8 @@ sudo find /data/loadout-manager -name '*.json.damaged*'
 Put the copy from step 1 back for each file that this names (for `NAME.json.damaged` that is
 `NAME.json`), and for a store that answers `503` in the checks of step 4, even if nothing is printed
 here: `schedule` is `schedule.json`, `api/keys` is `api_keys.json`, `api/assistant/configs` is
-`assistant.json`. If all of them answer `503`, `docker/.env` is the cause (step 4), not these files.
+`assistant.json`. If all of them answer `503`, `docker/.env` is the cause (step 4), not these files. If all of them answer `401`
+with a key that worked in step 1, it is `api_keys.json`.
 
 ```bash
 f=NAME.json
