@@ -72,7 +72,6 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
   const [skipped, setSkipped] = useState({});
   // About the custom loadouts file, with nothing left out: a copy it keeps.
   const [notes, setNotes] = useState([]);
-  const loadoutCount = profiles?.length ?? 0;
   // Set when the Retry of a failed first load had the focus as the list arrived:
   // the focus then goes to the toolbar (or the list) instead of being dropped.
   const focusAfterRetry = useRef(false);
@@ -87,12 +86,16 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
     (toolbar.current?.querySelector('button') ?? listBox.current)?.focus();
   });
 
+  // After every read of the list: an edit can change these too, not only the number of loadouts.
   useEffect(() => {
+    let current = true;
     getCatalog().then((c) => {
+      if (!current) return;
       setSkipped(c.skipped || {});
       setNotes(c.notes || []);
     }).catch(() => {});
-  }, [loadoutCount]);
+    return () => { current = false; };
+  }, [profiles]);
 
   const handleDelete = async (profile) => {
     if (deleting.isBusy(profile.name)) return;
