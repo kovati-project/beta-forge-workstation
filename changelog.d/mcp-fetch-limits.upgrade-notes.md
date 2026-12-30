@@ -1,0 +1,1 @@
+- `mcp-fetch` has a new image tag, so `docker compose up` builds it. It starts `fetch_limits.py` instead of `mcp-server-fetch`: change that in your own compose override if it repeats the `command`.

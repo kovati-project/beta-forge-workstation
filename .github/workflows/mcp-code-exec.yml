@@ -69,6 +69,11 @@ jobs:
         id: unit
         run: |
           node --version
+          # The real fetch server, for test_fetch_limits.py: its packages do not fit in
+          # one environment with the test client.
+          python -m venv "$RUNNER_TEMP/fetch"
+          "$RUNNER_TEMP/fetch/bin/pip" install --quiet --require-hashes --only-binary :all: -r docker/mcp/fetch/requirements.txt
+          export FETCH_PYTHON="$RUNNER_TEMP/fetch/bin/python"
           python -m pytest -v --cov --cov-config=docker/mcp/.coveragerc --cov-report= --cov-fail-under=0 \
             docker/mcp/fetch/tests docker/mcp/code-exec/tests/test_auth.py \
             docker/mcp/code-exec/tests/test_sweep.py docker/mcp/code-exec/tests/test_run_limits.py \
