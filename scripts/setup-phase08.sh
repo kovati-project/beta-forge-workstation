@@ -20,6 +20,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+# shellcheck source=lib/storage-owner.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/storage-owner.sh"  # run_owner
 
 echo "=== Phase 08: Setup Agentic Configuration ==="
 echo ""
@@ -136,10 +138,9 @@ EOF
 
 # The invoking user owns them, also under `sudo bash ...`. As plain root there is
 # no such user: ownership is left as it is.
-OWNER_UID="${SUDO_UID:-$(id -u)}"
-OWNER_GID="${SUDO_GID:-$(id -g)}"
-if [ "$OWNER_UID" != 0 ]; then
-    sudo chown -R "$OWNER_UID:$OWNER_GID" /data/n8n-credentials /data/n8n-workflows
+OWNER=$(run_owner)
+if [ "${OWNER%:*}" != 0 ]; then
+    sudo chown -R "$OWNER" /data/n8n-credentials /data/n8n-workflows
 fi
 
 echo "✓ Created /data/n8n-credentials/"

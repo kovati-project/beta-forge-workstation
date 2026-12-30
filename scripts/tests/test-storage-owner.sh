@@ -210,6 +210,21 @@ check "no recursive chown or chmod"                    no_recursive
 check "a private directory stays 700"                  test "$(mode_of /data/models/vllm)" = 700
 check "...and one inside it"                           test "$(mode_of /data/models/vllm/private)" = 700
 
+echo "sudo -u: SUDO_UID names the one who typed it, not the user of the run"
+for s in "${SCRIPTS[@]}"; do
+    fresh
+    run "$s" SUDO_UID=2000 SUDO_GID=2000
+    check "$s: exits 0"                                test "$RC" = 0
+    check "$s: the directories are the run's user's"   only_uids "0|1000|$ME"
+    fresh
+    run "$s" STUB_UID=0 SUDO_UID=2000 SUDO_GID=2000
+    check "$s: under sudo, they are the caller's"      only_uids "0|1000|2000"
+done
+# sudo -u typed by root: phase04 and phase07 take that for plain root
+fresh
+run setup-storage.sh SUDO_UID=0 SUDO_GID=0
+check "setup-storage.sh, after sudo -u by root: the user's"  owned_by "$ME" /data/models
+
 echo "docker and older runs were there first"
 fresh
 mkdir -p "$DATA"/{models/comfyui/loras,models/vllm/some-model,models/whisper/hub,models/piper} \

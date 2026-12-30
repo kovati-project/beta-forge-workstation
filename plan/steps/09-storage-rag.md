@@ -101,9 +101,8 @@ CREATE DATABASE dify OWNER dify;
 ## Step 3 — MinIO Bucket Setup
 
 ```bash
-# Install MinIO client
-wget https://dl.min.io/client/mc/release/linux-amd64/mc
-chmod +x mc && sudo mv mc /usr/local/bin/
+# Install MinIO client: the one in the image this repo builds (docker/minio)
+sudo docker cp minio:/usr/bin/mc /usr/local/bin/mc
 
 # Configure alias
 mc alias set local http://localhost:9000 admin changeme-strong-password
