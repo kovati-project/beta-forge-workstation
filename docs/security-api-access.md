@@ -704,7 +704,8 @@ are watched, and one more line says how that went:
   told because Docker did not answer. A slow load is not a failure.
 
 A service without a healthcheck counts as healthy once it has run for a minute.
-After a problem there is one further line only if all become healthy after all.
+After a problem there is a further line only if all become healthy after all, or
+when Docker answers again.
 
 Meanwhile `GET /status` has `health`: `{"state": "waiting" | "not_healthy" |
 "unknown", "services": [...]}`, with the services that state is about. It is null

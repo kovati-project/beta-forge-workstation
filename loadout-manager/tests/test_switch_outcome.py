@@ -267,6 +267,14 @@ async def test_docker_not_answering_is_unknown_until_the_limit(watched):
     assert watched.lm.state["last_error"] is None
     assert SECRET not in str(watched.lm.main.get_status())
 
+    await watched.look()
+    assert len(watched.lines()) == 2                    # said once
+    watched.down = False
+    await watched.look()
+    await watched.look()
+    assert watched.lines()[2:] == [f"loadout '{PAIR}' started, not healthy yet after "
+                                   f"50 min 30 s: vllm-pair-a, vllm-embed"]
+
 
 @pytest.mark.anyio
 async def test_docker_coming_back_before_the_limit_ends_as_usual(watched):
@@ -429,6 +437,23 @@ async def test_a_failed_and_rolled_back_switch_is_one_line_and_the_old_one_is_wa
 
 
 @pytest.mark.anyio
+async def test_a_teardown_that_fails_ends_the_watch_of_the_old_loadout(watched):
+    """What it took down must not be reported as the old loadout failing."""
+    await watched.switch(PAIR)
+
+    def rule(c):
+        if "down" in c.cmd:
+            return subprocess.CompletedProcess(c.cmd, 1, "", SECRET)
+    watched.lm.docker.rules.append(rule)
+
+    await watched.switch("inference-pair-b")
+
+    assert watched.lm.state["active_profile"] == PAIR
+    assert "Teardown partly failed" in watched.lines()[1]
+    assert not watched.watching() and watched.health() is None
+
+
+@pytest.mark.anyio
 async def test_a_failed_rollback_is_one_line_and_nothing_is_watched(watched):
     watched.lm.make_active(PAIR)
     _fail_up_of(watched.lm, "vllm-pair-b", "vllm-pair-a")
@@ -563,14 +588,19 @@ async def test_a_scheduled_switch_that_is_not_started_is_one_line(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("kept, quoted", [
+    ("has an invalid environment", " and cannot be activated: "),
+    ("has an invalid vram_required_gb", ": "),
+    ("holds is not known", ", as "),
+    ("is not defined; stop it first", " (custom loadout no longer valid: "),
+])
 async def test_a_refusal_that_quotes_the_loadout_is_cut_for_the_open_feed(
-        watched, schedule, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(
-        schedule.main, "validate_activation", lambda *_a:
-        f"Profile '{PAIR}' has an invalid environment and cannot be activated: {SECRET}")
+        watched, schedule, monkeypatch, kept, quoted):  # noqa: F811
+    monkeypatch.setattr(schedule.main, "validate_activation",
+                        lambda *_a: f"Profile '{PAIR}' {kept}{quoted}{SECRET}")
 
     entry = await _run_entry(schedule)
 
     assert SECRET in entry["last_error"]        # GET /schedule, which needs a key
     assert watched.lines() == [f"scheduled switch to loadout '{PAIR}' was not started: "
-                               f"Profile '{PAIR}' has an invalid environment"]
+                               f"Profile '{PAIR}' {kept}"]

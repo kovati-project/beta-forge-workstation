@@ -11,8 +11,8 @@ the started services are watched in the background, without the switch slot:
 * LIMIT_S has passed: the line names what is not healthy yet, or says that it
   could not be told, when Docker did not answer.
 
-After either of the last two the watch goes on for /status, and writes one more line
-only if everything becomes healthy after all.
+After either of the last two the watch goes on for /status. It writes a further line
+only if everything becomes healthy after all, or when Docker answers again.
 It ends silently when a switch or Stop takes the containers down, and a service
 that is started, stopped or recreated through the API (every such path claims it,
 api/service_locks.py) is no longer watched. last_error is never set from here:
@@ -50,6 +50,11 @@ POLL_S = 10
 _sleep = asyncio.sleep      # seams for tests
 _now = time.monotonic
 
+# After these words a gate's reason (validate_activation, api/activation_gates.py)
+# quotes the loadout's configuration.
+_QUOTES_AFTER = ("has an invalid environment", "has an invalid vram_required_gb",
+                 "holds is not known", "stop it first")
+
 _scheduled = contextvars.ContextVar("switch_is_scheduled", default=False)
 
 
@@ -61,6 +66,7 @@ class _Watch:
         self.down_since: Dict[str, float] = {}
         self.taken_over = False             # a service is no longer watched
         self.said = False                   # the line about a problem is written
+        self.said_unknown = False           # the line that Docker did not answer is
         self.task: Optional[asyncio.Task] = None
 
 
@@ -114,7 +120,10 @@ def scheduled_not_started(profile_name: str, reason: str) -> None:
     """A scheduled switch that was refused or could not be started. `reason` is
     the entry's, up to where a gate quotes the loadout's configuration: GET
     /schedule needs a key, the feed does not."""
-    reason = reason.removeprefix("refused: ").split(" and cannot be activated:")[0]
+    reason = reason.removeprefix("refused: ")
+    for words in _QUOTES_AFTER:
+        if words in reason:
+            reason = reason[:reason.index(words) + len(words)]
     _say(f"scheduled switch to loadout '{profile_name}' was not started: {reason}")
 
 
@@ -271,11 +280,13 @@ def _look(w: _Watch, found: Optional[Dict]) -> bool:
             line = f"{name} started, but " + "; ".join(f"{s} {p}" for s, p in problems.items())
             if waiting:
                 line += f"; not healthy yet: {', '.join(waiting)}"
-        elif now - w.started >= LIMIT_S:
-            line = (f"{name} started, not healthy yet after {took}: {', '.join(waiting)}"
-                    if found is not None else
-                    f"{name} started; whether it is healthy could not be told after {took}, "
-                    f"as Docker did not answer")
+        elif now - w.started >= LIMIT_S and found is not None:
+            line = f"{name} started, not healthy yet after {took}: {', '.join(waiting)}"
+        elif now - w.started >= LIMIT_S and not w.said_unknown:
+            # Not the last word: what Docker says once it answers is still told.
+            w.said_unknown = True
+            _say(f"{name} started; whether it is healthy could not be told after {took}, "
+                 f"as Docker did not answer")
         if line:
             w.said = True
             _say(line)
