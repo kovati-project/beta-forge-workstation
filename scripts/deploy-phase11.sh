@@ -20,15 +20,18 @@ Environment:
                             overseer is started (default: the value in docker/.env)
   PHASE11_OVERSEER_TIMEOUT  seconds to wait for the overseer to be healthy
                             (default 180)
+  DOCKER_CALL_TIMEOUT       seconds for Docker to say what state the OpenHands
+                            container is in (default 30)
   REMOVE_ORPHAN_FORCE=1     remove a running container of these names that
                             belongs to another compose project
   DEPLOY_WARNINGS_FILE      file the warnings are also added to (deploy-all.sh
                             sets it)
 
-Exit status: 0 done (a warning does not change it); 1 an unfinished write of
-docker/.env, a missing compose file, or an overseer that did not come up or whose
-doctor failed; 2 a bad argument. Another command that fails stops it with a
-non-zero status.
+Exit status: 0 done (a warning does not change it; OpenHands that is still
+starting is one); 1 an unfinished write of docker/.env, a missing compose file,
+an OpenHands that does not answer and whose container is restarting or has
+exited, or an overseer that did not come up or whose doctor failed; 2 a bad
+argument. Another command that fails stops it with a non-zero status.
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -47,6 +50,15 @@ source "$REPO_ROOT/scripts/lib/wait-helpers.sh"
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # DISABLED_SERVICES (#385)
 # The relative paths below (docker/, configs/) are the repo's, wherever this is run from.
 cd "$REPO_ROOT"
+
+DOCKER_LIMIT=$(wait_seconds "${DOCKER_CALL_TIMEOUT:-30}" 30 DOCKER_CALL_TIMEOUT)
+(( DOCKER_LIMIT > 0 )) || DOCKER_LIMIT=30
+# "<status> <restart count>" of the openhands container, not of a sandbox
+# (openhands-runtime-*) or the overseer; empty when Docker does not say.
+openhands_state() {
+    timeout --foreground -k 5 "$DOCKER_LIMIT" docker inspect --type container \
+        --format '{{.State.Status}} {{.RestartCount}}' openhands 2>/dev/null || true
+}
 
 echo "=== Phase 11: Code Generation ==="
 echo ""
@@ -110,6 +122,7 @@ else
     docker compose -f docker/compose.codegen.yml up -d openhands
     echo "✓ OpenHands container started"
     echo ""
+    read -r _ restarts_before <<< "$(openhands_state)"
 
     # Wait for OpenHands to be ready
     echo "Waiting for OpenHands to initialize..."
@@ -130,6 +143,14 @@ else
         echo "✓ OpenHands responding on :3003"
         openhands_summary="https://openhands.ai.local (http://localhost:3003 on the host; loopback only)"
     else
+        # A slow first start is a running container. A crash loop is mostly seen
+        # "restarting", or "running" with more restarts than right after `up`.
+        read -r state restarts <<< "$(openhands_state)"
+        if [[ -n "$state" ]] && { [[ "$state" != running ]] || (( restarts > ${restarts_before:-$restarts} )); }; then
+            echo "ERROR: OpenHands does not answer on :3003 and its container is not staying up (status: $state, restarts: $restarts)"
+            echo "  Logs: docker logs --tail 50 openhands"
+            exit 1
+        fi
         phase_warning "⊘ OpenHands initializing (might need more time)"
         openhands_summary="started, but not answering on :3003 yet (docker logs openhands)"
     fi
