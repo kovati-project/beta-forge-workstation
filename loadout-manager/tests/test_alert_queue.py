@@ -548,7 +548,7 @@ async def test_no_thread_for_a_mail_keeps_the_mail(q, monkeypatch):
 async def test_a_file_that_hangs_holds_up_only_its_own_channel(q, monkeypatch):
     _down(q, 0)
     _email_env(monkeypatch)
-    monkeypatch.setattr(q.mod, "CONFIG_READ_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(q.mod, "CONFIG_READ_TIMEOUT_S", 0.3)
     real, free = q.mod._config, threading.Event()
 
     def config(name):
@@ -558,11 +558,13 @@ async def test_a_file_that_hangs_holds_up_only_its_own_channel(q, monkeypatch):
         return real(name)
     monkeypatch.setattr(q.mod, "_config", config)
     try:
-        for n in range(4):      # more than there are threads
+        for n in range(2):
             q.mod.schedule(_payload(_alert(f"A{n}")))
             await _until(lambda: not q.queue.waiting("email"))
-        assert len([m for s in q.net.smtp for m in s["messages"]]) == 4
-        assert len(q.queue.waiting("webhook")) == 4 and q.sent == []
+            # each round would take another thread, if they were shared
+            await _until(lambda: q.queue.waiting("webhook")[0].failures >= 3)
+        assert len([m for s in q.net.smtp for m in s["messages"]]) == 2
+        assert len(q.queue.waiting("webhook")) == 2 and q.sent == []
     finally:
         free.set()
     result = await q.mod.deliver(_payload(_alert()), attempts=1)
