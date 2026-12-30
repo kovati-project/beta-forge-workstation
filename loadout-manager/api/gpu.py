@@ -10,19 +10,34 @@ driver that becomes healthy after container start is picked up without a
 restart. Polled readers (/status every 3 s per tab, /health, the metrics
 endpoints) go through cached_gpu_telemetry(), which reuses one read for
 GPU_TELEMETRY_TTL seconds (#274). The activation gates read fresh.
+
+Every NVML call goes through api/nvml_thread.py, so a driver that hangs makes the
+telemetry unavailable and nothing else: each reader waits a limited time.
 """
 
 import copy
 import logging
 import os
 import time
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 import pynvml
 
-from .filecache import TTLCache
+from . import nvml_thread
+from .filecache import LastValue
+from .nvml_thread import NvmlNotAnswering
 
 logger = logging.getLogger(__name__)
+
+# Seconds a reader waits for the driver. A read takes tens of ms, but several
+# seconds when no process holds the GPUs and the driver has to start them first.
+GATE_LIMIT = 20.0       # decides about a switch: rather wait than refuse
+POLL_LIMIT = 3.0        # /status, /metrics and the pages, asked again within seconds
+HEALTH_LIMIT = 0.5      # /health, which says whether this process answers
+# A polled reader that got no answer in time shows the reading before it, up to this old.
+KEEP_READING_SECS = 20.0
+
+NOT_ANSWERING = "the NVIDIA driver does not answer"
 
 # Repeated polls must not flood the log with an identical failure every 3s.
 _GPU_ERROR_RELOG_SECS = 300
@@ -88,7 +103,21 @@ def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
     return {"available": False, "gpus": [], "error": error}
 
 
+def _not_answering() -> Dict:
+    return _gpu_unavailable("NVML", message=NOT_ANSWERING)
+
+
 def read_gpu_telemetry() -> Dict:
+    """_read_nvml(), begun after this call: a fresh reading for the activation
+    gates. Unavailable when the driver does not answer within GATE_LIMIT seconds.
+    Blocking; async callers use asyncio.to_thread."""
+    try:
+        return copy.deepcopy(nvml_thread.call(_read_and_keep, GATE_LIMIT))
+    except NvmlNotAnswering:
+        return _not_answering()
+
+
+def _read_nvml() -> Dict:
     """Read raw per-GPU metrics from NVML.
 
     Returns {"available": bool, "gpus": [...], "error": str | None}. When NVML
@@ -185,17 +214,50 @@ def _telemetry_ttl() -> float:
         return 1.5
 
 
-_telemetry_cache = TTLCache(_telemetry_ttl)
+# The last reading, as (when it began, telemetry).
+_telemetry_cache = LastValue()
 
 
-def cached_gpu_telemetry() -> Dict:
-    """read_gpu_telemetry(), reused for up to LOADOUT_GPU_TELEMETRY_TTL seconds.
+def _read_and_keep() -> Dict:
+    """Runs in the NVML thread. Keeps the reading even when whoever asked for it
+    has given up, so a driver that is only slow still has something to show."""
+    began = time.monotonic()
+    telemetry = _read_nvml()
+    _telemetry_cache.put((began, telemetry))
+    return telemetry
+
+
+def _kept(max_age: float) -> Optional[Dict]:
+    """A copy of the last reading if it is less than `max_age` seconds old."""
+    kept: Any = _telemetry_cache.last()
+    if kept is None or time.monotonic() - kept[0] >= max_age:
+        return None
+    return copy.deepcopy(kept[1])
+
+
+def cached_gpu_telemetry(limit: Optional[float] = None) -> Dict:
+    """The GPU readings, reused for up to LOADOUT_GPU_TELEMETRY_TTL seconds.
 
     For polled, display-only readers. Anything that decides whether VRAM is
     free (the activation gates) calls read_gpu_telemetry() for a fresh read.
+    Waits up to `limit` seconds (POLL_LIMIT) for the driver; without an answer it returns the
+    reading before, up to KEEP_READING_SECS old, else telemetry that is unavailable.
     Blocking on a cache miss; async callers use asyncio.to_thread. Returns a
     copy the caller may annotate."""
-    return copy.deepcopy(_telemetry_cache.get(read_gpu_telemetry))
+    limit = POLL_LIMIT if limit is None else limit
+    telemetry = _kept(_telemetry_ttl())
+    if telemetry is not None:
+        return telemetry
+    try:
+        return copy.deepcopy(nvml_thread.call(_read_and_keep, limit, key="poll"))
+    except NvmlNotAnswering as e:
+        telemetry = _kept(KEEP_READING_SECS)
+        if telemetry is not None:
+            return telemetry
+        if limit < POLL_LIMIT and e.stuck_for < POLL_LIMIT:
+            # too early to blame the driver, and nothing to log
+            return {"available": False, "gpus": [], "error": "NVML: no reading yet"}
+        return _not_answering()
 
 
 def process_vram_gb(gpu_index: int, pid: int) -> Optional[float]:
@@ -203,8 +265,15 @@ def process_vram_gb(gpu_index: int, pid: int) -> Optional[float]:
     on GPU `gpu_index`, from NVML's per-process list; None when it cannot be
     told: NVML unavailable, the pid is not listed (the driver reports host pids,
     but a container without pid=host can see a list it cannot match), or the
-    driver does not expose per-process memory. None means "unknown", never 0.
-    Blocking; call from a worker thread."""
+    driver does not expose per-process memory, or does not answer. None means
+    "unknown", never 0. Blocking; call from a worker thread."""
+    try:
+        return nvml_thread.call(lambda: _process_vram_gb(gpu_index, pid), GATE_LIMIT)
+    except NvmlNotAnswering:
+        return None
+
+
+def _process_vram_gb(gpu_index: int, pid: int) -> Optional[float]:
     try:
         pynvml.nvmlInit()
     except Exception:

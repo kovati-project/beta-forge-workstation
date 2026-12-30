@@ -32,7 +32,7 @@ from api import create_router
 from api import access as api_access
 from api.ui_files import UIFiles
 from api import backup as backup_api
-from api.gpu import cached_gpu_telemetry, read_gpu_telemetry
+from api.gpu import HEALTH_LIMIT, cached_gpu_telemetry, read_gpu_telemetry
 from api.filecache import FileCache
 from api import secrets as secrets_api
 from api import custom_loadouts
@@ -745,13 +745,14 @@ def _annotate_gpus(gpus: List[Dict]) -> None:
             g["service_type"] = types.pop() if len(types) == 1 else None
 
 
-def get_gpu_telemetry(cached: bool = False) -> Dict:
+def get_gpu_telemetry(cached: bool = False, limit: Optional[float] = None) -> Dict:
     """read_gpu_telemetry() plus topology/claim annotations on each GPU.
 
     ``cached=True`` reuses a read up to LOADOUT_GPU_TELEMETRY_TTL seconds old
-    (api/gpu.py, #274): for the polled, display-only endpoints. The activation
-    gates use the default, a fresh read."""
-    telemetry = cached_gpu_telemetry() if cached else read_gpu_telemetry()
+    (api/gpu.py, #274): for the polled, display-only endpoints, which wait
+    up to `limit` seconds for the driver. The activation gates use the default, a
+    fresh read."""
+    telemetry = cached_gpu_telemetry(limit) if cached else read_gpu_telemetry()
     _annotate_gpus(telemetry["gpus"])
     return telemetry
 
@@ -1879,8 +1880,10 @@ def assistant_dismiss(body: Dict):
 @app.get("/health")
 def health():
     """Health check with GPU info. `status` reflects the API process only;
-    GPU availability is reported separately in `gpu_telemetry`."""
-    telemetry = get_gpu_telemetry(cached=True)
+    GPU availability is reported separately in `gpu_telemetry`. It barely waits
+    for the GPUs: the container's healthcheck asks this, and a driver that hangs
+    does not make this process unhealthy."""
+    telemetry = get_gpu_telemetry(cached=True, limit=HEALTH_LIMIT)
     return {"status": "ok", "gpus": telemetry["gpus"],
             "gpu_telemetry": _telemetry_summary(telemetry)}
 
