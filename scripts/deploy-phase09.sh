@@ -301,7 +301,15 @@ fi
 if curl -sf --max-time 10 http://localhost:6333/collections > /dev/null 2>&1; then
     echo "✓ Qdrant running (REST API on :6333, gRPC on :6334)"
 else
-    echo "✗ Qdrant not responding"
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://localhost:6333/collections || true)
+    case "$CODE" in
+        401|403)
+            echo "✗ Qdrant on :6333 gives no access (HTTP $CODE)"
+            echo "  It wants an API key. This stack sets none, and its scripts can't send one: look for"
+            echo "  QDRANT__SERVICE__API_KEY, ...READ_ONLY_API_KEY or ...ALT_API_KEY in the container's"
+            echo "  settings, or api_key in its config file. Or another server uses that port" ;;
+        *) echo "✗ Qdrant not responding" ;;
+    esac
     FAILED=1
 fi
 

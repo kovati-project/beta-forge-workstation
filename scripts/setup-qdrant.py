@@ -175,9 +175,10 @@ def main(argv=None):
     if isinstance(problem, NoAccess):
         print(f"ERROR: no access to Qdrant at {base}: {problem}", file=sys.stderr)
         print("If that is Qdrant, it wants an API key. This stack sets none, and neither this script nor\n"
-              "ingest-documents.py can send one: look for QDRANT__SERVICE__API_KEY in the container's\n"
-              "settings, or api_key in its config file. If it is another server, check the URL\n"
-              "(--url or $QDRANT_URL).", file=sys.stderr)
+              "ingest-documents.py can send one: look for QDRANT__SERVICE__API_KEY,\n"
+              "...READ_ONLY_API_KEY or ...ALT_API_KEY in the container's settings, or api_key in its\n"
+              "config file. If it is another server, check the URL (--url or $QDRANT_URL).",
+              file=sys.stderr)
         return 3
     if problem:
         print(f"ERROR: Qdrant not reachable at {base} after {args.wait}s: {problem}", file=sys.stderr)

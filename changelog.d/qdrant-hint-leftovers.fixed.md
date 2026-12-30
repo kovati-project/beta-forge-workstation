@@ -1,0 +1,1 @@
+- `deploy-phase09.sh` says that Qdrant gives no access when it answers HTTP 401 or 403, instead of "Qdrant not responding". This hint and the one of `setup-qdrant.py` name all three settings that make Qdrant ask for an API key.
