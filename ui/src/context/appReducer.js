@@ -12,6 +12,7 @@ export const initialState = {
   runningServices: [],       // string[]
   settledServices: null,     // runningServices as /status last had them with no switch under way; null until then
   skippedServices: [],       // [{service, reason}] the active loadout was started without
+  health: null,              // {state, services} | null — /status health: the active loadout's start
   lastError: null,           // string | null — /status last_error (failed switch/stop)
   lastErrorAt: null,         // epoch float — /status last_error_at: tells one failure from the next
   shownErrorAt: undefined,   // the lastErrorAt that is not news; undefined until /status first answers
@@ -69,6 +70,7 @@ export function appReducer(state, action) {
       const runningServices = pick('running_services', 'runningServices');
       const skippedServices = pick('skipped_services', 'skippedServices');
       const gpuTelemetry = pick('gpu_telemetry', 'gpuTelemetry');
+      const health = p.health;
       const lastError = pick('last_error', 'lastError');
       const lastErrorAt = pick('last_error_at', 'lastErrorAt');
       const envWritePending = pick('env_write_pending', 'envWritePending');
@@ -119,6 +121,7 @@ export function appReducer(state, action) {
         // A switch empties the list and then fills it again: not news until it has ended.
         settledServices: !switching && Array.isArray(runningServices) ? runningServices : state.settledServices,
         skippedServices: Array.isArray(skippedServices) ? skippedServices : state.skippedServices,
+        health: health !== undefined ? health : state.health,
       });
     }
     // LoadoutError has announced this failure.

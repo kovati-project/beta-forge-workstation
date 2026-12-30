@@ -327,6 +327,12 @@
     "vram_used_gb": "value"
    }
   ],
+  "health": {
+   "services": [
+    "value"
+   ],
+   "state": "value"
+  },
   "last_error": "value",
   "last_error_at": "value",
   "last_stopped": "value",

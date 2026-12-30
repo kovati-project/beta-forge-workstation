@@ -63,6 +63,10 @@ docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-w
 
 **Symptom:** Container running but HTTP checks timeout
 
+Right after a loadout switch this is normal: a model server can take about half an
+hour to load. `GET /status` `health` names what is not healthy yet, and the
+Activity feed says [how the start ended](security-api-access.md#how-a-switch-or-stop-ended).
+
 **Diagnosis:**
 ```bash
 # Check container logs

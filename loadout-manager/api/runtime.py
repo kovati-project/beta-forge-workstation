@@ -423,6 +423,22 @@ def running_names(timeout: float) -> Set[str]:
             pass
 
 
+def inspected(names: Set[str]) -> Dict[str, object]:
+    """{container name: container} of those in ``names`` that exist, running or
+    not, each inspected. Raises DockerUnavailable. Blocking."""
+    client = _client()
+    try:
+        return {listed_name(c): c for c in
+                list_inspected(client, lambda name, _entry: name in names)}
+    except Exception as e:
+        raise _unavailable("cannot list containers", e)
+    finally:
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
 def restart_counts(timeout: float) -> Dict[str, Optional[int]]:
     """{container name: Docker's RestartCount, None if Docker did not say} for
     every container on the host. ``timeout``: seconds Docker may take to answer

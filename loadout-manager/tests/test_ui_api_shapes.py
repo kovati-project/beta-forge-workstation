@@ -196,8 +196,10 @@ def status(w):
     w.lm.main.state.update(phase="pulling", last_stopped="idle", last_error="boom",
                            last_error_at=1.0,
                            skipped_services=[{"service": "nothing-of-that-name", "reason": "r"}])
-    from api import models
+    from api import models, switch_outcome
     with w.monkeypatch.context() as m:
+        m.setattr(switch_outcome, "_health",                                # health
+                  ("inference-4gpu", "waiting", ("vllm-4gpu",)))
         m.setattr(w.switch_steps.secrets_api, "refuse_if_env_pending", w.env_pending)
         m.setattr(w.lm.main, "_maintenance", ["a stack update"])            # busy
         m.setattr(models, "_download_state", {"status": "running"})         # restart_stops

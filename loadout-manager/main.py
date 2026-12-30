@@ -38,6 +38,7 @@ from api import secrets as secrets_api
 from api import custom_loadouts
 from api import activation_gates
 from api import switch_steps
+from api import switch_outcome
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
@@ -964,14 +965,6 @@ def _record_running(profile_name: str, profile: Dict, skipped: List[Dict]) -> No
     save_state()
 
 
-def _log_skipped(profile_name: str, skipped: List[Dict]) -> None:
-    """Say in the Activity feed what a successful start left out, and why."""
-    if skipped:
-        log_event("loadout", f"loadout '{profile_name}' started without "
-                             f"{', '.join(e['service'] for e in skipped)}: "
-                             f"{'; '.join(e['reason'] for e in skipped)}")
-
-
 async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
                      disabled) -> str:
     """After a switch failed with everything down: start the profile that was
@@ -1008,7 +1001,7 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         return (f"Rolling back to '{outgoing}' failed too ({switch_steps._error_kind(e)}); "
                 f"nothing is running now")
     _record_running(outgoing, outgoing_profile, skipped)
-    _log_skipped(outgoing, skipped)
+    switch_outcome.watch(outgoing, outgoing_profile)
     logger.info(f"Rolled back to profile: {outgoing}")
     without = (f" (without {', '.join(e['service'] for e in skipped)}: DISABLED_SERVICES)"
                if skipped else "")
@@ -1101,6 +1094,7 @@ async def do_switch(profile_name: str):
         # have failed during the pull, and the new one could not be started.
         switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
+        switch_outcome.stop_watch()     # its containers go down now
         failures = await switch_steps.stop_all_services()
         if failures:
             raise switch_steps._SwitchAborted(
@@ -1138,7 +1132,7 @@ async def do_switch(profile_name: str):
         state["last_switched"] = time.time()
         _set_last_error(None)
         save_state()
-        _log_skipped(profile_name, skipped)
+        switch_outcome.switched(profile_name, profile, skipped)
         logger.info(f"Successfully activated profile: {profile_name}")
 
     except switch_steps._SwitchAborted as e:
@@ -1147,6 +1141,7 @@ async def do_switch(profile_name: str):
         # text points to the log too: once, at the end, is enough.
         said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
         _set_last_error(f"{said}; {_SEE_LOG}")
+        switch_outcome.switch_failed(profile_name, state["last_error"])
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None
@@ -1155,6 +1150,7 @@ async def do_switch(profile_name: str):
         _set_last_error(f"Switch to '{profile_name}' failed during "
                         f"{state['phase'] or 'preparation'} "
                         f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
+        switch_outcome.switch_failed(profile_name, state["last_error"])
         save_state()
     finally:
         state["switching"] = False
@@ -1265,6 +1261,13 @@ def get_status():
     not because the hardware is idle. Each GPU's `vram_used_gb`,
     `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
     names, as is each profile's `vram_required_gb`.
+
+    `health` is about the start of the active loadout (api/switch_outcome.py):
+    null, or {state, services} with state "waiting" (started, not healthy yet),
+    "not_healthy" (a service keeps restarting or has exited) or "unknown"
+    (Docker did not answer). null says that there is nothing to report: all were
+    healthy when last looked, or nothing is watched, as after a restart of
+    loadout-manager. It is what the watch last saw; nothing is asked for here.
     """
     # docker and NVML first, then one copy of the state: a switch that ends
     # while they answer must not leave the reply half before and half after it.
@@ -1285,6 +1288,7 @@ def get_status():
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
         "last_error_at": now["last_error_at"],
+        "health": switch_outcome.status_health(now["active_profile"]),
         # busy, restart_stops: what else a restart of the manager would cut off.
         **restart_busy.fields(now["rotating"], _maintenance),
         "gpus": telemetry["gpus"],
@@ -1398,7 +1402,9 @@ async def do_stop() -> None:
     slot with _claim_stop(); this releases it. A failure is reported through
     last_error (and /status, /ws), as a failed switch is."""
     await broadcast_state()
+    was_active = state["active_profile"]
     try:
+        switch_outcome.stop_watch()
         failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
@@ -1409,9 +1415,11 @@ async def do_stop() -> None:
             state["skipped_services"] = []
             _set_last_error(None)
             save_state()
+        switch_outcome.stopped(was_active, state["last_error"])
     except Exception as e:
         logger.exception("Stop failed")
         _set_last_error(f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}")
+        switch_outcome.stopped(was_active, state["last_error"])
     finally:
         state["switching"] = False
         state["phase"] = None
@@ -1916,8 +1924,9 @@ def render_metrics() -> str:
     # start, so the first failure after a restart is an increase Prometheus sees.
     metric("loadout_scheduled_switches_total",
            "Scheduled loadout switches that ended since loadout-manager started, by "
-           "result: success (the profile came up) or failure (refused, not started, "
-           "the switch failed, or a restart interrupted it; GET /schedule says why).",
+           "result: success (the containers were started, not that the models are "
+           "healthy) or failure (refused, not started, the switch failed, or a "
+           "restart interrupted it; GET /schedule says why).",
            [({"result": r}, n) for r, n in dict(_scheduled_switch_results).items()], "counter")
     metric("loadout_scheduled_switch_last_failure_timestamp_seconds",
            "Unix time of the last failed scheduled switch since loadout-manager "
@@ -1977,9 +1986,9 @@ _last_fired: Dict[str, str] = {}
 _switch_tasks: set = set()
 # Finished scheduled runs since this process started, by result, for /metrics
 # (loadout_scheduled_switches_total, alert ScheduledSwitchFailed). A run counts
-# once, when it ends: "success" when the profile came up, "failure" when it was
-# refused, could not be started, the switch failed, or a restart of this process
-# interrupted it (counted after the restart). Only these two labels:
+# once, when it ends: "success" when its containers were started (healthy or not),
+# "failure" when it was refused, could not be started, the switch failed, or a
+# restart of this process interrupted it (counted after the restart). Only these two labels:
 # the reason is in GET /schedule and the log, never in a label.
 _scheduled_switch_results: Dict[str, int] = {"success": 0, "failure": 0}
 _scheduled_switch_last_failure: Optional[float] = None
@@ -2033,8 +2042,9 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     its next scheduled time.
 
     status: "running" while the switch it started is in progress, then
-    "fired" (the profile came up) or "failed" (refused, or the switch itself
-    failed; last_error says why). See _record_switch_outcome.
+    "fired" (its containers were started; their health is in the Activity
+    feed) or "failed" (refused, or the switch itself failed; last_error says
+    why). See _record_switch_outcome.
 
     last_due, saved in the same write, is the minute that run was for: it is
     there before a switch is started, so a restart does not start it again."""
@@ -2049,6 +2059,14 @@ def _record_result(entry: Dict, status: str, reason: str = None) -> None:
     except Exception as e:
         # A switch must not fail because its result cannot be saved.
         logger.warning(f"Could not persist schedule: {e}")
+
+
+def _record_not_started(entry: Dict, reason: str, said: str = None) -> None:
+    """A due entry with no switch: do_switch, which writes the Activity line for
+    one that ran, was not reached. `said`: for the feed, where `reason` can
+    hold a claim's label."""
+    _record_result(entry, "failed", reason)
+    switch_outcome.scheduled_not_started(entry.get("profile"), said or reason)
 
 
 def _record_switch_outcome(entry: Dict, profile: str, task=None) -> None:
@@ -2259,7 +2277,8 @@ def _skip_busy_entry(entry: Dict) -> None:
     why = ("another loadout switch or a Stop is in progress" if state["switching"]
            else _busy_detail())
     logger.warning(f"Schedule {entry['id']}: skipping {entry.get('profile')}: {why}")
-    _record_result(entry, "failed", f"refused: {why}")
+    _record_not_started(entry, f"refused: {why}",
+                        "another switch, a Stop or other work on the services was in progress")
 
 
 async def _run_due_entry(entry: Dict) -> None:
@@ -2268,7 +2287,7 @@ async def _run_due_entry(entry: Dict) -> None:
     profiles = load_profiles()
     if profile not in profiles:
         logger.error(f"Schedule {entry['id']}: unknown profile {profile}")
-        _record_result(entry, "failed", f"unknown profile '{profile}'")
+        _record_not_started(entry, f"unknown profile '{profile}'")
         return
     # Same gates as POST /activate; no await between this and the claim.
     telemetry = await _read_gpu_telemetry(profiles[profile])
@@ -2280,7 +2299,7 @@ async def _run_due_entry(entry: Dict) -> None:
     reason = validate_activation(profile, profiles, telemetry)
     if reason:
         logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
-        _record_result(entry, "failed", f"refused: {reason}")
+        _record_not_started(entry, f"refused: {reason}")
         return
     if not _claim_switch():
         _skip_busy_entry(entry)
@@ -2288,7 +2307,8 @@ async def _run_due_entry(entry: Dict) -> None:
     try:
         logger.info(f"Schedule {entry['id']} firing: activating {profile}")
         _record_result(entry, "running")
-        task = asyncio.create_task(do_switch(profile))
+        with switch_outcome.scheduled_run():
+            task = asyncio.create_task(do_switch(profile))
     except BaseException:
         state["switching"] = False      # do_switch, which releases it, was not started
         raise
@@ -2320,8 +2340,8 @@ async def scheduler_loop() -> None:
                     logger.exception(f"Schedule {entry['id']}: could not start "
                                      f"{entry.get('profile')}")
                     # GET /schedule returns this: the kind of error, never its text.
-                    _record_result(entry, "failed",
-                                   f"not started ({switch_steps._error_kind(e)}); {_SEE_LOG}")
+                    kind = f"({switch_steps._error_kind(e)}); {_SEE_LOG}"
+                    _record_not_started(entry, f"not started {kind}", f"an error {kind}")
         except Exception as e:
             # A bad entry must never kill the loop.
             logger.error(f"Scheduler iteration failed: {e}")
@@ -2453,6 +2473,12 @@ async def _start_container_watch():
 @app.on_event("shutdown")
 async def _stop_container_watch():
     await container_watch.stop()
+
+
+@app.on_event("shutdown")
+async def _stop_health_watch():
+    """The watch a switch leaves running (api/switch_outcome.py)."""
+    await switch_outcome.shutdown()
 
 
 _llm_proxy_server = None
