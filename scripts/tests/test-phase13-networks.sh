@@ -119,11 +119,12 @@ case "$1 ${2:-}" in
         name=${!#}
         [[ " $STUB_NETS " == *" $name "* || " ${STUB_CUSTOM:-}" == *" $name:"* ]] || exit 1
         if [[ " $STUB_INTERNAL " == *" $name "* ]]; then echo true; else echo false; fi ;;
-    "ps "*) [[ "$*" == *-a* ]] || printf '%s\n' authentik authentik-postgres authentik-redis ;;
+    "ps "*) [[ "$*" == *-a* ]] || printf '%s\n' authentik authentik-worker authentik-postgres authentik-redis caddy ;;
+    "inspect "*) [[ "$*" != *'if .State.Health}}'* ]] || echo "running healthy" ;;
 esac
 exit 0
 STUBEOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/curl"
+printf '#!/usr/bin/env bash\n[[ "$*" != *--resolve* ]] || echo "401 "\n' > "$STUB/curl"
 printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB/sudo"
 chmod +x "$STUB"/*
 
@@ -137,7 +138,8 @@ without() { # without <name...>: CLEAN minus these
 run() { # run <script> <networks> [VAR=value ...]: sets OUT and RC
     local script=$1 nets=$2
     shift 2
-    OUT=$(env PATH="$STUB:$PATH" STUB_NETS="$nets" STUB_INTERNAL="$INTERNAL" "$@" \
+    OUT=$(env PATH="$STUB:$PATH" CADDYFILE="$REPO/configs/caddy/Caddyfile.security" \
+          STUB_NETS="$nets" STUB_INTERNAL="$INTERNAL" "$@" \
           timeout 60 bash "$REPO/scripts/$script" 2>&1 </dev/null)
     RC=$?
 }
