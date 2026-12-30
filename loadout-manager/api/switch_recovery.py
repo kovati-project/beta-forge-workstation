@@ -121,22 +121,18 @@ def _stopped(found: Dict[str, str], services) -> bool:
 
 def judge_mark(mark: Dict, profiles: Dict, found: Dict[str, str]) -> Tuple[tuple, bool]:
     """((OLD_MARK,) or (RECORD, loadout or None, its running services), whether a
-    container may still come up). The mark is old when what it says cannot be: a
-    GPU service runs that neither loadout has, `holds` is no longer defined, or
-    only the other loadout runs (the disk was full after the mark was saved)."""
+    container may still come up). The mark is old when what it says cannot be:
+    `holds` is no longer defined, or a GPU service runs that it does not have (the
+    disk was full after the mark was saved, so the switch went on without it)."""
     holds = mark["holds"]
-    own = set(_services(profiles.get(mark["from"]))) | set(_services(profiles.get(mark["to"])))
-    if ((holds is not None and holds not in profiles)
-            or any(_runs(found, s) for s in _all_gpu_services(profiles) - own)):
-        return (OLD_MARK,), False
     profile = profiles.get(holds)
     services = _services(profile)
+    if ((holds is not None and profile is None)
+            or any(_runs(found, s) for s in _all_gpu_services(profiles) - set(services))):
+        return (OLD_MARK,), False
     running = tuple(s for s in services if _runs(found, s))
     waiting = _stopped(found, services)
     if not _gpu_services(profile) & set(running):
-        others = _all_gpu_services(profiles) - set(services)
-        if any(_runs(found, s) for s in others):
-            return (OLD_MARK,), False
         return (RECORD, None, ()), waiting
     return (RECORD, holds, running), waiting
 
@@ -148,15 +144,22 @@ def judge_record(recorded: str, profiles: Dict, found: Dict[str, str],
     profile = profiles.get(recorded)
     if profile is None or all(s in found for s in _gpu_services(profile) - set(disabled)):
         return (KEEP,), False
-    outside = _all_gpu_services(profiles) - set(_services(profile))
-    verdict = GIVE_UP if any(_runs(found, s) for s in outside) else KEEP
-    return (verdict,), _stopped(found, outside)
+    everything = _all_gpu_services(profiles)
+    outside = everything - set(_services(profile))
+    if any(_runs(found, s) for s in outside):
+        # What runs instead is matched next: also a service it shares has to be up.
+        return (GIVE_UP,), _stopped(found, everything)
+    return (KEEP,), _stopped(found, outside)
 
 
 def nothing_lost(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabled,
                  listed=()) -> bool:
-    """The interrupted switch changed nothing: what it came from runs, all of it,
-    and so does all that was on record (`listed`: an optional one too)."""
+    """The interrupted switch had got there: all of the new loadout runs. Or it had
+    changed nothing: what it came from runs, all of it, and so does all that was on
+    record (`listed`: an optional one too)."""
+    if (loadout is not None and loadout == mark["to"]
+            and set(_services(profiles.get(loadout))) - set(disabled) <= set(running)):
+        return True
     if loadout != mark["from"]:
         return False
     if loadout is None:
@@ -358,6 +361,8 @@ def _correct(mark: Dict, loadout: Optional[str], running, profiles: Dict, disabl
         logger.warning(text)
         _host._set_last_error(text)
         log_event("loadout", text)
+    elif loadout == mark["to"]:
+        state["switch_interrupted"] = None      # it got there: an earlier one is over
     _host.save_state()
 
 

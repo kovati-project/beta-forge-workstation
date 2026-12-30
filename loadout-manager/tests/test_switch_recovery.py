@@ -299,10 +299,22 @@ async def test_killed_with_the_new_one_up_but_not_recorded(box):
     await _killed(box, A, B, ("up", 1, "after"))
 
     assert box.record() == (B, ["unsloth"])
-    assert box.main.state["last_error"] == (
-        f"The switch from '{A}' to '{B}' was interrupted by a restart. Now running: unsloth "
-        f"(loadout '{B}'). Stop, then activate again.")
-    assert _interrupted(box) == (A, B, B, [])
+    # it got there: nothing to stop or to do again
+    assert box.main.state["last_error"] is None and box.lines() == []
+    assert _interrupted(box) is None
+
+
+@pytest.mark.anyio
+async def test_a_second_switch_cut_off_when_it_was_up_ends_the_first_interruption(box):
+    await _killed(box, A, B, ("down", 2, "before"))
+    assert _interrupted(box)
+    box.kills = {("up", 1): "after"}
+
+    await box.switch(B)
+    await box.restart()
+    await box.decide()
+
+    assert box.record() == (B, ["unsloth"]) and _interrupted(box) is None
 
 
 @pytest.mark.anyio
@@ -334,7 +346,7 @@ async def test_a_loadout_without_its_embedder_is_not_taken_for_its_subset(box):
 @pytest.mark.parametrize("at,expected,message", [
     (("down", 1, "before"), A, False),
     (("up", 1, "before"), None, True),
-    (("up", 1, "after"), LARGE, True),
+    (("up", 1, "after"), LARGE, False),
 ])
 async def test_a_switch_to_a_subset_of_the_old_loadout(box, at, expected, message):
     await _killed(box, A, LARGE, at)
@@ -571,8 +583,9 @@ async def test_an_old_mark_with_a_third_loadout_running_is_dropped(box):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("before", [A, None])
-async def test_a_disk_that_fills_after_the_mark_was_saved(box, monkeypatch, before):
+@pytest.mark.parametrize("before,to", [(A, B), (None, B), (PAIR, A)],
+                         ids=["other", "from-nothing", "shares-the-embedder"])
+async def test_a_disk_that_fills_after_the_mark_was_saved(box, monkeypatch, before, to):
     """On disk the old loadout is still what can run, while the new one does."""
     from api import state_files
     if before:
@@ -586,13 +599,13 @@ async def test_a_disk_that_fills_after_the_mark_was_saved(box, monkeypatch, befo
         return real(*args, **kwargs)
     with monkeypatch.context() as m:
         m.setattr(state_files, "replace_durably", fills)
-        await box.switch(B)
+        await box.switch(to)
     assert box.saved()["switch_in_progress"]["holds"] == before
 
     await box.start()
     await box.decide()
 
-    assert box.record() == (B, ["unsloth"])
+    assert box.record()[0] == to
     assert box.saved()["switch_in_progress"] is None
 
 
@@ -847,6 +860,21 @@ async def test_a_gpu_service_outside_it_that_does_not_run_yet_is_waited_for(box)
     await box.decide()
 
     assert box.record() == (B, ["unsloth"])
+
+
+@pytest.mark.anyio
+async def test_a_shared_service_that_is_still_coming_back_is_waited_for(box):
+    """Else inference-4gpu without its embedder is taken for its subset."""
+    box.runs("vllm-4gpu")
+    box.runs("vllm-embed", status="exited")
+    await _recorded(box, PAIR)
+    await box.look()
+    assert box.mod.checking() and box.record()[0] == PAIR
+
+    box.runs("vllm-embed", "whisper")
+    await box.decide()
+
+    assert box.record()[0] == A
 
 
 @pytest.mark.anyio

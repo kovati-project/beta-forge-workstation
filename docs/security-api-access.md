@@ -731,7 +731,7 @@ records what Docker shows, and starts, stops and removes nothing:
   so, and activating a loadout, a scheduled switch and starting a GPU service are
   answered **409**. `/stop` works. While Docker does not answer, nothing is changed
   or refused, and it looks again every 30 seconds;
-- unless the old loadout still runs, all of it, `last_error` and an Activity line
+- unless all of the old or all of the new loadout runs, `last_error` and an Activity line
   say which switch was interrupted, and `switch_interrupted` in `/status`
   (`{"from", "to", "started", "loadout", "not_running", "boot_restore",
   "boot_services", "boot_unless_running"}`, `to` null for a Stop) and
