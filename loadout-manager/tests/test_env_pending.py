@@ -169,6 +169,47 @@ def test_an_unreadable_copy_is_pending_for_both(envfile, tmp_path):
     assert [c.name for c in envfile.pending_copies(tmp_path / ".env")] == [f"docker/{COPY}"]
 
 
+@pytest.mark.parametrize("folder", ["", "env-pending"])
+def test_a_folder_that_cannot_be_listed_is_not_taken_for_empty(envfile, tmp_path, monkeypatch, folder):
+    """Then it is not known whether a write is unfinished: nothing is written or started."""
+    _case(CUT, write_abc123=WHOLE)(tmp_path)
+    (tmp_path / "env-pending").mkdir(exist_ok=True)
+    if folder:
+        (tmp_path / COPY).unlink()
+    listdir = os.listdir
+
+    def cannot_list(path):
+        if Path(path) == tmp_path / folder:
+            raise OSError(5, "Input/output error")
+        return listdir(path)
+    monkeypatch.setattr(os, "listdir", cannot_list)
+    with pytest.raises(envfile.EnvUncheckedError, match="docker/.env cannot be read"):
+        envfile.refuse_pending(tmp_path / ".env")
+    with pytest.raises(envfile.EnvUncheckedError):
+        envfile.set_env_values(tmp_path / ".env", {"GHCR_USER": "someone"})
+    assert (tmp_path / ".env").read_text() == CUT
+
+
+def test_a_folder_with_no_permission_to_list_it_is_not_taken_for_empty(envfile, tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root lists any folder")
+    _case(CUT, write_abc123=WHOLE)(tmp_path)
+    tmp_path.chmod(0o100)       # the file in it can still be opened
+    try:
+        assert (tmp_path / ".env").read_text() == CUT
+        with pytest.raises(envfile.EnvUncheckedError):
+            envfile.refuse_pending(tmp_path / ".env")
+    finally:
+        tmp_path.chmod(0o700)
+
+
+def test_no_folder_for_the_copies_is_no_unfinished_write(envfile, tmp_path):
+    (tmp_path / ".env").write_text(WHOLE)
+    assert not (tmp_path / "env-pending").exists()
+    envfile.refuse_pending(tmp_path / ".env")
+    envfile.refuse_pending(tmp_path / "missing" / ".env")
+
+
 def test_what_is_said_about_the_copies(envfile, tmp_path):
     _oldest_is_last_by_name(tmp_path)
     copies = envfile.pending_copies(tmp_path / ".env")

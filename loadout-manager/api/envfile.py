@@ -9,7 +9,6 @@ host scripts rather than compose (shell_value).
 
 import contextlib
 import errno
-import glob
 import logging
 import os
 import re
@@ -529,9 +528,15 @@ PENDING_DIR = "env-pending"
 
 
 def _copies(path: Path) -> Iterator[Path]:
-    """The ``path.bak-write-*`` files, those beside ``path`` first."""
+    """The ``path.bak-write-*`` files, those beside ``path`` first. OSError when a
+    directory that is there cannot be listed: Path.glob would say it is empty."""
     for directory in (path.parent, path.parent / PENDING_DIR):
-        yield from sorted(directory.glob(glob.escape(path.name) + ".bak-write-*"))
+        try:
+            names = os.listdir(directory)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        yield from sorted(directory / name for name in names
+                          if name.startswith(f"{path.name}.bak-write-"))
 
 
 def _same_content(copy: Path, path: Path) -> bool:
