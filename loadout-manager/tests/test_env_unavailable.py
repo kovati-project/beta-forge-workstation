@@ -1,16 +1,19 @@
 """
 A docker/.env that exists but cannot be read fails closed (api/access.py).
 
-Three ways to break it: no permission, bytes that are not UTF-8, and an I/O
-error in the middle of the read. The settings as last read stay in effect; with
-sign-in on in them, or with nothing read since start, what needs sign-in is
-refused with 503.
+Four ways to break it: no permission, bytes that are not UTF-8, an I/O error in
+the middle of the read, and an unfinished write. The settings as last read stay in
+effect; with sign-in on in them, or with nothing read since start, what needs
+sign-in is refused with 503.
 """
 
 import asyncio
 import errno
 import logging
 import os
+import shutil
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -24,7 +27,26 @@ ON = f"LOADOUT_REQUIRE_AUTH=true\nPOSTGRES_PASSWORD={MARKER}\n"
 OFF = f"LOADOUT_REQUIRE_AUTH=false\nPOSTGRES_PASSWORD={MARKER}\n"
 IDENTITY = {"X-Authentik-Username": "alice", "X-Authentik-Groups": "authentik Admins"}
 BROKEN = {"permission": "PermissionError", "undecodable": "UnicodeDecodeError",
-          "io-error": "OSError"}
+          "io-error": "OSError", "unfinished": "UnfinishedWrite"}
+COPY = ".env.bak-write-Ab12Cd"
+PART = f"POSTGRES_PASSWORD={MARKER}\n"      # a file that holds only a part
+WHOLE = PART + "WORKSTATION_HOST=box.example.test\nLOADOUT_REQUIRE_AUTH=true\n"
+LIB = Path(__file__).resolve().parents[2] / "scripts" / "lib" / "env-file.sh"
+_RUN = subprocess.run       # the harness (`lm`) replaces it
+
+
+def _copy(env_file, text, place=".", age=3600, name=COPY):
+    """A file beside docker/.env (or in docker/env-pending) written ``age`` seconds ago."""
+    copy = env_file.parent / place / name
+    copy.parent.mkdir(exist_ok=True)
+    copy.write_text(text)
+    _aged(copy, age)
+    return copy
+
+
+def _aged(path, age):
+    then = time.time() - age
+    os.utime(path, (then, then))
 
 
 @pytest.fixture
@@ -51,6 +73,10 @@ def break_env(access, monkeypatch):
     class Breaker:
         def __call__(self, kind, text=ON):
             path = access.ENV_FILE
+            if kind == "unfinished":        # the copy of a write that stopped part-way
+                path.write_text(PART)
+                _copy(path, text)
+                return
             if kind == "undecodable":
                 path.write_bytes(text.encode() + b"BAD=\xff\xfe\n")
                 return
@@ -82,6 +108,7 @@ def break_env(access, monkeypatch):
             if access.ENV_FILE.exists():
                 access.ENV_FILE.chmod(0o600)
             access.ENV_FILE.write_text(text)
+            (access.ENV_FILE.parent / COPY).unlink(missing_ok=True)
 
     breaker = Breaker()
     yield breaker
@@ -420,6 +447,248 @@ def test_startup_says_access_is_refused(lm, access, break_env, caplog):
         access.log_startup_posture()
     assert "API access REFUSED" in caplog.text
     assert "ENFORCED" not in caplog.text and "SECURITY WARNING" not in caplog.text
+
+
+# ── an unfinished write ──────────────────────────────────────────────────────
+
+LEFT = {"at-a-line": PART, "in-a-line": WHOLE[:-7], "emptied": "", "gone": None,
+        "comment": "# nothing\n"}
+
+
+def _leave(env_file, content):
+    if content is None:
+        env_file.unlink()
+    else:
+        env_file.write_text(content)
+
+
+@pytest.mark.parametrize("place", [".", "env-pending"])
+@pytest.mark.parametrize("left", LEFT)
+def test_an_unfinished_write_keeps_the_settings_as_last_read(lm, access, caplog, place, left):
+    key = _make_key()
+    access.ENV_FILE.write_text(WHOLE)
+    lan = _client(lm)
+    assert lan.post("/stop").status_code == 401
+
+    _leave(access.ENV_FILE, LEFT[left])
+    copy = _copy(access.ENV_FILE, WHOLE, place)
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        for _ in range(3):
+            _assert_unavailable(access, lan.post("/stop"))
+            _assert_unavailable(access, lan.post("/stop", headers=key))
+        (line,) = _errors(caplog)
+        assert "(UnfinishedWrite)" in line and "as last read" in line
+
+        access.ENV_FILE.write_text(copy.read_text())    # finished by hand, the copy not removed
+        assert lan.post("/stop").status_code == 401
+        assert lan.post("/stop", headers=key).status_code == 200
+    assert "can be read again" in caplog.text
+    assert MARKER not in caplog.text
+
+
+@pytest.mark.parametrize("age", [3600, 0, -3600], ids=["old", "new", "ahead-of-the-clock"])
+@pytest.mark.parametrize("left", LEFT)
+def test_an_unfinished_write_found_at_start(lm, access, caplog, left, age):
+    key = _make_key()
+    if LEFT[left] is not None:
+        access.ENV_FILE.write_text(LEFT[left])
+    _copy(access.ENV_FILE, WHOLE, age=age)
+    lan = _client(lm)
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        access.log_startup_posture()
+        _assert_unavailable(access, lan.post("/stop", headers=key))
+        _assert_unavailable(access, _client(lm, CADDY_IP).post("/stop", headers=IDENTITY))
+        _assert_unavailable(access, lan.post("/api/alerts/webhook",
+                                             json={"version": "4", "alerts": []}))
+        assert _llm(lm).status_code == 503
+    assert "API access REFUSED" in caplog.text
+    assert "not been read since start" in _errors(caplog)[0]
+    assert len([m for m in _errors(caplog) if m.startswith("Cannot read")]) == 1
+    access.ENV_FILE.write_text(WHOLE)
+    assert lan.post("/stop", headers=key).status_code == 200
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["alone", "beside-an-old-leftover"])
+@pytest.mark.parametrize("left", LEFT)
+def test_a_write_that_is_running_refuses_nothing(lm, access, caplog, left, leftover):
+    key = _make_key()
+    access.ENV_FILE.write_text(WHOLE)
+    lan = _client(lm)
+    assert lan.post("/stop").status_code == 401
+    if leftover:        # of a finished write: it differs only while the file is written
+        _copy(access.ENV_FILE, WHOLE, name=".env.bak-write-old")
+    _leave(access.ENV_FILE, LEFT[left])
+    copy = _copy(access.ENV_FILE, "ADDED=1\n" + WHOLE, age=1)
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        assert lan.post("/stop").status_code == 401
+        assert lan.post("/stop", headers=key).status_code == 200
+        assert access.settings_unavailable() is False
+        assert access.host_allowed("box.example.test:8800") is True
+    assert caplog.records == [] or not _errors(caplog)
+    _aged(copy, access.WRITE_SECONDS + 1)       # it never finishes
+    _assert_unavailable(access, lan.post("/stop", headers=key))
+
+
+def test_a_copy_dated_ahead_of_the_clock_is_no_running_write(lm, access):
+    access.ENV_FILE.write_text(ON)
+    assert _client(lm).post("/stop").status_code == 401
+    access.ENV_FILE.write_text(PART)
+    _copy(access.ENV_FILE, ON, age=-3600)
+    _assert_unavailable(access, _client(lm).post("/stop"))
+
+
+def test_a_new_copy_does_not_lift_a_refusal(lm, access):
+    access.ENV_FILE.write_text(ON)
+    assert _client(lm).post("/stop").status_code == 401
+    access.ENV_FILE.write_text(PART)
+    copy = _copy(access.ENV_FILE, ON)
+    _assert_unavailable(access, _client(lm).post("/stop"))
+    _aged(copy, 0)
+    _assert_unavailable(access, _client(lm).post("/stop"))
+
+
+@pytest.mark.parametrize("half", [PART, ""], ids=["part", "emptied"])
+def test_a_save_by_the_api_refuses_nothing(lm, access, caplog, monkeypatch, half):
+    """Requests while set_env_values is half way through the file."""
+    from api import envfile
+    key = _make_key()
+    access.ENV_FILE.write_text(WHOLE)
+    lan = _client(lm)
+    assert lan.post("/stop").status_code == 401
+    real, seen = envfile._overwrite, []
+
+    def half_way(path, data):
+        path.write_text(half)
+        seen.append((lan.post("/stop").status_code,
+                     lan.post("/stop", headers=key).status_code))
+        real(path, data)
+
+    monkeypatch.setattr(envfile, "_overwrite", half_way)
+    with caplog.at_level(logging.INFO, logger="api.access"):
+        envfile.set_env_values(access.ENV_FILE, {"WORKSTATION_HOST": "new.example.test"})
+        assert seen == [(401, 200)]
+        assert access.host_allowed("new.example.test:8800") is True
+    assert _errors(caplog) == []
+
+
+def test_a_save_by_the_api_that_fails_is_noticed(lm, access, monkeypatch):
+    from api import envfile
+    access.ENV_FILE.write_text(WHOLE)
+    assert _client(lm).post("/stop").status_code == 401
+
+    def full(path, data):
+        path.write_text(PART)
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(envfile, "_overwrite", full)
+    with pytest.raises(OSError):
+        envfile.set_env_values(access.ENV_FILE, {"WORKSTATION_HOST": "new.example.test"})
+    (copy,) = access.ENV_FILE.parent.rglob(".env.bak-write-*")
+    _aged(copy, 3600)
+    _assert_unavailable(access, _client(lm).post("/stop"))
+
+
+@pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="needs bash")
+def test_a_write_by_the_host_scripts_that_fails_is_noticed(access):
+    access.ENV_FILE.write_text(WHOLE)
+    assert access.require_auth_enabled() is True and access.settings_unavailable() is False
+    # env_file_write whose copy over the file fails after a part
+    script = ('source "$1"; cat() { head -c 20 "$1"; return 1; }; '
+              'env_file_write "$2" "$3"')
+    run = _RUN(["bash", "-c", script, "_", str(LIB), str(access.ENV_FILE), "ADDED=1\n" + WHOLE],
+               capture_output=True, text=True)
+    assert run.returncode == 1 and len(access.ENV_FILE.read_text()) == 20, run.stderr
+    (copy,) = access.ENV_FILE.parent.glob(".env.bak-write-*")
+    _aged(copy, 3600)
+    assert access.require_auth_enabled() is True and access.settings_unavailable() is True
+    access.ENV_FILE.write_text(copy.read_text())
+    copy.unlink()
+    assert access.settings_unavailable() is False
+
+
+@pytest.mark.parametrize("name, holds", [
+    (COPY, "same"), ("env-pending/" + COPY, "same"),
+    (".env.bak", PART), (".env.bak-20260101-120000", PART), (".env.bak-encoding-x", PART),
+    (".env.bak-kept-Ab12Cd", PART), (".env.bak-new-Ab12Cd", PART), (".env.bak-n8n-Ab12Cd", PART),
+])
+@pytest.mark.parametrize("read_first", [True, False])
+def test_other_copies_change_nothing(lm, access, caplog, name, holds, read_first):
+    if read_first:
+        access.ENV_FILE.write_text(WHOLE)
+        assert _client(lm).post("/stop").status_code == 401
+    access.ENV_FILE.write_text(OFF)
+    place, _, base = name.rpartition("/")
+    _copy(access.ENV_FILE, OFF if holds == "same" else holds, place or ".", name=base)
+    with caplog.at_level(logging.ERROR, logger="api.access"):
+        assert _client(lm).post("/stop").status_code == 200
+    assert _errors(caplog) == []
+
+
+def test_a_copy_that_cannot_be_read_counts(lm, access):
+    access.ENV_FILE.write_text(ON)
+    assert _client(lm).post("/stop").status_code == 401
+    copy = _copy(access.ENV_FILE, ON)
+    copy.chmod(0)
+    if os.access(copy, os.R_OK):
+        pytest.skip("this user reads the file whatever its mode (root)")
+    _assert_unavailable(access, _client(lm).post("/stop"))
+
+
+def test_a_directory_that_cannot_be_listed_counts(lm, access, monkeypatch, caplog):
+    from api import envfile
+    access.ENV_FILE.write_text(ON)
+    assert _client(lm).post("/stop").status_code == 401
+
+    def denied(path):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(envfile, "_copies", denied)
+    with caplog.at_level(logging.ERROR, logger="api.access"):
+        _assert_unavailable(access, _client(lm).post("/stop"))
+    assert "(PermissionError)" in _errors(caplog)[0]
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_file_that_changes_while_it_is_read_is_not_believed(access, monkeypatch, read_first):
+    """A write that starts and ends inside one read: its copy is gone again."""
+    access.ENV_FILE.write_text(WHOLE)
+    if read_first:
+        assert access.require_auth_enabled() is True
+    access.ENV_FILE.write_text(PART)
+    real = access.read_env
+
+    def finished_meanwhile(path):
+        values = real(path)
+        path.write_text(WHOLE)
+        return values
+
+    monkeypatch.setattr(access, "read_env", finished_meanwhile)
+    assert access.require_auth_enabled() is True
+    assert access.settings_unavailable() is (not read_first)
+
+
+@pytest.mark.parametrize("place", [".", "env-pending"])
+def test_the_cache_notices_a_copy_that_appears_and_goes(access, monkeypatch, tmp_path, place):
+    from api import filecache
+    monkeypatch.setattr(filecache, "RACY_SECONDS", 0)
+    docker = tmp_path / "docker"        # nothing else is written in it
+    (docker / "env-pending").mkdir(parents=True)
+    monkeypatch.setattr(access, "ENV_FILE", docker / ".env")
+    access.ENV_FILE.write_text(ON)
+    for directory in (docker / "env-pending", docker):
+        os.utime(directory, (1, 1))     # so that any change shows
+    real, looked = access.pending_write_age, []
+    monkeypatch.setattr(access, "pending_write_age",
+                        lambda path: looked.append(path) or real(path))
+
+    for _ in range(5):
+        assert access.settings_unavailable() is False
+    assert len(looked) == 1             # no listing per request
+
+    copy = _copy(access.ENV_FILE, OFF, place)       # docker/.env itself does not change
+    assert access.settings_unavailable() is True
+    copy.unlink()
+    assert access.settings_unavailable() is False
 
 
 # ── the LLM endpoint (:8801) ─────────────────────────────────────────────────

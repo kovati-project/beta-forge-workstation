@@ -40,9 +40,10 @@ default for LOADOUT_REQUIRE_AUTH is still off (see docs/security-api-access.md
 for why); startup logs a loud warning while it is.
 
 A docker/.env that exists but cannot be read (permissions, I/O error, not
-UTF-8, emptied after it had settings) fails closed. The settings as last read
-stay in effect, and if sign-in is on in them, or the file was never read since
-this process started, every request that needs sign-in is refused with 503
+UTF-8, emptied after it had settings) fails closed, and so does an unfinished
+write of it (envfile.pending_copies). The settings as last read stay in effect,
+and if sign-in is on in them, or the file was never read since this process
+started, every request that needs sign-in is refused with 503
 (settings_unavailable). A missing file is not unreadable: it has no settings,
 so the defaults apply.
 """
@@ -60,7 +61,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
-from .envfile import read_env
+from .envfile import PENDING_DIR, pending_write_age, read_env
 from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
@@ -202,12 +203,51 @@ _last_read: Optional[Dict[str, str]] = None
 _read_error: Optional[str] = None
 
 
+# A write of docker/.env takes moments. While the copy it keeps is newer than
+# this, it may still be running.
+WRITE_SECONDS = 10
+
+
+class UnfinishedWrite(OSError):
+    """A write of docker/.env is unfinished, by the rule that makes a settings save
+    answer 409 (envfile.pending_copies): what the file holds now is not taken for its
+    settings. ``running``: the write may still be going on."""
+
+    def __init__(self, running: bool):
+        super().__init__()
+        self.running = running
+
+
+def _file_stamp(path: Path) -> Optional[Tuple[int, int, int, int]]:
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns
+
+
+def _read_written(path: Path) -> Dict[str, str]:
+    """read_env(path), or UnfinishedWrite."""
+    before = _file_stamp(path)
+    values = read_env(path)
+    # looked for after the read: a write that the read caught half done still has its copy
+    age = pending_write_age(path)
+    if age is not None:
+        raise UnfinishedWrite(running=age < WRITE_SECONDS)
+    if _file_stamp(path) != before:     # a write came and went meanwhile
+        raise UnfinishedWrite(running=True)
+    return values
+
+
 def _env_file_values() -> Dict[str, str]:
     """docker/.env, parsed again only when it changes. The middleware reads
     several settings per request, static assets included (#274). Raises
-    OSError or UnicodeError like read_env. Callers must not modify the result."""
+    OSError or UnicodeError like read_env, and UnfinishedWrite. Callers must not
+    modify the result."""
     path = Path(ENV_FILE)
-    return _env_cache.get([path], lambda: read_env(path))
+    # the directories too: a copy that appears or goes away changes theirs
+    return _env_cache.get([path, path.parent, path.parent / PENDING_DIR],
+                          lambda: _read_written(path))
 
 
 class EmptyEnvFile(OSError):
@@ -222,13 +262,19 @@ def env_file_settings() -> Optional[Dict[str, str]]:
 
     A file that has lost every setting it had counts as unreadable: it holds all
     secrets, so it is being rewritten or was cut short, and taking it at its word
-    would turn sign-in off."""
+    would turn sign-in off.
+
+    An unfinished write counts as unreadable too (UnfinishedWrite), except that
+    while it may still be running the settings as last read are returned and
+    nothing is refused or logged."""
     global _last_read, _read_error
     try:
         values = _env_file_values()
         if not values and _last_read and os.path.exists(ENV_FILE):
             raise EmptyEnvFile()
     except (OSError, UnicodeError) as e:
+        if isinstance(e, UnfinishedWrite) and e.running and _last_read is not None:
+            return _last_read       # a save in progress: nothing to report yet
         error = type(e).__name__    # the type only: the text can quote the file
         if error != _read_error:
             _read_error = error
