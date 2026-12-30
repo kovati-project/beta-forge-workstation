@@ -171,7 +171,13 @@ async def wait_healthy(containers: List[str],
     just recreated; the wait for a database passes none. The deadline is no
     shorter than ``at_least`` ("check once", 0, would always fail a new container),
     one without a healthcheck keeps its start time for ``steady`` seconds or
-    longer, and up to ``misses`` failed inspects in a row are looked past."""
+    longer, and up to ``misses`` failed inspects in a row are looked past.
+
+    Each inspect gets secrets.QUERY_TIMEOUT, not the COMMAND_TIMEOUT of a recreate,
+    and one that times out is a failed one: the wait for a database (no
+    ``misses``) gives that one up, so what needs it is held back and nothing is
+    changed, and after a rollback's recreate it is one of the ``misses``, so one
+    slow answer does not count the container as down."""
     if not containers:
         return []
     limit = max(at_least, _seconds("DB_WAIT_TIMEOUT", DEFAULT_WAIT_TIMEOUT, 0, MAX_WAIT_TIMEOUT))
@@ -184,11 +190,16 @@ async def wait_healthy(containers: List[str],
     seen: Dict[str, Tuple[str, int]] = {}
     while True:
         looks = await asyncio.gather(*(
-            secrets_api._run(["docker", "inspect", "--format", STATE_FORMAT, c])
+            secrets_api._run(["docker", "inspect", "--format", STATE_FORMAT, c],
+                             timeout=secrets_api.QUERY_TIMEOUT)
             for c in pending))
         still = []
         for container, (rc, out) in zip(pending, looks):
             fields = out.split()
+            if rc == 124:
+                logger.warning("docker inspect %s timed out after %ss%s", container,
+                               secrets_api.QUERY_TIMEOUT,
+                               "" if missed.get(container, 0) < misses else "; giving up on it")
             if rc != 0 or len(fields) != 4:
                 missed[container] = missed.get(container, 0) + 1
                 if missed[container] <= misses:
@@ -244,7 +255,8 @@ async def _old_password(container: str) -> Optional[bool]:
     except (OSError, UnicodeError):
         return None
     rc, out = await secrets_api._run(
-        ["docker", "inspect", "--format", "{{json .Config.Env}}", container])
+        ["docker", "inspect", "--format", "{{json .Config.Env}}", container],
+        timeout=secrets_api.QUERY_TIMEOUT)
     if rc != 0:
         return None
     try:
@@ -365,7 +377,8 @@ async def _state_for_hint(container: str, own: bool) -> str:
     for the action that is being held back, so it does not count."""
     action = None if own else service_locks.current(container)   # before anything is awaited
     rc, out = await secrets_api._run(
-        ["docker", "container", "inspect", "-f", _STATUS_FORMAT, container])
+        ["docker", "container", "inspect", "-f", _STATUS_FORMAT, container],
+        timeout=secrets_api.QUERY_TIMEOUT)
     if rc == 0:
         state = _HINT_STATES.get(out.strip(), _UNCHECKED)
     else:

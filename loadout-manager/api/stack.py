@@ -413,7 +413,15 @@ async def _apply_claimed(name: str, compose_file: str,
     """One service of _apply_service, with it claimed."""
     svc = _compose_service(name)
     rc, out = await secrets_api._run(
-        secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+        secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc],
+        timeout=secrets_api.QUERY_TIMEOUT)
+    if rc == 124:
+        logger.error("stack update: %s not applied, docker compose ps timed out after %ss",
+                     name, secrets_api.QUERY_TIMEOUT)
+        return ([f"ERROR: {name}: not applied, Docker did not answer `docker compose ps` within "
+                 f"{secrets_api.QUERY_TIMEOUT}s. Its container was left as it is; the new image "
+                 f"is pulled, so run the update again once Docker answers."],
+                f"{name}: not applied, Docker did not answer")
     if rc != 0:
         return ([f"ERROR: {name}: could not check whether it is running: {secrets_api.redact(out)[-300:]}"],
                 f"{name}: could not check whether it is running")
@@ -1119,7 +1127,8 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             optional_services.refuse_if_opted_out(secrets_api.ENV_FILE, svc)
         except HTTPException:
             rc, out = await secrets_api._run(
-                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc],
+                timeout=secrets_api.QUERY_TIMEOUT)
             if rc != 0 or not out:
                 raise
 
@@ -1152,8 +1161,22 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
         for c_svc, c_container in companions:
             rc, out = await secrets_api._run(
                 secrets_api._compose(compose_file)
-                + ["ps", "-q", "--status", "running", "--status", "restarting", c_svc])
-            if rc == 0 and out:
+                + ["ps", "-q", "--status", "running", "--status", "restarting", c_svc],
+                timeout=secrets_api.QUERY_TIMEOUT)
+            if rc != 0:
+                # Not taken for stopped: that would roll back the server alone, onto
+                # another image than its companion. Nothing has changed yet.
+                logger.error("rollback of %s stopped: docker compose ps %s failed (exit %s): %s",
+                             container, c_svc, rc, secrets_api.log_tail(out))
+                why = (f"Docker did not answer `docker compose ps` within "
+                       f"{secrets_api.QUERY_TIMEOUT}s" if rc == 124
+                       else f"docker compose ps failed (exit {rc})")
+                raise HTTPException(
+                    status_code=503 if rc == 124 else 502,
+                    detail=f"{container} was not rolled back: {why} about {c_container}, which "
+                           f"must run the same image, so it is not known whether it has to "
+                           f"follow. Nothing was changed; try again once Docker answers.")
+            if out:
                 follow.append((c_svc, c_container))
 
         # before the tag moves; asked again as the database wait can take minutes
@@ -1229,8 +1252,10 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "
                        f"see the loadout-manager log." + await after_failed_up())
         try:
+            # a timeout (QUERY_TIMEOUT) leaves the rollback "NOT verified", the tag on it
             rc, out = await secrets_api._run(
-                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc],
+                timeout=secrets_api.QUERY_TIMEOUT)
             is_running = rc == 0 and bool(out)
         except EnvUnreadableError as e:
             # bad since the `up`: the container is recreated, and docker answers without the file
