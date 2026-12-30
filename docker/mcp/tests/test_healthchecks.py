@@ -94,10 +94,12 @@ def _clean_env(**extra):
     return env
 
 
-def _start(service, hung, record=None):
+def _start(service, hung, record=None, alive_port=None):
     """The server of `service` on a free port, in front of a working or a hung program.
     With `record` (a file), mcp-browser and mcp-code-exec get a program that opens a
     session, never answers tools/list, and writes each DELETE to that file.
+    With `alive_port`, the hung stdio program of mcp-filesystem and mcp-fetch listens
+    on that port for as long as it runs.
 
     Returns (process, port).
     """
@@ -105,8 +107,10 @@ def _start(service, hung, record=None):
     env = _clean_env(MCP_AUTH_TOKEN=TOKEN, PYTHONPATH=str(COMMON))
     if service in ("mcp-filesystem", "mcp-fetch"):                 # mcp_proxy_auth.py and a stdio server
         program = [sys.executable, str(STAND_IN), "stdio-hung"] if hung else [sys.executable, str(WORKING_STDIO)]
+        if hung and alive_port:
+            program += ["--port", str(alive_port)]
         cmd = [sys.executable, str(PROXY_AUTH), "--host", "127.0.0.1", "--port", str(port), "--", *program]
-        wait = [port]
+        wait = [port, alive_port] if hung and alive_port else [port]
     elif service == "mcp-browser":                                # auth-proxy.mjs and an HTTP server
         upstream = _free_port()
         program = ["http-stuck", str(record)] if record else ["http-hung" if hung else "http"]
@@ -118,8 +122,12 @@ def _start(service, hung, record=None):
         cmd = [sys.executable, str(STAND_IN), *program, "--port", str(port)]
         wait = [port]
     proc = _popen(cmd, env=env)
-    for p in wait:
-        _wait_listening(proc, p)
+    try:
+        for p in wait:
+            _wait_listening(proc, p)
+    except BaseException:                                         # Ctrl-C or a failure: no test will stop it
+        _stop(proc)
+        raise
     return proc, port
 
 
@@ -270,6 +278,18 @@ def test_a_check_that_succeeds_ends_its_session(checks, service):
     assert code == 0 and "not ended" not in output, output
 
 
+def _gone(port, what):
+    """Wait up to 10 s until nothing listens on 127.0.0.1:`port` any more."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+        except OSError:
+            return
+        assert time.monotonic() < deadline, f"{what} still runs"
+        time.sleep(0.1)
+
+
 def test_stop_ends_what_the_started_process_started():
     """_stop also ends a child of the process it was given, as the program a proxy starts."""
     child = ("import socket, time\n"
@@ -286,11 +306,13 @@ def test_stop_ends_what_the_started_process_started():
         socket.create_connection(("127.0.0.1", port), timeout=5).close()    # the child listens
     finally:
         _stop(proc)
-    deadline = time.monotonic() + 10
-    while True:
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=1).close()
-        except OSError:
-            break                                                           # the child is gone
-        assert time.monotonic() < deadline, "the child of the stopped process still runs"
-        time.sleep(0.1)
+    _gone(port, "the child of the stopped process")
+
+
+def test_stop_ends_the_hung_stdio_program_behind_the_proxy():
+    """mcp starts the stdio program in a session of its own, outside the group _stop
+    ends: the hung one must end by itself once the proxy is gone."""
+    alive = _free_port()
+    proc, _ = _start("mcp-fetch", hung=True, alive_port=alive)
+    _stop(proc)
+    _gone(alive, "the stdio-hung program behind the stopped proxy")
