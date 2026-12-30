@@ -206,21 +206,28 @@ class Supervisor:
         finally:
             _sent.reset(token)
 
+    def _options(self) -> dict:
+        """What a review is asked with, apart from what there is to review. The probe asks
+        with the same: a model that refuses one of them must not look usable."""
+        return {
+            "system": [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+            "output_config": {"effort": self.effort,
+                              "format": {"type": "json_schema", "schema": DECISION_SCHEMA}},
+        }
+
     async def probe(self) -> None:
-        """A very small request: raises unless the model can be asked."""
-        await self._create(max_tokens=16, messages=[{"role": "user", "content": "Reply with the word ok."}])
+        """A review's request with next to no input, cut off after a few tokens: raises
+        unless the model takes it. What it answers does not matter."""
+        await self._create(max_tokens=16, messages=[{"role": "user", "content": "Reply with the word ok."}],
+                           **self._options())
 
     async def review(self, review: ReviewInput, state: BetaFallbackState) -> tuple[Decision, dict]:
         """`state` is per task, so a task that fell back once stays on the fallback model.
         Cancelling the call closes its connection."""
         with state:
             response = await self._create(
-                max_tokens=16000,
-                system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-                messages=[{"role": "user", "content": render_review(review)}],
-                output_config={"effort": self.effort,
-                               "format": {"type": "json_schema", "schema": DECISION_SCHEMA}},
-            )
+                max_tokens=16000, messages=[{"role": "user", "content": render_review(review)}],
+                **self._options())
         if response.stop_reason == "refusal":
             raise SupervisorError("supervisor and its fallback both declined the review")
         if response.stop_reason == "max_tokens":

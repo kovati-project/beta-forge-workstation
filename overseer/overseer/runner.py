@@ -576,6 +576,8 @@ class TaskRun:
         self.waiting_for_model = False
         # As in the store: see Store's columns of the same names.
         self.unreviewed_since: float | None = None
+        # When the last review that got an answer was asked for (at first: the watch began).
+        self.reviewed_at: float | None = None
         self.paused_since: float | None = None
         self.paused_total = 0.0
         # Of the pause that is under way:
@@ -628,10 +630,15 @@ class TaskRun:
             except asyncio.CancelledError:
                 raise
             except StopRequested:
-                await self._end_stopped()
+                async with self.busy:  # not beside an operator's decision
+                    if not self.ended:
+                        await self._end_stopped()
             except Exception as e:  # noqa: BLE001 - a runner must always record why it ended
                 log.exception("task %s failed", self.tid)
-                await self._end("failed", f"overseer error: {cause(e)}", source="limit", stop_conversation=True)
+                async with self.busy:
+                    if not self.ended:
+                        await self._end("failed", f"overseer error: {cause(e)}", source="limit",
+                                        stop_conversation=True)
             finally:
                 if self.review:  # a shutdown: close the connection
                     self.review.call.cancel()
@@ -687,7 +694,8 @@ class TaskRun:
 
     async def stop_if_due(self) -> None:
         """For a run that may be waiting for the database: stop its conversation on the
-        operator's stop or at the runtime limit. The run records that once it can."""
+        operator's stop or at a limit, and pause it when it goes unreviewed. The run
+        records that once it can."""
         cid = self.live
         if self.ended or not cid or cid == self.stopped:
             return
@@ -698,28 +706,47 @@ class TaskRun:
             elif self._run_time(self.started, now) > self.cfg.max_runtime_minutes * 60:
                 self.halted = (f"runtime limit ({self.cfg.max_runtime_minutes} min)", "limit")
             else:
-                await self._pause_if_due(now)
-                await self._check_pause_unseen(cid, now)
+                # Meanwhile no review is asked for and no answer applied. With no failed
+                # one to count from: the one that is out, or the last that was answered.
+                await self._pause_if_due(now, self.review.started if self.review else self.reviewed_at)
+                if reason := self._pause_spent(now):
+                    await self._halt_paused(cid, reason)
+                else:
+                    await self._check_pause_unseen(cid, now)
                 return
         await self._stop_once(cid)
 
     async def _check_pause_unseen(self, cid: str, now: float) -> None:
         """The run stands still and its pause is not confirmed: look here, and if the agent
         did not pause, stop it."""
-        if self.pause_asked is None or now - self.pause_asked < PAUSE_CONFIRM_SECONDS:
+        asked = self.pause_asked
+        if asked is None or now - asked < PAUSE_CONFIRM_SECONDS:
             return
         try:
             new = await self.oh.events_since(cid, self.seen_id)
             state = scan(new, Signals(agent_state=self.sig.agent_state)).agent_state
         except httpx.HTTPError:
             state = None  # in doubt it is stopped
+        if self.pause_asked != asked:  # the run got on meanwhile
+            return
         if state in IDLE_STATES:
             self.pause_asked = None  # it did pause
-        if self.pause_asked is None:
             return
-        self.halted = (NOT_PAUSED, "limit")
-        self.pause_report = await self._pause_report(cid, NOT_PAUSED)
+        await self._halt_paused(cid, NOT_PAUSED)
+
+    async def _halt_paused(self, cid: str, reason: str) -> None:
+        """From the guard: stop a paused run that its runner cannot end now. The report is
+        made first, while the sandbox is there."""
+        self.halted = (reason, "limit")
+        self.pause_report = await self._pause_report(cid, reason)
         await self._stop_once(cid)
+
+    def _pause_spent(self, now: float) -> str | None:
+        """Why a paused task is to be stopped, once its pause has lasted as long as it may."""
+        limit = self.cfg.max_pause_minutes
+        if self.paused_since is None or now - self.paused_since < limit * 60:
+            return None
+        return f"paused for {limit} min without a review"
 
     def _run_time(self, started: float, now: float) -> float:
         """Seconds that count against the runtime limit: pauses do not."""
@@ -864,7 +891,7 @@ class TaskRun:
 
     async def _watch(self) -> None:
         cfg, ov = self.cfg, self.ov
-        self.last_review = self.last_activity = ov.clock()
+        self.last_review = self.last_activity = self.reviewed_at = ov.clock()
         delay = cfg.poll_seconds
 
         while True:
@@ -890,12 +917,13 @@ class TaskRun:
 
     async def _nap(self, seconds: float) -> None:
         """Until the next poll. The answer to a review and a stop end it at once."""
-        call = self.review.call if self.review and not self.review.call.done() else None
+        review = self.review
+        call = review.call if review and not review.call.done() else None
         if call:
-            await asyncio.sleep(0)
-            if call.done():
+            await asyncio.sleep(0)  # the call starts before the clock moves on
+            if call.done() or self.review is not review:  # answered, or an operator decided meanwhile
                 return
-            seconds = max(min(seconds, self.review.started + REVIEW_TIMEOUT - self.ov.clock()), 0)
+            seconds = max(min(seconds, review.started + REVIEW_TIMEOUT - self.ov.clock()), 0)
         naps = [asyncio.ensure_future(self.ov.sleep(seconds)), asyncio.ensure_future(self.stop_event.wait())]
         try:
             await asyncio.wait([*naps, call] if call else naps, return_when=asyncio.FIRST_COMPLETED)
@@ -1053,6 +1081,7 @@ class TaskRun:
         if decision.action == "done":  # not if the agent went on during the review
             await self._fetch(t, ov.clock())  # on an error the answer stays for the next poll
         self.review = None
+        self.reviewed_at = review.started
         self.failures = self.unreachable = 0
         self.retry_after = 0.0
         if self.unreviewed_since is not None:
@@ -1132,13 +1161,16 @@ class TaskRun:
 
     # ── the pause ────────────────────────────────────────────────────────────
 
-    async def _pause_if_due(self, now: float) -> None:
+    async def _pause_if_due(self, now: float, blind_since: float | None = None) -> None:
         """Hold the agent if it has gone unreviewed too long, or ran a flagged command
         that no review has covered while reviews fail. Writes nothing: also used while
-        the database cannot be written."""
-        if self.paused_since is not None or self.ov.supervisor is None or self.unreviewed_since is None:
+        the database cannot be written. `blind_since` is what the guard counts from
+        then, if no review has failed."""
+        since = self.unreviewed_since or blind_since
+        if self.paused_since is not None or self.ov.supervisor is None or since is None:
             return
-        if not self.sig.risky and now - self.unreviewed_since < self.cfg.max_unreviewed_minutes * 60:
+        flagged = self.sig.risky and self.unreviewed_since is not None  # at once only after a failure
+        if not flagged and now - since < self.cfg.max_unreviewed_minutes * 60:
             return
         self.paused_since, self.pause_recorded, self.pause_sent = now, False, False
         log.warning("task %s paused until it can be reviewed", self.tid)
@@ -1176,9 +1208,8 @@ class TaskRun:
                     return await self._end_paused(NOT_PAUSED)
         else:
             self.pause_asked = None
-        if now - self.paused_since >= self.cfg.max_pause_minutes * 60:
-            return await self._end_paused(
-                f"paused for {self.cfg.max_pause_minutes} min without a review")
+        if reason := self._pause_spent(now):
+            return await self._end_paused(reason)
         if self.pause_asked is None and not self.pause_recorded:
             await self.ov.db(self.store.update, self.tid, paused_since=self.paused_since,
                              unreviewed_since=self.unreviewed_since)
@@ -1254,6 +1285,7 @@ class TaskRun:
             await self.ov.db(record)  # the review is paid for
         # An operator's decision counts as a review; the supervisor's was counted when asked.
         counted = {"reviews": t["reviews"] + 1} if source == "operator" else {}
+        was_paused = self.paused_since is not None  # the guard may pause while this is carried out
         try:
             ended = await self._apply(d, idle, source)
         except httpx.HTTPError as e:
@@ -1266,10 +1298,11 @@ class TaskRun:
             upto, self.pending = -1, []
         # What the reviewer saw is now reviewed; a restart resumes after it.
         fields = {"notes": d.progress_summary, "last_event_id": upto, **counted}
-        resumed = not ended and self.paused_since is not None
+        resumed = not ended and was_paused
         if source == "operator":
-            self.failures = self.unreachable = 0
+            self.failures = self.unreachable = self.undelivered = 0
             self.retry_after, self.unreviewed_since = 0.0, None
+            self.reviewed_at = self.ov.clock()
             fields["unreviewed_since"] = None
         if resumed:
             self.paused_total += self.ov.clock() - self.paused_since

@@ -2,6 +2,7 @@
 work unreviewed or failing the queue, and MAX_REVIEWS counts what can cost money."""
 
 import asyncio
+from functools import partial
 
 import httpx
 import pytest
@@ -12,7 +13,7 @@ from overseer.runner import MODEL_KEY, RESUME, TaskPaused
 from overseer.supervisor import REVIEW_TIMEOUT, ModelRefused, ModelUnreachable, SupervisorError
 
 from conftest import FakeSupervisor, decision, ev, make_config, state
-from test_keeps_going import (READS, WRITES, Disk, actions, finish, restart, settled, until,
+from test_keeps_going import (READS, WRITES, Disk, actions, after, finish, restart, settled, until,
                               watch_creates)
 
 TASK = "Create hello.py that prints hello, with a test."
@@ -174,6 +175,87 @@ async def test_shutdown_cancels_a_review_and_a_restart_counts_it(setup):
     await new.resume()
     [t] = await finish(new, tid)
     assert t["status"] == "done" and t["reviews"] == 2
+
+
+async def turns_of_the_loop(n):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+def slow_openhands(oh):
+    """Reading takes OpenHands a while, and a stopped conversation has no sandbox to show."""
+    slow, polls = {"events": 20}, []
+    events, changes, diff = oh.events_since, oh.git_changes, oh.git_diff
+
+    async def events_since(cid, after):
+        polls.append(cid)
+        await turns_of_the_loop(slow["events"])
+        return await events(cid, after)
+
+    async def of_the_sandbox(call, *args):
+        await turns_of_the_loop(20)
+        if oh.stopped:
+            raise httpx.ReadError("the sandbox is gone")
+        return await call(*args)
+
+    oh.events_since = events_since
+    oh.git_changes, oh.git_diff = partial(of_the_sandbox, changes), partial(of_the_sandbox, diff)
+    return slow, polls
+
+
+async def in_a_poll(polls):
+    seen = len(polls)
+    await until(lambda: len(polls) > seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["stop", "continue", "steer"])
+async def test_a_decision_that_gets_in_as_the_loop_goes_to_sleep(setup, caplog, action):
+    ov, oh, model, _ = setup(WORK)
+    model.hang = True
+    slow, polls = slow_openhands(oh)
+    tid = ov.submit(TASK)
+    run = ov.runs[tid]
+    await until(lambda: run.review)
+    cursor = (await ov.digest(tid))["cursor"]
+    await in_a_poll(polls)  # the decision waits for it, and comes in as the loop goes to sleep
+    if action != "stop":
+        slow["events"] = 0  # for the decision: nothing to wait for before it drops the review
+    ended = await ov.decide(tid, action, "enough", "Add a test.", cursor=cursor)
+    assert ended is (action == "stop")
+    await spin()
+    assert not [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    if action == "stop":
+        [t] = await finish(ov, tid)
+        assert t["status"] == "stopped" and "hello.py" in t["report"]
+        assert actions(ov, tid) == ["stop", "discarded", "end"]
+    else:
+        assert not run.handle.done() and row(ov, tid)["status"] == "running"
+        assert actions(ov, tid) == [action, "discarded"]
+        await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fails_while_a_decision_waits_ends_once(setup):
+    ov, oh, model, _ = setup(WORK)
+    model.hang = True
+    slow, polls = slow_openhands(oh)
+    events, broken = oh.events_since, []
+
+    async def events_since(cid, after):
+        out = await events(cid, after)
+        if broken:
+            raise ValueError("unexpected")
+        return out
+
+    oh.events_since = events_since
+    tid = ov.submit(TASK)
+    await until(lambda: ov.runs[tid].review)
+    await in_a_poll(polls)
+    broken.append(True)
+    assert await ov.decide(tid, "stop", "enough") is True
+    await finish(ov, tid)
+    assert actions(ov, tid).count("end") == 1
 
 
 # ── an outage pauses the agent ──────────────────────────────────────────────
@@ -573,6 +655,120 @@ async def test_the_pause_does_not_wait_for_the_database(setup):
     await stop(ov, tid)
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [WRITES, WRITES + READS], ids=["writes", "reads-too"])
+@pytest.mark.parametrize("answer", ["hangs", "fails", "succeeds"])
+async def test_a_review_that_is_out_when_the_database_fails(setup, names, answer):
+    ov, oh, model, clock = setup(WORK)
+    disk = Disk(ov.store, names)
+    review = model.review
+
+    async def then_fail(r, s):
+        if not model.reviews:
+            disk.fail()
+            model.hang = answer == "hangs"
+            model.error = UNREACHABLE if answer == "fails" else None
+        return await review(r, s)
+
+    model.review = then_fail
+    tid = ov.submit(TASK)
+    await until(lambda: oh.pauses)
+    since = ov.runs[tid].paused_since
+    assert ov.db_waiting and 15 * 60 <= since - model.times[0] < 16 * 60
+    await until(lambda: oh.stopped)  # the database still fails, and the pause still ends
+    assert 45 * 60 <= clock.t - since < 47 * 60 and ov.db_waiting and oh.messages == []
+    disk.free()
+    [t] = await finish(ov, tid)
+    assert t["outcome"] == "paused for 45 min without a review" and "hello.py" in t["report"]
+
+
+@pytest.mark.asyncio
+async def test_a_database_that_fails_between_reviews_pauses_the_agent_too(setup):
+    ov, oh, model, clock = setup(WORK)
+    tid = ov.submit(TASK)
+    await until(lambda: model.reviews and ov.runs[tid].review is None)
+    disk = Disk(ov.store, WRITES + READS)
+    disk.fail()
+    await until(lambda: oh.pauses)
+    assert ov.db_waiting and 15 * 60 <= ov.runs[tid].paused_since - model.times[0] < 16 * 60
+    disk.free()
+    await until(lambda: oh.messages)
+    assert oh.messages == [("c1", RESUME)]
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_review_and_a_short_database_failure_do_not_pause(setup):
+    ov, oh, model, clock = setup(WORK)
+    disk = Disk(ov.store)
+    review = model.review
+
+    async def nine_minutes(r, s):
+        out = await review(r, s)
+        if len(model.reviews) == 1:
+            clock.t += 9 * 60
+            disk.fail(8)  # a few minutes more
+        return out
+
+    model.review = nine_minutes
+    tid = ov.submit(TASK)
+    await until(lambda: disk.failed and not ov.db_waiting and ov.runs[tid].review is None)
+    await spin()
+    assert oh.pauses == [] and ov.runs[tid].paused_since is None
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_made_while_a_decision_is_carried_out_is_not_forgotten(setup):
+    ov, oh, model, clock = setup(WORK)
+    model.answers = [decision("steer", "Add a test.")]
+    disk = Disk(ov.store)
+    after(oh, "send_message", disk.fail)  # the message is out, its count cannot be written
+    tid = ov.submit(TASK)
+    await until(lambda: oh.pauses)
+    disk.free()
+    await until(lambda: len(oh.messages) == 2)
+    assert oh.messages == [("c1", "Add a test."), ("c1", RESUME)] and row(ov, tid)["steers"] == 1
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_the_guard_leaves_a_pause_alone_that_the_run_has_moved_on_from(setup):
+    ov, oh, model, clock = setup(WORK)
+    model.hang = True
+    tid = ov.submit(TASK)
+    run = ov.runs[tid]
+    await until(lambda: run.review)
+    run.pause_asked = clock() - 600
+
+    async def meanwhile(cid, after_id):
+        run.pause_asked = clock()  # asked again while the guard was reading
+        return []
+
+    oh.events_since, events = meanwhile, oh.events_since
+    await run._check_pause_unseen("c1", clock())
+    assert run.halted is None and oh.stopped == []
+    oh.events_since, run.pause_asked = events, None
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_after_a_delivered_decision_a_closed_conversation_is_noticed_again(setup):
+    ov, oh, model, _ = setup(WORK, ASK)
+    model.error = UNREACHABLE
+    tid = ov.submit(TASK)
+    await paused(ov, tid)
+    model.answers, oh.message_errors = [decision("steer", "Never delivered.")], 1
+    await until(lambda: ov.runs[tid].undelivered)
+    d = await ov.digest(tid)
+    assert await ov.decide(tid, "steer", "seen", "Add a test.", cursor=d["cursor"]) is False
+    assert ov.runs[tid].undelivered == 0 and row(ov, tid)["paused_since"] is None
+    await paused(ov, tid)  # still no model
+    oh.status["c1"] = "STOPPED"
+    [t] = await finish(ov, tid)
+    assert t["outcome"] == "OpenHands closed the conversation while the task was paused"
 
 
 # ── every store call of a run with an outage ────────────────────────────────

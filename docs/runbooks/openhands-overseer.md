@@ -292,7 +292,8 @@ Off until you have an AWS account for it. Switching on:
    ESCALATION_LLM_MODEL=                        # leave empty for now
    ```
    Rerun `deploy-phase11.sh`; the doctor now also runs a test review on
-   Bedrock.
+   Bedrock, and the small request that is made before a queued task starts after
+   a failure.
 
    Before you rely on it, try the pause with your OpenHands: it is taken from the 0.59
    source and has not been tried against a real one. Start a conversation in the OpenHands
@@ -340,8 +341,9 @@ thousand input tokens and a short structured answer; `OVERSEER_MAX_REVIEWS`
 bounds it per task. Escalated runs are billed by Bedrock like any
 OpenHands use, and only time, steers and reviews bound them. **There is no spending
 limit in the overseer:** set an AWS budget alert for this IAM user. Asking whether the
-model is back, before a queued task starts, is one very small request per try and is not
-counted.
+model is back, before a queued task starts, is one request per try with a review's
+settings and instructions, next to no input and an answer cut off after a few tokens. It
+is not counted.
 
 ### When the reviewing model fails
 
@@ -360,6 +362,10 @@ one that hangs counts as failed only then.
   worked, or at once when it has run a flagged command that no review has covered and the
   last try failed. An agent that is idle anyway is not paused in OpenHands, but the task
   is, with the same limits.
+- **While the overseer's database cannot be used,** no review is asked for and no answer
+  applied, so the agent is paused then too, after `OVERSEER_MAX_UNREVIEWED_MINUTES`. They
+  count from the first failed review if there is one, else from when the review that is out
+  was asked for, or the last one that was answered. The pause has its usual maximum.
 - **What a pause cannot do:** the step the agent is in is still finished, so one more
   command can run, and a program already running in the sandbox goes on.
 - **It is checked:** if the agent has not reported that it paused after 3 minutes (and two
@@ -369,15 +375,17 @@ one that hangs counts as failed only then.
   the last one, and only its decision lets the agent go on (the overseer sends it a
   message: setting its state back to running does not). Your own decision does the same.
   `say` answers 409 meanwhile, because a message would wake the agent unreviewed; send
-  it as a `steer` decision. Don't write to the conversation in the OpenHands UI either:
-  the overseer pauses the agent again.
+  it as a `steer` decision. Don't write to the conversation in the OpenHands UI either.
+  Once the overseer has seen the agent paused, it pauses it again. A message sent right
+  behind the pause, before that, leaves the agent working for about 3 minutes, and then
+  the task is stopped.
 - **After `OVERSEER_MAX_PAUSE_MINUTES`** (45) the task is stopped, with a report of what it
   changed. Keep it below 60: OpenHands closes the sandbox of an agent that has been idle
   for an hour. If it has closed the conversation before (an OpenHands restart), the task
   is stopped too.
 - **A restart of the overseer** keeps the pause and when it began.
-- **Queued tasks** stay `queued`: before one starts, a very small request to the model has
-  to succeed, at the same intervals. `stop` ends one that waits.
+- **Queued tasks** stay `queued`: before one starts, a request like a review's, with next
+  to no input, has to succeed, at the same intervals. `stop` ends one that waits.
 - `/health` lists under `problems` that the model cannot be reached or refuses, that a
   task is paused and that queued tasks wait, and `healthcheck.sh` warns. `show <id>`
   lists `review_failed`, `paused` and `resumed`.

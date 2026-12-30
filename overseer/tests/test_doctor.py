@@ -39,7 +39,12 @@ def test_the_review_check_asks_the_model(monkeypatch, capsys):
         d = Decision(action="done", reason="r", message_to_agent="", progress_summary="", risk_flags=[])
         return d, {"model": "anthropic.claude-opus-5-5", "input_tokens": 1, "output_tokens": 1}
 
+    async def probe(self):
+        probes.append(self)
+
+    probes = []
     monkeypatch.setattr(Supervisor, "review", review)
+    monkeypatch.setattr(Supervisor, "probe", probe)
 
     assert doctor() == 0
-    assert "PASS  Supervisor (Bedrock)" in capsys.readouterr().out
+    assert "PASS  Supervisor (Bedrock)" in capsys.readouterr().out and len(probes) == 1

@@ -9,8 +9,10 @@ import pytest
 from anthropic import BetaFallbackState
 from anthropic.lib.aws._auth import _get_session
 
+from overseer import runner
 from overseer.supervisor import ModelRefused, ModelUnreachable, Supervisor, SupervisorError
 
+from test_review_wait import ASK, WORK
 from test_supervisor import GOOD, REVIEW
 
 
@@ -44,7 +46,7 @@ def message(text, stop_reason="end_turn") -> bytes:
 
 class Server:
     def __init__(self, answers):
-        self.answers, self.requests = list(answers), 0
+        self.answers, self.requests, self.bodies = list(answers), 0, []
         self.closed = asyncio.Event()  # the client closed a connection that had no answer yet
 
     async def handle(self, reader, writer):
@@ -52,9 +54,12 @@ class Server:
             head = await reader.readuntil(b"\r\n\r\n")
             length = next((int(line.split(b":")[1]) for line in head.lower().split(b"\r\n")
                            if line.startswith(b"content-length")), 0)
-            await reader.readexactly(length)
+            body = await reader.readexactly(length)
             self.requests += 1
+            self.bodies.append(json.loads(body))
             answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+            if callable(answer):
+                answer = answer(self.bodies[-1])
             if answer == "drop":
                 return
             if answer in ("hang", "trickle"):
@@ -131,6 +136,62 @@ async def test_missing_credentials_are_a_refusal(monkeypatch):
     async with stand_in(monkeypatch, message(GOOD)) as (server, sup):
         e = await failure(sup)
     assert type(e) is ModelRefused and e.free and server.requests == 0
+
+
+@pytest.mark.asyncio
+async def test_the_probe_asks_as_a_review_does(monkeypatch):
+    async with stand_in(monkeypatch, message(GOOD)) as (server, sup):
+        await sup.review(REVIEW, BetaFallbackState())
+        await sup.probe()
+    review, probe = server.bodies
+    own = ("messages", "max_tokens")  # all that may differ
+    assert {k: v for k, v in probe.items() if k not in own} == {k: v for k, v in review.items() if k not in own}
+    assert {"model", "system", "output_config"} <= probe.keys() and probe["max_tokens"] <= 16
+    assert len(json.dumps(probe["messages"])) < 100
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [message("{\"act", "max_tokens"), message("ok"), message("")],
+                         ids=["cut-off", "no-decision", "empty"])
+async def test_the_probe_does_not_judge_the_answer(monkeypatch, answer):
+    async with stand_in(monkeypatch, answer) as (_, sup):
+        await sup.probe()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option", ["output_config", "system"])
+async def test_a_model_that_refuses_reviews_keeps_the_queue_waiting(monkeypatch, harness, option):
+    """Refused is what a review is asked with, not every request."""
+    refusing = [True]
+    done = json.dumps({**json.loads(GOOD), "action": "done"})
+
+    def answer(body):
+        return error(400) if refusing[0] and option in body else message(done)
+
+    ov, oh, _, clock = harness(None, scripts=[[WORK, ASK], [WORK, ASK]])
+
+    async def sleep(seconds):  # the requests are real: give each the time to arrive
+        clock.t += seconds
+        await asyncio.sleep(0.005)
+
+    ov.sleep = sleep
+    monkeypatch.setattr(runner, "REVIEW_TIMEOUT", 10**9)
+    async with stand_in(monkeypatch, answer) as (server, sup):
+        ov.supervisor = sup
+        first, second = ov.submit("First task, made up."), ov.submit("Second task, made up.")
+        await asyncio.wait_for(ov.runs[first].handle, 30)
+        assert ov.store.task(first)["status"] == "failed"
+        asked = server.requests
+
+        async def two_probes():
+            while server.requests < asked + 2:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(two_probes(), 30)
+        assert ov.store.task(second)["status"] == "queued" and len(oh.created) == 1
+        refusing[0] = False
+        await asyncio.wait_for(ov.runs[second].handle, 30)
+    assert ov.store.task(second)["status"] == "done" and len(oh.created) == 2
 
 
 @pytest.mark.asyncio
