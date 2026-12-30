@@ -116,12 +116,26 @@ FAILED=()
 SKIPPED=()
 WARNINGS=() # "WARNING <name>: <what>": archived, but not exactly as on disk (not a failure)
 COPIES=()   # "<archive> <- volume <name>" where one source has several volumes
+NOT_REACHED=()  # what a run that was stopped had still to do
 CREATED=0
+# What a run goes through, in this order, for NOT_REACHED. scripts/tests/test-backup.sh
+# compares it with what a complete run says it archived or skipped.
+SOURCES=()
+case "$BACKUP_MODE" in all|volumes)
+    SOURCES+=(open-webui label-studio invokeai-db n8n authentik n8n-files loadout-manager
+              openhands-state caddy caddy-config notebooks minio postgres dify-db dify-storage
+              dify-plugin-storage postgres-dump dify-db-dump authentik-db-dump prometheus
+              grafana alertmanager comfyui-custom-nodes qdrant) ;;
+esac
+case "$BACKUP_MODE" in all|configs)
+    SOURCES+=(project-configs docker-env lora-adapters recent-checkpoints) ;;
+esac
+case "$BACKUP_MODE" in models) SOURCES+=(vllm-models) ;; esac
+case "$BACKUP_MODE" in all|datasets) SOURCES+=(datasets) ;; esac
 # The datasets step of mode 'all', which runs after everything else (see below)
 DATASETS_PENDING=""   # the manifest's Skipped line while the archive is not made yet
 DATASETS_STEP=""      # "archive", "upload" or "report" while that step runs; read by on_exit
 DATASETS_INVALID=0    # 1: BACKUP_INCLUDE_DATASETS has an unusable value
-DATASETS_CONTAINER="ai-backup-datasets-$DATE-$$"
 # "files" while this run's MinIO copy is owed, "report" while its manifest is uploaded
 MINIO_STEP=""
 # Why this run has no docker-env, for the manifest's Secrets note
@@ -275,6 +289,11 @@ manifest_body() {
             echo ""
             echo "## FAILED"
             printf '%s\n' "${FAILED[@]}"
+        fi
+        if [ "${#NOT_REACHED[@]}" -gt 0 ]; then
+            echo ""
+            echo "## Not reached (the run stopped before these, so they are NOT in it)"
+            printf '%s\n' "${NOT_REACHED[@]}"
         fi
         echo ""
         echo "## Secrets"
@@ -443,13 +462,10 @@ update_manifest() {
 # went on to its end.
 abort_unfinished_run() {
     local names=() name
-    trap '' INT TERM    # a second signal must not stop the cleanup
     if [ -n "$MINIO_STEP" ]; then names+=(minio-sync); fi
     if [ "$DATASETS_STEP" = "upload" ] || [ "$DATASETS_STEP" = "report" ]; then
         names+=(datasets-minio-sync)
     elif [ -n "$DATASETS_PENDING$DATASETS_STEP" ]; then
-        # The container runs under dockerd and would go on filling the disk
-        docker kill "$DATASETS_CONTAINER" >/dev/null 2>&1 || true
         rm -f "$BACKUP_DIR/datasets.tar.gz.partial"
         names+=(datasets)
     fi
@@ -463,17 +479,55 @@ abort_unfinished_run() {
     update_manifest || true
 }
 
+# Is the source the run is at not in this run, while nothing says so yet? It counts as
+# there only with its file under the final name, so stopping between two copies of one
+# source (<name>.<volume>.tar.gz) marks that source as FAILED.
+current_is_missing() {
+    [ -n "$CURRENT" ] || return 1
+    [[ " ${FAILED[*]} " != *" $CURRENT "* ]] || return 1
+    ! grep -q "^SKIPPED $CURRENT:" <<< "$(printf '%s\n' "${SKIPPED[@]}")" || return 1
+    [ ! -e "$BACKUP_DIR/$CURRENT" ] && [ ! -e "$BACKUP_DIR/$CURRENT.tar.gz" ] && [ ! -e "$BACKUP_DIR/$CURRENT.sql.gz" ]
+}
+
+# Fill NOT_REACHED with the sources after the one the run is at. With the test hook
+# BACKUP_ONLY_VOLUMES the names are others, and nothing is listed.
+set_not_reached() {
+    local name found=""
+    [ -z "${BACKUP_ONLY_VOLUMES:-}" ] || return 0
+    if [ -z "$CURRENT" ]; then found=1; fi
+    for name in "${SOURCES[@]}"; do
+        if [ -n "$found" ]; then
+            case "$name" in
+                prometheus) [ "${BACKUP_PROMETHEUS:-}" = "1" ] || continue ;;
+                datasets) [ "$BACKUP_MODE" = datasets ] || name="datasets (if BACKUP_INCLUDE_DATASETS is on)" ;;
+            esac
+            NOT_REACHED+=("$name")
+        elif [ "$name" = "$CURRENT" ]; then
+            found=1
+        fi
+    done
+}
+
 # If anything aborts the script from here on (an unexpected error under set -e,
 # SIGTERM from systemd, Ctrl-C), remove the archive that was being written and
 # still leave a MANIFEST.txt marking the run FAILED, so a partial run never
 # looks like a good backup and retention never runs. Once the manifest is written,
 # only the MinIO copy and the datasets of mode 'all' can still be left undone.
 IN_PROGRESS=""
+CURRENT=""              # the source this run is at, as named in SOURCES
 CHECKPOINTS_TMP=""
 ERR_LINE=""
 on_exit() {
     local rc=$?
+    # Nothing may stop the cleanup: not a second signal, and not a log line that cannot
+    # be written (Ctrl-C ends the `tee` behind this script too, a hang-up the terminal).
+    set +e
+    trap '' INT TERM HUP PIPE
     trap - EXIT
+    if [ -n "$ARCHIVE_CONTAINER" ]; then
+        log_error "backup.sh is stopping: ending the archive that is being written ($(basename "$IN_PROGRESS" .tar.gz.partial))"
+        stop_archive
+    fi
     if [ -n "$CHECKPOINTS_TMP" ]; then
         # stopped while archiving the checkpoints: show what find and tar said
         cat "$CHECKPOINTS_TMP/find.err" "$CHECKPOINTS_TMP/tar.err" >&2 2>/dev/null || true
@@ -482,10 +536,12 @@ on_exit() {
     if [ "$MANIFEST_WRITTEN" -eq 0 ]; then
         [ "$rc" -eq 0 ] && rc=1
         log_error "backup.sh aborted (exit $rc${ERR_LINE:+, near line $ERR_LINE}); marking this run FAILED"
+        FAILED+=("aborted")
         if [ -n "$IN_PROGRESS" ]; then
             rm -f "$IN_PROGRESS"
         fi
-        FAILED+=("aborted")
+        if current_is_missing; then FAILED+=("$CURRENT"); fi
+        set_not_reached
         write_manifest || log_error "Could not write $manifest"
     elif [ -n "$MINIO_STEP$DATASETS_PENDING$DATASETS_STEP" ]; then
         [ "$rc" -eq 0 ] && rc=1
@@ -497,6 +553,7 @@ trap 'ERR_LINE=$LINENO' ERR
 trap on_exit EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 log_step "=== AI Workstation Backup ==="
 log_step "Backup directory: $BACKUP_DIR"
@@ -521,7 +578,13 @@ finish_archive() {
         return 0
     fi
     if [ -n "$dest" ]; then
-        mv -f "$file" "$dest"
+        if ! mv -f "$file" "$dest"; then
+            log_error "Could not give the archive its final name: $name"
+            rm -f "$file"
+            IN_PROGRESS=""
+            FAILED+=("$name")
+            return 0
+        fi
         file=$dest
     fi
     IN_PROGRESS=""
@@ -580,55 +643,60 @@ resolve_volume() {
 # Extra arguments after the archive name are passed to tar (e.g. --exclude).
 TAR_IN_CONTAINER_SH='umask 077 && f=$1 && shift && tar czf "/backup/$f" "$@" -C /source . && chown "$HOST_UID:$HOST_GID" "/backup/$f"'
 
+# docker runs in the background, because bash handles a signal at once only while it
+# waits: a foreground `docker run` would hold back Ctrl-C and TERM until the archive is
+# done (the shell in the container ignores them). The archive has a .partial name until
+# it is complete, so not even SIGKILL leaves a half file that looks like the archive.
+ARCHIVE_CONTAINER=""    # the container that is writing an archive, for stop_archive
+ARCHIVE_PID=""          # and its docker client
 tar_in_container() {
     local source=$1
     local name=$2
     shift 2
     local file="$BACKUP_DIR/${name}.tar.gz"
+    local partial="$file.partial"
+    local rc=0
 
     log_step "Backing up: $name..."
-    IN_PROGRESS=$file
-    if ! docker run --rm \
+    IN_PROGRESS=$partial
+    ARCHIVE_PID=""
+    ARCHIVE_CONTAINER="ai-backup-${name//[^a-zA-Z0-9_.-]/-}-$DATE-$$"
+    docker run --rm --name "$ARCHIVE_CONTAINER" \
         -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
         -v "$source":/source:ro \
         -v "$BACKUP_DIR":/backup \
-        alpine sh -c "$TAR_IN_CONTAINER_SH" sh "${name}.tar.gz" "$@"; then
+        alpine sh -c "$TAR_IN_CONTAINER_SH" sh "${name}.tar.gz.partial" "$@" &
+    ARCHIVE_PID=$!
+    wait "$ARCHIVE_PID" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        # Usually gone already; not when only the docker client died
+        timeout -k 5 30 docker rm -f "$ARCHIVE_CONTAINER" >/dev/null 2>&1 || true
+    fi
+    ARCHIVE_CONTAINER=""
+    if [ "$rc" -ne 0 ]; then
         log_error "Failed to backup: $name"
-        rm -f "$file"
+        rm -f "$partial"
+        IN_PROGRESS=""
         FAILED+=("$name")
         return 0
     fi
 
-    finish_archive "$file" "$name"
+    finish_archive "$partial" "$name" "$file"
 }
 
-# The datasets archive of mode 'all'. It differs from tar_in_container because it
-# runs for hours after the manifest is written: it is written under a .partial
-# name, so not even SIGKILL leaves a half file that looks like the archive, and
-# docker runs in the background, because bash handles a signal at once only while
-# it waits (a foreground `docker run` would hold the TERM trap until it ended).
-backup_datasets_last() {
-    local file="$BACKUP_DIR/datasets.tar.gz"
-    local partial="$file.partial"
-    local rc=0
-
-    log_step "Backing up: datasets..."
-    IN_PROGRESS=$partial
-    docker run --rm --name "$DATASETS_CONTAINER" \
-        -e "HOST_UID=$(id -u)" -e "HOST_GID=$(id -g)" \
-        -v "$DATA_ROOT/datasets":/source:ro \
-        -v "$BACKUP_DIR":/backup \
-        alpine sh -c "$TAR_IN_CONTAINER_SH" sh "datasets.tar.gz.partial" &
-    wait "$!" || rc=$?
-    if [ "$rc" -ne 0 ]; then
-        log_error "Failed to backup: datasets"
-        rm -f "$partial"
-        IN_PROGRESS=""
-        FAILED+=("datasets")
-        return 0
+# End the container that is writing an archive, when the script stops. It runs under
+# dockerd and would go on filling the disk. Its client goes first: it could still be
+# about to start the container.
+stop_archive() {
+    local pid=${ARCHIVE_PID:-${!:-}}    # empty: stopped just before it was set
+    [ -n "$ARCHIVE_CONTAINER" ] || return 0
+    if [ -n "$pid" ]; then
+        kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
     fi
-
-    finish_archive "$partial" "datasets" "$file"
+    timeout -k 5 30 docker rm -f "$ARCHIVE_CONTAINER" >/dev/null 2>&1 \
+        || log_error "Could not end the container $ARCHIVE_CONTAINER; if it is still there: docker rm -f $ARCHIVE_CONTAINER"
+    ARCHIVE_CONTAINER=""
 }
 
 # Does a container with exactly this name exist, in any state? An interrupted recreate
@@ -638,7 +706,7 @@ backup_datasets_last() {
 container_exists_any() {
     local names
     names=$(docker ps -a --format '{{.Names}}') || return 2
-    grep -Exq -- "([0-9a-f]+_)?$1" <<< "$names"
+    grep -Exq -- "([0-9a-f]{12}_)?$1" <<< "$names"
 }
 
 # Every volume that is <base> itself or "<project>_<base>", one per line.
@@ -729,6 +797,7 @@ backup_volume() {
     local owner=${4:-}
     local resolved rc=0 deployed=0
 
+    CURRENT=$name
     if [ -n "$owner" ] && optional_service_disabled "$owner"; then
         backup_disabled_volume "$vol" "$name" "$owner"
         return 0
@@ -815,6 +884,7 @@ backup_service_dir() {
     local name=$2
     shift 2
 
+    CURRENT=$name
     ! leads_nowhere "$source" "$name" || return 0
     if [ ! -d "$source" ]; then
         log_warn "Directory not found: $source (skipping)"
@@ -861,6 +931,7 @@ backup_directory() {
     shift 2
     local file="$BACKUP_DIR/${name}.tar.gz"
     local rc=0 base from
+    CURRENT=$name
     base=$(basename "$source")
     from=(-C "$(dirname "$source")" "$base")
 
@@ -886,6 +957,7 @@ backup_directory() {
     elif [ "$rc" -ne 0 ]; then
         log_error "Failed to backup directory: $name"
         rm -f "$file"
+        IN_PROGRESS=""
         FAILED+=("$name")
         return 0
     fi
@@ -913,6 +985,7 @@ backup_checkpoints() {
     local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
     local why=""
 
+    if [ -d "$src" ]; then CURRENT=$name; fi    # without the folder it is not missing
     ! leads_nowhere "$src" "$name" || return 0
     [ -d "$src" ] || return 0
     # find -H: $src may be a symlink to another disk
@@ -1024,6 +1097,7 @@ backup_postgres() {
     local file="$BACKUP_DIR/${name}.sql.gz"
     local running deployed=0 why
 
+    CURRENT=$name
     running=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null) || running=""
     if [ "$running" != "true" ]; then
         if [ "$running" = "false" ]; then
@@ -1055,6 +1129,7 @@ backup_postgres() {
     if ! docker exec "$container" pg_dumpall -U "$pguser" | gzip > "$file"; then
         log_error "Failed to dump PostgreSQL: $container"
         rm -f "$file"
+        IN_PROGRESS=""
         FAILED+=("$name")
         return 0
     fi
@@ -1219,6 +1294,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     # While a write of it is unfinished it may be cut short or gone: saving it would
     # report success for a backup that lost secrets, so docker-env is FAILED then.
     env_file="$REPO_ROOT/docker/.env"
+    CURRENT="docker-env"
     if leads_nowhere "$env_file" "docker-env"; then
         NO_ENV_COPY="docker-env FAILED, it is behind a link to a file that is not there (see the log)"
     elif [ -f "$env_file" ] || env_file_pending "$env_file"; then
@@ -1672,7 +1748,7 @@ echo ""
 if [ -n "$DATASETS_PENDING" ]; then
     echo -e "${BLUE}Datasets:${NC}"
     DATASETS_STEP=archive
-    backup_datasets_last
+    tar_in_container "$DATA_ROOT/datasets" "datasets"
     DATASETS_PENDING=""
     if [ -f "$BACKUP_DIR/datasets.tar.gz" ]; then
         DATASETS_STATUS="included (datasets.tar.gz)"

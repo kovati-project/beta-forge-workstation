@@ -9,6 +9,8 @@
 #    with <volume-name> swapped for a second throwaway volume, which is in use and
 #    holds other data: that has to be copied aside and must not stay mixed in
 # 4. diffs content and metadata of both volumes
+# 5. stops (TERM, INT) and kills a backup of a volume with much random data half way:
+#    a stop ends the container at once, and no half archive ever has the final name
 #
 # Scope: this proves that tar-volume archives and the MANIFEST restore commands
 # round-trip content and metadata. It deliberately bypasses (BACKUP_ONLY_VOLUMES)
@@ -18,7 +20,8 @@
 # restores the other archive kinds (service dirs, volume copies, a dump, host
 # directories, docker-env) with their MANIFEST steps.
 #
-# Only resources this script creates (brc-test-<random> volumes and container, one mktemp dir)
+# Only resources this script creates (brc-test-<random> volumes and container, the
+# ai-backup-brc-test-<random> containers of backup.sh, one mktemp dir)
 # are ever touched; everything is removed by an EXIT trap. Needs docker + alpine.
 # Usage: bash scripts/tests/test-backup-restore-cycle.sh
 set -Eeuo pipefail
@@ -33,6 +36,7 @@ docker info >/dev/null 2>&1 || { echo "ERROR: docker daemon not reachable" >&2; 
 RAND="$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 SRC_VOL="brc-test-src-$RAND"
 DST_VOL="brc-test-dst-$RAND"
+BIG_VOL="brc-test-big-$RAND"
 USER_CTR="brc-test-user-$RAND"   # uses $DST_VOL when the restore starts
 WORK=""
 CREATED_VOLS=()
@@ -46,9 +50,10 @@ cleanup() {
     if docker container inspect "$USER_CTR" >/dev/null 2>&1; then
         docker rm -f "$USER_CTR" >/dev/null 2>&1 || echo "WARN: could not remove $USER_CTR" >&2
     fi
+    docker ps -aq --filter "name=^/ai-backup-$BIG_VOL-" | xargs -r docker rm -f >/dev/null 2>&1 || true
     for v in ${CREATED_VOLS[@]+"${CREATED_VOLS[@]}"}; do
         case "$v" in
-            "$SRC_VOL"|"$DST_VOL") docker volume rm -f "$v" >/dev/null 2>&1 || echo "WARN: could not remove $v" >&2 ;;
+            "$SRC_VOL"|"$DST_VOL"|"$BIG_VOL") docker volume rm -f "$v" >/dev/null 2>&1 || echo "WARN: could not remove $v" >&2 ;;
             *) echo "REFUSING to remove unexpected volume: $v" >&2 ;;
         esac
     done
@@ -66,7 +71,7 @@ fail() { echo "FAIL: $*" >&2; FAIL=1; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 # Refuse to run if either name already exists (never adopt a pre-existing volume)
-for v in "$SRC_VOL" "$DST_VOL"; do
+for v in "$SRC_VOL" "$DST_VOL" "$BIG_VOL"; do
     if docker volume inspect "$v" >/dev/null 2>&1; then
         die "volume $v already exists; refusing to touch it"
     fi
@@ -193,6 +198,48 @@ grep -q '^\./link-abs|symbolic link|.*->/etc/passwd$' "$WORK/dst.snap" || fail "
 grep -q '^\./dangling|symbolic link|.*->nowhere$' "$WORK/dst.snap" || fail "dangling symlink not restored"
 grep -q '^\./odd.txt|regular[a-z ]*file|640:1234:5678:' "$WORK/dst.snap" || fail "mode/ownership of odd.txt not restored"
 grep -q '^\./a/b|directory|1777:' "$WORK/dst.snap" || fail "sticky directory mode not restored"
+
+echo "== 5. stop a backup of $BIG_VOL half way"
+CREATED_VOLS+=("$BIG_VOL")
+docker volume create "$BIG_VOL" >/dev/null
+docker run --rm -v "$BIG_VOL":/v "$IMAGE" dd if=/dev/urandom of=/v/random bs=1M count=600 2>/dev/null
+containers() { docker ps -aq --filter "name=^/ai-backup-$BIG_VOL-"; }
+# python3: a background job of this script ignores INT, and Ctrl-C has to be tried too
+AS_FOREGROUND='import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp("bash", ["bash"] + sys.argv[1:])'
+for signal in TERM INT KILL; do
+    mkdir "$WORK/stop-$signal"
+    DATA_ROOT="$WORK/data" BACKUP_ROOT="$WORK/stop-$signal" BACKUP_MIN_FREE_GB=0 \
+        BACKUP_TEST_HOOK=brc-test BACKUP_ONLY_VOLUMES="$BIG_VOL" \
+        python3 -c "$AS_FOREGROUND" "$BACKUP_SH" volumes > "$WORK/stop-$signal.log" 2>&1 &
+    pid=$!
+    partial=""
+    for _ in $(seq 300); do     # until the archive has some content
+        partial=$(find "$WORK/stop-$signal" -name "$BIG_VOL.tar.gz*" -size +1000k)
+        [ -z "$partial" ] && kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    [ -n "$partial" ] || { cat "$WORK/stop-$signal.log" >&2; die "the backup never got half way"; }
+    [ "${partial%.partial}" != "$partial" ] || fail "$signal: the half archive has the final name"
+    run=$(dirname "$partial")
+    began=$SECONDS
+    kill "-$signal" "$pid"
+    rc=0; wait "$pid" 2>/dev/null || rc=$?
+    took=$((SECONDS - began))
+    echo "  $signal: exit $rc after $took s"
+    [ ! -e "$run/$BIG_VOL.tar.gz" ] || fail "$signal: there is an archive under its final name"
+    if [ "$signal" = KILL ]; then
+        # The container outlives the script. Whatever it writes stays a .partial
+        while [ -n "$(docker ps -q --filter "name=^/ai-backup-$BIG_VOL-")" ]; do sleep 1; done
+        [ ! -e "$run/$BIG_VOL.tar.gz" ] || fail "KILL: the archive got its final name afterwards"
+        [ ! -e "$run/MANIFEST.txt" ] || fail "KILL: there is a manifest"
+        continue
+    fi
+    [ "$rc" -eq "$([ "$signal" = INT ] && echo 130 || echo 143)" ] || fail "$signal: exit code $rc"
+    [ "$took" -lt 15 ] || fail "$signal: it took $took s to stop"
+    [ -z "$(containers)" ] || fail "$signal: the container is still there"
+    [ ! -e "$partial" ] || fail "$signal: the half archive is still there"
+    grep -qx "aborted" "$run/MANIFEST.txt" || fail "$signal: the manifest does not say that the run was aborted"
+done
 
 if [ "$FAIL" -ne 0 ]; then
     echo "RESULT: FAIL" >&2

@@ -82,7 +82,8 @@ ls -l "$B"/*/vllm-models.tar.gz "$B"/*/datasets.tar.gz
 ```
 
 A `FAILED` run can still be useful: its `## FAILED` section names what is missing (with only
-`minio-sync` there, all local files are there). `STOPPED-AT-THE-END` means the run did not get past the
+`minio-sync` there, all local files are there). With `aborted` there, the run was stopped half way: its
+`## Not reached` section lists what it had not started on, so that is missing too. `STOPPED-AT-THE-END` means the run did not get past the
 datasets archive or its copy to MinIO: `datasets.tar.gz` may be missing (a `datasets.tar.gz.partial`
 is unfinished, do not use it), the other files in the folder were finished. `INCOMPLETE` means the
 manifest itself is cut off: take another run. `vllm-models.tar.gz` is only in a `Mode: models`
