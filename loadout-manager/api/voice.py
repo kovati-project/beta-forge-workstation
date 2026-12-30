@@ -108,6 +108,57 @@ def _json_object(name: str, resp: httpx.Response) -> dict:
     return body
 
 
+_MEDIA_TYPE_RE = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,40}/[A-Za-z0-9!#$&^_.+-]{1,60}")
+
+
+def _media_type(resp: httpx.Response) -> str:
+    """The answer's media type without parameters, for a message: only when it
+    is a plain type/subtype token, else a fixed text (the header is not echoed)."""
+    value = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if not value:
+        return "no content type"
+    return value if _MEDIA_TYPE_RE.fullmatch(value) else "an unrecognised content type"
+
+
+# piper-openai sends WAV as audio/wav (docker/piper-openai/piper_openai.py);
+# the other names are the ones in use for the same format.
+_WAV_TYPES = ("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")
+
+
+def _is_wav(resp: httpx.Response) -> bool:
+    """True when a 200 answer is WAV audio: a WAV content type (or none) and a
+    RIFF/WAVE header. A proxy or captive page answering 200 with HTML is not."""
+    media = resp.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    body = resp.content
+    return (media in _WAV_TYPES + ("",)
+            and len(body) >= 12 and body[:4] == b"RIFF" and body[8:12] == b"WAVE")
+
+
+def _health_problem(name: str, resp: httpx.Response) -> Optional[str]:
+    """None when a 200 from GET /health is that service's own answer, else why not.
+
+    piper-openai answers {"status": "ok"} (application/json). faster-whisper-server
+    v0.5.0 answers the text "OK"; a JSON {"status"|"message": "ok"} is taken too.
+    Anything else (an HTML page from a proxy, an empty answer, other JSON) is some
+    other server on that address, not a working service."""
+    text = resp.text.strip()
+    if name == "whisper" and text.lower() == "ok":
+        return None
+    try:
+        body = resp.json()
+    except (ValueError, RecursionError):
+        body = None
+    if isinstance(body, dict):
+        keys = ("status",) if name == "piper" else ("status", "message")
+        if any(isinstance(body.get(k), str) and body[k].lower() == "ok" for k in keys):
+            return None
+    # Not the body: it can name internal hosts.
+    logger.error("%s /health answered 200 with an unexpected response (%s, %d bytes)",
+                 name, resp.headers.get("content-type", "no content type"), len(resp.content))
+    what = "an empty answer" if not resp.content else _media_type(resp)
+    return f"error: /health answered 200 with an unexpected response ({what})"
+
+
 def _unreachable(name: str, e: Exception) -> HTTPException:
     logger.error("%s unreachable: %s", name, str(e) or type(e).__name__, exc_info=e)
     return HTTPException(status_code=502, detail=f"{name} unreachable")
@@ -141,7 +192,10 @@ async def get_voice_status():
                 continue
             try:
                 resp = await client.get(f"{url}/health")
-                results[name] = "ready" if resp.status_code == 200 else f"error: HTTP {resp.status_code}"
+                if resp.status_code != 200:
+                    results[name] = f"error: HTTP {resp.status_code}"
+                else:
+                    results[name] = _health_problem(name, resp) or "ready"
             except Exception as e:
                 logger.error("%s health check failed: %s", name, str(e) or type(e).__name__, exc_info=True)
                 results[name] = "error: unreachable"
@@ -221,9 +275,17 @@ async def synthesize_speech(req: SynthesizeRequest):
 
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Piper", resp))
+    if not _is_wav(resp):
+        # Not the body: it is no audio, and a page can name internal hosts.
+        logger.error("Piper answered 200 with something that is not WAV audio (%s, %d bytes)",
+                     resp.headers.get("content-type", "no content type"), len(resp.content))
+        what = "an empty answer" if not resp.content else _media_type(resp)
+        raise HTTPException(status_code=502, detail=(
+            f"Piper returned a response that is not WAV audio ({what}); "
+            "check that PIPER_URL points at the piper-openai adapter"))
     return Response(
         content=resp.content,
-        media_type=resp.headers.get("content-type", "audio/wav"),
+        media_type="audio/wav",
         headers={"Content-Disposition": "attachment; filename=speech.wav"},
     )
 

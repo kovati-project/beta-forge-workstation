@@ -135,7 +135,7 @@ def voice(api, lm, monkeypatch):
     def handler(request):
         if request.url.path.endswith("/transcriptions"):
             return httpx.Response(200, json={"text": "ok"})
-        return httpx.Response(200, content=b"RIFF")
+        return httpx.Response(200, content=b"RIFF\x24\x00\x00\x00WAVEfmt ", headers={"content-type": "audio/wav"})
 
     seen = _upstream(monkeypatch, mod, handler)
     return SimpleNamespace(client=api.client, seen=seen)
