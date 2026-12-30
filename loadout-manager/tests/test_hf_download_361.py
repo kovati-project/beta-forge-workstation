@@ -14,6 +14,7 @@ import shutil
 import sys
 import threading
 import types
+from pathlib import Path
 
 import httpx
 import huggingface_hub.errors
@@ -606,15 +607,103 @@ def test_a_cancel_while_listing_leaves_no_folder(dl):
     _nothing_left(dl)
 
 
+def _put_in(d, what):
+    if what == "empty file":
+        (d / "mine.txt").write_bytes(b"")
+    elif what == "empty subfolder":
+        (d / "mine").mkdir()
+    else:                                           # a link
+        (d / "mine").symlink_to(d.parent, target_is_directory=True)
+
+
+@pytest.mark.parametrize("what", ["empty file", "empty subfolder", "link"])
+def test_a_cancel_before_the_first_byte_keeps_what_was_put_in_the_folder(dl, what, request):
+    """(models-follow-ups) It was removed with the folder: only the download's
+    own files go. #951 holds: the folder stays an unfinished download."""
+    if what == "link":
+        request.getfixturevalue("symlinks")
+    run = _start(dl)
+    model = dl.vllm / "qwen3"
+
+    def hook(path, i):
+        if path == "config.json" and i == 0:
+            _put_in(model, what)
+            dl.client.post("/api/models/vllm/download/cancel")
+    dl.server.hook = hook
+    run()
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert s["folder_note"] == dl.models.LEFT_OTHER_FILES.format(name="qwen3")
+    assert "did not write" in dl.activity.activity_log[0]["detail"]
+    # The download's own empty partial file and the record went; the marker is back.
+    assert sorted(p.name for p in model.iterdir()) == sorted(
+        [dl.models.DOWNLOADING_MARKER, "mine.txt" if what == "empty file" else "mine"])
+    assert _local(dl)["incomplete"] == ["qwen3"]
+
+
+def test_a_cancel_before_the_first_byte_removes_its_own_subfolders(dl, monkeypatch):
+    files = {"tokenizer/vocab.json": CONFIG, "config.json": CONFIG}
+    dl.server.files = dict(files)
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files, lfs=()))
+    run = _start(dl)
+    _cancel_at(dl, "tokenizer/vocab.json", 0)
+    run()
+    assert _status(dl)["folder_note"] is None
+    _nothing_left(dl)
+
+
+def test_a_file_copied_in_while_the_folder_is_removed_is_kept(dl, monkeypatch):
+    """Between the check (nothing downloaded) and the removal: only the
+    download's own files are removed, then the folder with rmdir."""
+    model = dl.vllm / "qwen3"
+    real = hf_download.forget_record
+
+    def copy_in(d):
+        (model / "copied.safetensors").write_bytes(b"x" * 10)
+        real(d)
+    monkeypatch.setattr(hf_download, "forget_record", copy_in)
+    run = _start(dl)
+    _cancel_at(dl, "config.json", 0)
+    run()
+    assert (model / "copied.safetensors").read_bytes() == b"x" * 10
+    assert (model / dl.models.DOWNLOADING_MARKER).read_text() == REPO + "\n"
+    assert not (model / "config.json.incomplete").exists()
+    s = _status(dl)
+    assert s["unfinished"] is True and s["folder_note"], s
+    local = _local(dl)
+    assert local["incomplete"] == ["qwen3"] and local["models"] == [] and local["not_ready"] == []
+
+
+def test_a_folder_whose_rmdir_fails_gets_its_marker_back(dl, monkeypatch, caplog):
+    model = dl.vllm / "qwen3"
+    real = Path.rmdir
+
+    def rmdir(self):
+        if self == model:
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+    monkeypatch.setattr(Path, "rmdir", rmdir)
+    run = _start(dl)
+    _cancel_at(dl, "config.json", 0)
+    run()
+    s = _status(dl)
+    assert s["unfinished"] is True
+    assert s["folder_note"] == dl.models.LEFT_NOT_REMOVED.format(name="qwen3")
+    assert sorted(p.name for p in model.iterdir()) == [dl.models.DOWNLOADING_MARKER]
+    assert _local(dl)["incomplete"] == ["qwen3"]
+    assert "could not be removed" in caplog.text
+
+
 def test_an_empty_folder_that_cannot_be_removed_stays_listed(dl, monkeypatch, caplog):
-    def denied(path):
+    def denied(path, *args):
         raise PermissionError(13, "Permission denied", str(path))
-    monkeypatch.setattr(dl.models, "_delete_partial", denied)
+    monkeypatch.setattr(dl.models, "_remove_new_folder", denied)
     run = _start(dl)
     _cancel_at(dl, "config.json", 0)
     run()
     s = _status(dl)
     assert s["status"] == "cancelled" and s["unfinished"] is True and s["kept_bytes"] == 0, s
+    assert s["folder_note"] == dl.models.LEFT_NOT_REMOVED.format(name="qwen3")
     assert _local(dl)["incomplete"] == ["qwen3"]
     assert "could not be removed" in caplog.text
 
