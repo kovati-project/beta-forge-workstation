@@ -61,7 +61,7 @@ from api import restart_busy
 from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
-from api.activity import log_event
+from api.activity import activity_log, log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
 # environment; hand it this module rather than let it import one by name.
@@ -2031,6 +2031,11 @@ def render_metrics() -> str:
            [] if _scheduled_switch_last_failure is None
            else [({}, _scheduled_switch_last_failure)])
 
+    metric("loadout_schedule_file_usable",
+           "0 while the schedule file cannot be used, so no scheduled switch runs "
+           "(alert ScheduleFileUnusable), else 1.",
+           [({}, int(not _schedule_unreadable))])
+
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
     metric("loadout_backup_data_available",
@@ -2250,22 +2255,44 @@ def _is_schedule_entry(entry) -> bool:
     return True
 
 
+_SCHEDULE_UNUSABLE = "the switch schedule file cannot be used"
+
+
+def _schedule_trouble_reported() -> bool:
+    """Has the Activity feed been told the file is unusable, and not since that
+    it is usable again? The feed outlives restarts, so a restart loop adds nothing."""
+    last = next((e["detail"] for e in list(activity_log) if e["type"] == "loadout"
+                 and e["detail"].startswith("the switch schedule file ")), "")
+    return _schedule_unreadable or last.startswith(_SCHEDULE_UNUSABLE)
+
+
 def load_schedule() -> None:
     """Read the schedule file, all of it or nothing: with one entry unusable,
     running the others could leave the wrong loadout up."""
     global schedule, _schedule_unreadable
+    why = "it cannot be read"           # for the Activity feed: no path, no content
     try:
         raw = SCHEDULE_PATH.read_bytes()
+        why = "it is not a list of schedule entries"
         if not raw.strip():
             logger.warning("The schedule file %s is empty: no switch is scheduled", SCHEDULE_PATH)
         loaded = json.loads(raw) if raw.strip() else []
-        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+        if not isinstance(loaded, list):
             raise ValueError("not a list of schedule entries")
+        for number, entry in enumerate(loaded, 1):
+            why = f"entry number {number} cannot be used"
+            if not _is_schedule_entry(entry):
+                raise ValueError("not a schedule entry")
     except FileNotFoundError:
+        if _schedule_trouble_reported():
+            log_event("loadout", "the switch schedule file is gone: no switch is scheduled")
         _schedule_unreadable = False
         return
     except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        if not _schedule_trouble_reported():
+            log_event("loadout", f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs "
+                      "until it is fixed, and it is not changed")
         _schedule_unreadable = True
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
@@ -2301,6 +2328,13 @@ def load_schedule() -> None:
         except Exception as e:
             logger.warning(f"Could not persist schedule: {e}")
         _count_interrupted_runs(interrupted)
+    if _schedule_trouble_reported():
+        log_event("loadout", "the switch schedule file can be used again: "
+                  f"{len(loaded)} scheduled switch(es) loaded")
+    # The app writes "[]" for no entries: an empty file was emptied by something else.
+    if not raw.strip() and schedule_missed.entries_last_seen(SCHEDULE_PATH):
+        log_event("loadout", "the switch schedule file is empty, although switches were "
+                  "scheduled: none runs now; add them again or restore the file")
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")

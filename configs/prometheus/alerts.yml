@@ -612,6 +612,17 @@ groups:
           description: "A scheduled loadout switch failed, was refused or was interrupted in the last 12 hours, so the loadout it should have started may not be running. The alert stays up for 12 hours after the last failure, even if a later switch succeeded. GET /schedule on loadout-manager says which entry and why."
           runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#scheduledswitchfailed"
 
+      - alert: ScheduleFileUnusable
+        expr: loadout_schedule_file_usable == 0
+        for: 5m
+        labels:
+          severity: warning
+          component: schedule
+        annotations:
+          summary: "No scheduled loadout switch can run"
+          description: "loadout-manager cannot use its schedule file, so no scheduled loadout switch runs until the file is fixed. The Activity feed says what is wrong with it."
+          runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#schedulefileunusable"
+
   # A switch or Stop that a restart of loadout-manager cut off
   # (api/switch_recovery.py). The gauge stays 1 until the next successful switch or
   # a Stop, over further restarts too: after such a restart no loadout may be
