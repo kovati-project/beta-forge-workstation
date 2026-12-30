@@ -26,7 +26,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     escalations INTEGER NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     outcome TEXT,                   -- reason the run ended
-    report TEXT                     -- final summary + changed files + diffs
+    report TEXT,                    -- final summary + changed files + diffs
+    unreviewed_since REAL,          -- start of the first review that failed since one worked
+    paused_since REAL,              -- the agent is held until a review works
+    paused_total REAL NOT NULL DEFAULT 0  -- seconds of earlier pauses: not run time
 );
 CREATE TABLE IF NOT EXISTS decisions (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -54,7 +57,8 @@ CREATE TABLE IF NOT EXISTS meta (
 BUSY_TIMEOUT = 0.5
 
 TASK_FIELDS = {"status", "started", "conversations", "conversation", "last_event_id", "escalated", "reviews",
-               "steers", "escalations", "notes", "outcome", "report"}
+               "steers", "escalations", "notes", "outcome", "report",
+               "unreviewed_since", "paused_since", "paused_total"}
 
 
 class Store:
@@ -68,8 +72,11 @@ class Store:
         with self._lock:
             self._db.executescript(SCHEMA)
             cols = {r[1] for r in self._db.execute("PRAGMA table_info(tasks)")}
-            if "started" not in cols:  # databases from before #276
-                self._db.execute("ALTER TABLE tasks ADD COLUMN started REAL")
+            for name, kind in (("started", "REAL"),  # databases from before #276
+                               ("unreviewed_since", "REAL"), ("paused_since", "REAL"),
+                               ("paused_total", "REAL NOT NULL DEFAULT 0")):
+                if name not in cols:
+                    self._db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {kind}")
             self._db.commit()
             self._db.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT * 1000)}")
 

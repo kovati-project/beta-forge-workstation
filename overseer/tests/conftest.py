@@ -24,6 +24,7 @@ def make_config(**over) -> Config:
         escalation_llm_model="bedrock/anthropic.claude-opus-5-5", local_llm_api_key="local-llm",
         poll_seconds=15, review_seconds=180, idle_review_seconds=600, max_runtime_minutes=120,
         max_reviews=40, max_steers=8, max_escalations=1, digest_chars=24000,
+        max_unreviewed_minutes=15, max_pause_minutes=45,
     )
     base.update(over)
     return Config(**base)
@@ -69,6 +70,9 @@ class FakeOpenHands:
         self.message_errors = 0  # the next N send_message calls raise
         self.fail_settings = 0  # the next N save_settings calls raise
         self.changes = [{"status": "A", "path": "hello.py"}]
+        self.pauses: list[str] = []
+        self.paused: set[str] = set()  # no scripted batch is served while paused
+        self.pause_works = True
         self._ids = itertools.count(1)
 
     async def create_conversation(self, message, instructions=None, repository=None, branch=None):
@@ -98,7 +102,7 @@ class FakeOpenHands:
             self.event_errors -= 1
             raise httpx.ConnectError("OpenHands is restarting")
         script = self.scripts.get(cid, [])
-        if script:
+        if script and cid not in self.paused:
             self.served[cid].extend(script.pop(0))
         return [e for e in self.served[cid] if e["id"] > after_id]
 
@@ -107,6 +111,20 @@ class FakeOpenHands:
             self.message_errors -= 1
             raise httpx.ConnectError("OpenHands is restarting")
         self.messages.append((cid, text))
+        if cid in self.paused:  # a message makes a paused agent go on
+            self.paused.discard(cid)
+            self._emit(cid, "running")
+
+    async def pause(self, cid):
+        self.pauses.append(cid)
+        if self.pause_works:
+            self.paused.add(cid)
+            self._emit(cid, "paused")
+
+    def _emit(self, cid, agent_state):
+        """A state event between the scripted ones: scripts leave gaps in their ids."""
+        last = max((e["id"] for e in self.served[cid]), default=0)
+        self.served[cid].append(state(last + 1, agent_state))
 
     async def stop(self, cid):
         self.stopped.append(cid)
@@ -139,8 +157,15 @@ class FakeSupervisor:
     def __init__(self, decisions):
         self.decisions = list(decisions)
         self.reviews = []
+        self.probes = 0
+        self.probe_errors: list[Exception] = []  # raised by the next probes
 
-    def review(self, review, state):
+    async def probe(self):
+        self.probes += 1
+        if self.probe_errors:
+            raise self.probe_errors.pop(0)
+
+    async def review(self, review, state):
         self.reviews.append(review)
         d = self.decisions.pop(0)
         if isinstance(d, Exception):

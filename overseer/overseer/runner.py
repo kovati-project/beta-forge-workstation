@@ -10,6 +10,7 @@ import logging
 import sqlite3
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from typing import Callable
 
@@ -17,11 +18,11 @@ import httpx
 from anthropic import BetaFallbackState
 
 from .config import Config
-from .digest import (IDLE_STATES, Signals, mask_private_keys, one_line, redact, render, scan,
+from .digest import (IDLE_STATES, Signals, is_pause, mask_private_keys, one_line, redact, render, scan,
                      visible)
 from .openhands import UnusableAnswer
 from .store import Store
-from .supervisor import Decision, ReviewInput
+from .supervisor import REVIEW_TIMEOUT, Decision, ModelRefused, ModelUnreachable, ReviewInput
 
 log = logging.getLogger("overseer")
 
@@ -33,8 +34,15 @@ AGENT_INSTRUCTIONS = (
     "how you verified it."
 )
 NUDGE = "You have not finished the task yet. Continue working on it."
-MAX_SUPERVISOR_FAILURES = 3
+MAX_SUPERVISOR_FAILURES = 3   # refused or unusable reviews in a row
 SUPERVISOR_RETRY_SECONDS = 60  # times the failure count: 60 s, then 120 s
+# While the model cannot be reached: minutes before the next try, doubling up to this.
+UNREACHABLE_RETRY_MAX = 10
+# A pause is queued behind the step the agent is in, which can be a long model call:
+# the conversation is stopped if it is not reported after this long, and two polls.
+PAUSE_CONFIRM_SECONDS = 180
+RESUME = "The review is done. Go on with your task."
+NOT_PAUSED = "the agent did not pause, and it cannot be reviewed"
 START_TIMEOUT = 180  # seconds for a new conversation to reach RUNNING
 # OpenHands errors (timeouts, restarts, 5xx) while watching: back off, and fail
 # the task only after this many polls in a row have failed.
@@ -67,6 +75,9 @@ UNSTOPPED_KEY = "unstopped_conversations"
 # settled: see settle_start.
 START_KEY = "unanswered_start"
 START_APPEARS = 60  # seconds after the request in which such a conversation gets listed
+# How the last request to the reviewing model failed ("unreachable" or "refused"): a
+# queued task then asks the model something small before it starts.
+MODEL_KEY = "model_down"
 
 
 class StopRequested(Exception):
@@ -75,6 +86,10 @@ class StopRequested(Exception):
 
 class StaleDecision(Exception):
     """A decision that does not match what its reviewer can have seen."""
+
+
+class TaskPaused(Exception):
+    """A message that would wake an agent that is held until it is reviewed."""
 
 
 class StartUnsettled(httpx.HTTPError):
@@ -91,6 +106,16 @@ def is_transient(e: BaseException) -> bool:
         code = e.response.status_code
         return code >= 500 or code == 429
     return False
+
+
+@dataclass
+class Review:
+    """A review that is out: the call to the model and what its answer covers."""
+    call: asyncio.Task
+    upto: int      # the last event the model was shown
+    now: float     # of the poll that asked, from which the timing counts
+    waited: float  # Overseer.db_waited then
+    started: float
 
 
 def cause(e: BaseException) -> str:
@@ -125,6 +150,9 @@ class Overseer:
         self.unrecorded = False  # the end of a task was lost to a damaged database
         self.saving = asyncio.Lock()  # one change of OpenHands' settings at a time
         self.unrestored: dict | None = None  # a swap whose local settings are not back yet
+        self.model_down: str | None = None  # MODEL_KEY
+        self.model_tries = 0       # failed requests in a row
+        self.model_retry_at = 0.0  # when a queued task asks again
 
     async def db(self, call, *args, **kw):
         """A database call of a runner or a background loop, waiting out a database that
@@ -179,6 +207,7 @@ class Overseer:
             self.recover_settings_later()
         if self.store.get_meta(UNSTOPPED_KEY) or self.store.get_meta(START_KEY):
             self.stop_leftovers_later()
+        self.model_down = self.store.get_meta(MODEL_KEY)
         tasks = self.store.tasks_with_status("queued", "running")
         # Running tasks (they own a live conversation) go to the front of the queue.
         for t in sorted(tasks, key=lambda t: t["status"] != "running"):
@@ -187,6 +216,7 @@ class Overseer:
             if t["status"] == "running":
                 run = self.runs[t["id"]]
                 run.live, run.started = t["conversation"], run._started(t)
+                run._load(t)
 
     def _start(self, tid: str) -> None:
         run = TaskRun(self, tid)
@@ -216,10 +246,13 @@ class Overseer:
         t = self.store.task(tid)
         if not t or t["status"] != "running" or not t["conversation"]:
             return False
+        run = self.runs.get(tid)
+        if t["paused_since"] is not None or (run and run.paused_since is not None):
+            raise TaskPaused("the task is paused until it is reviewed: a message would wake the agent. "
+                             "Send it as a steer decision, or wait")
         if self.db_waiting or not self.store.writable():
             raise sqlite3.OperationalError("not sent: it could not be recorded")
         await self.oh.send_message(t["conversation"], text)
-        run = self.runs.get(tid)
         if run:  # the agent's idle state is stale until it picks the message up
             run.grace_until = self.clock() + run.grace_seconds()
         record = partial(self.store.add_decision, tid, t["conversation"], "operator", "steer", message=text)
@@ -435,7 +468,30 @@ class Overseer:
             out.append("OpenHands' local model settings are not restored after an escalation")
         if unstopped:
             out.append("a conversation of an ended task could not be stopped")
+        if self.supervisor and self.model_down == "refused":
+            out.append("the reviewing model refuses the request (check its key and model access)")
+        elif self.supervisor and self.model_down:
+            out.append("the reviewing model cannot be reached")
+        runs = [r for r in self.runs.values() if not r.ended]
+        if any(r.paused_since is not None for r in runs):
+            out.append("a task is paused until the reviewing model answers")
+        if any(r.waiting_for_model for r in runs):
+            out.append("queued tasks wait for the reviewing model")
         return out
+
+    async def model_answered(self) -> None:
+        self.model_tries = 0
+        if self.model_down:
+            self.model_down = None
+            log.info("the reviewing model answers again")
+            await self.db(self.store.delete_meta, MODEL_KEY)
+
+    async def model_failed(self, kind: str) -> None:
+        self.model_tries += 1
+        self.model_retry_at = self.clock() + retry_seconds(self.model_tries)
+        if self.model_down != kind:
+            self.model_down = kind
+            await self.db(self.store.set_meta, MODEL_KEY, kind)
 
     async def decide(self, tid: str, action: str, reason: str, message: str = "",
                      notes: str = "", cursor: str | None = None) -> bool | None:
@@ -473,12 +529,18 @@ class Overseer:
         """Cancel the runners and wait for them: one that is starting a conversation
         still has to stop it, which needs the HTTP client the caller closes next."""
         tasks = [run.handle for run in self.runs.values() if run.handle]
+        tasks += [run.review.call for run in self.runs.values() if run.review]
         tasks = [t for t in (*tasks, self._recovery, self._cleanup, self._guard, *self._late)
                  if t and not t.done()]
         for t in tasks:
             t.cancel()
         if tasks:
             await asyncio.wait(tasks, timeout=SHUTDOWN_SECONDS)
+
+
+def retry_seconds(tries: int) -> float:
+    """Before asking an unreachable model again: 1, 2, 4, 8, then every 10 minutes."""
+    return 60 * min(2 ** min(tries - 1, 10), UNREACHABLE_RETRY_MAX)
 
 
 class TaskRun:
@@ -508,8 +570,24 @@ class TaskRun:
         # `pending` from the conversation's events before its first poll.
         self.seen_id = -1
         self.rebuild = False
-        self.failures = 0     # supervisor failures in a row
+        self.failures = 0     # refused or unusable reviews in a row
+        self.unreachable = 0  # tries in a row that did not reach the model
+        self.review: Review | None = None
+        self.waiting_for_model = False
+        # As in the store: see Store's columns of the same names.
+        self.unreviewed_since: float | None = None
+        # When the last review that got an answer was asked for (at first: the watch began).
+        self.reviewed_at: float | None = None
+        self.paused_since: float | None = None
+        self.paused_total = 0.0
+        # Of the pause that is under way:
+        self.pause_recorded = False  # it is in the store
+        self.pause_sent = False      # OpenHands was asked to pause the agent
+        self.pause_asked: float | None = None  # ... and has not reported it since then
+        self.pause_polls = 0
+        self.pause_report: str | None = None  # made by the guard before it stopped the agent
         self.oh_errors = 0    # OpenHands errors in a row
+        self.undelivered = 0  # reviews in a row whose decision could not be carried out
         self.reviewed_state: str | None = None
         self.last_review = self.last_activity = 0.0
         # After a message to the agent, its state flips back to running a few
@@ -532,7 +610,9 @@ class TaskRun:
                 # still starting when it died. _create_once stops it.
                 queued = t["status"] == "queued"
                 self.started = self._started(t)
-                if not t["started"] and queued:  # queue time doesn't count against limits
+                self._load(t)
+                waited = queued and await self._await_model(t)
+                if queued and (waited or not t["started"]):  # queue time doesn't count against limits
                     def begin():
                         self.started = self.ov.clock()
                         self.store.update(self.tid, started=self.started)
@@ -550,10 +630,61 @@ class TaskRun:
             except asyncio.CancelledError:
                 raise
             except StopRequested:
-                await self._end_stopped()
+                async with self.busy:  # not beside an operator's decision
+                    if not self.ended:
+                        await self._end_stopped()
             except Exception as e:  # noqa: BLE001 - a runner must always record why it ended
                 log.exception("task %s failed", self.tid)
-                await self._end("failed", f"overseer error: {cause(e)}", source="limit", stop_conversation=True)
+                async with self.busy:
+                    if not self.ended:
+                        await self._end("failed", f"overseer error: {cause(e)}", source="limit",
+                                        stop_conversation=True)
+            finally:
+                if self.review:  # a shutdown: close the connection
+                    self.review.call.cancel()
+
+    def _load(self, t: dict) -> None:
+        self.unreviewed_since = t["unreviewed_since"]
+        self.paused_since, self.paused_total = t["paused_since"], t["paused_total"]
+        self.pause_recorded = self.paused_since is not None
+
+    async def _await_model(self, t: dict) -> bool:
+        """Before a task starts: while the last request to the reviewing model failed,
+        ask it something small first. True if the task had to wait."""
+        ov, waited = self.ov, False
+        try:
+            while ov.supervisor and ov.model_down:
+                if not waited:
+                    waited = self.waiting_for_model = True
+                    log.info("task %s waits for the reviewing model", self.tid)
+                    if t["conversation"]:  # one a dying overseer left: not to work meanwhile
+                        await ov.db(ov.remember_unstopped, t["conversation"])
+                        await ov.db(self.store.update, self.tid, conversation=None)
+                        ov.stop_leftovers_later()
+                await self._sleep_unless_stopped(max(ov.model_retry_at - ov.clock(), 0))
+                await self._probe()
+        finally:
+            self.waiting_for_model = False
+        return waited
+
+    async def _probe(self) -> None:
+        call = asyncio.create_task(self.ov.supervisor.probe())
+        stop = asyncio.create_task(self.stop_event.wait())
+        try:
+            done, _ = await asyncio.wait({call, stop}, timeout=REVIEW_TIMEOUT,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if stop in done:
+                raise StopRequested()
+            if call not in done:
+                await self.ov.model_failed("unreachable")
+            elif isinstance(e := call.exception(), (ModelUnreachable, ModelRefused)):
+                log.warning("task %s: the reviewing model still fails: %s", self.tid, one_line(redact(e)))
+                await self.ov.model_failed("refused" if isinstance(e, ModelRefused) else "unreachable")
+            else:  # an answer, usable or not
+                await self.ov.model_answered()
+        finally:
+            call.cancel()
+            stop.cancel()
 
     async def _end_stopped(self) -> None:
         """End as stopped: by the operator, or by what stopped the agent while the
@@ -563,18 +694,64 @@ class TaskRun:
 
     async def stop_if_due(self) -> None:
         """For a run that may be waiting for the database: stop its conversation on the
-        operator's stop or at the runtime limit. The run records that once it can."""
+        operator's stop or at a limit, and pause it when it goes unreviewed. The run
+        records that once it can."""
         cid = self.live
         if self.ended or not cid or cid == self.stopped:
             return
         if not self.halted:
+            now = self.ov.clock()
             if self.stop_reason:
                 self.halted = (self.stop_reason, "operator")
-            elif self.ov.clock() - self.started > self.cfg.max_runtime_minutes * 60:
+            elif self._run_time(self.started, now) > self.cfg.max_runtime_minutes * 60:
                 self.halted = (f"runtime limit ({self.cfg.max_runtime_minutes} min)", "limit")
             else:
+                # Meanwhile no review is asked for and no answer applied. With no failed
+                # one to count from: the one that is out, or the last that was answered.
+                await self._pause_if_due(now, self.review.started if self.review else self.reviewed_at)
+                if reason := self._pause_spent(now):
+                    await self._halt_paused(cid, reason)
+                else:
+                    await self._check_pause_unseen(cid, now)
                 return
         await self._stop_once(cid)
+
+    async def _check_pause_unseen(self, cid: str, now: float) -> None:
+        """The run stands still and its pause is not confirmed: look here, and if the agent
+        did not pause, stop it."""
+        asked = self.pause_asked
+        if asked is None or now - asked < PAUSE_CONFIRM_SECONDS:
+            return
+        try:
+            new = await self.oh.events_since(cid, self.seen_id)
+            state = scan(new, Signals(agent_state=self.sig.agent_state)).agent_state
+        except httpx.HTTPError:
+            state = None  # in doubt it is stopped
+        if self.pause_asked != asked:  # the run got on meanwhile
+            return
+        if state in IDLE_STATES:
+            self.pause_asked = None  # it did pause
+            return
+        await self._halt_paused(cid, NOT_PAUSED)
+
+    async def _halt_paused(self, cid: str, reason: str) -> None:
+        """From the guard: stop a paused run that its runner cannot end now. The report is
+        made first, while the sandbox is there."""
+        self.halted = (reason, "limit")
+        self.pause_report = await self._pause_report(cid, reason)
+        await self._stop_once(cid)
+
+    def _pause_spent(self, now: float) -> str | None:
+        """Why a paused task is to be stopped, once its pause has lasted as long as it may."""
+        limit = self.cfg.max_pause_minutes
+        if self.paused_since is None or now - self.paused_since < limit * 60:
+            return None
+        return f"paused for {limit} min without a review"
+
+    def _run_time(self, started: float, now: float) -> float:
+        """Seconds that count against the runtime limit: pauses do not."""
+        pause = now - self.paused_since if self.paused_since is not None else 0
+        return now - started - self.paused_total - pause
 
     async def _stop_once(self, cid: str) -> bool:
         """_stop_quietly, unless it has already been stopped: the runner and the watch over
@@ -683,16 +860,24 @@ class TaskRun:
     async def _end(self, status: str, reason: str, source: str, stop_conversation: bool,
                    report: str | None = None) -> None:
         db = self.ov.db
+        if self.review:
+            self.review.call.cancel()
         try:
             # From memory where possible: the agent is stopped before the database is needed.
             cid = self.live or (await db(self.store.task, self.tid))["conversation"]
+            if self.paused_since is not None and report is None and cid:
+                # while the sandbox is there
+                report = self.pause_report or await self._pause_report(cid, reason)
             if stop_conversation and cid and not await self._stop_once(cid):
                 await db(self.ov.remember_unstopped, cid)
                 self.ov.stop_leftovers_later()
                 reason += "; its conversation could not be stopped yet, retrying"
+            await self._drop_review(f"the run ended ({status})")  # after the agent is stopped
+            paused = {} if self.paused_since is None else {
+                "paused_since": None, "paused_total": self.paused_total + self.ov.clock() - self.paused_since}
             recorded = (await db(self.store.task, self.tid))["conversation"]
             await db(self.store.add_decision, self.tid, recorded, source, "end", reason=f"{status}: {reason}")
-            await db(self.store.update, self.tid, status=status, outcome=reason, report=report)
+            await db(self.store.update, self.tid, status=status, outcome=reason, report=report, **paused)
         except sqlite3.OperationalError:  # passing, and waited out: raised only when cancelled
             raise
         except sqlite3.DatabaseError as e:  # a damaged file: waiting does not help
@@ -706,11 +891,11 @@ class TaskRun:
 
     async def _watch(self) -> None:
         cfg, ov = self.cfg, self.ov
-        self.last_review = self.last_activity = ov.clock()
+        self.last_review = self.last_activity = self.reviewed_at = ov.clock()
         delay = cfg.poll_seconds
 
         while True:
-            await ov.sleep(delay)
+            await self._nap(delay)
             if self.ended:  # an external decision ended the run
                 return
             try:
@@ -729,6 +914,22 @@ class TaskRun:
                             self.tid, self.oh_errors, MAX_OPENHANDS_ERRORS, delay, redact(repr(e)))
                 continue
             self.oh_errors, delay = 0, cfg.poll_seconds
+
+    async def _nap(self, seconds: float) -> None:
+        """Until the next poll. The answer to a review and a stop end it at once."""
+        review = self.review
+        call = review.call if review and not review.call.done() else None
+        if call:
+            await asyncio.sleep(0)  # the call starts before the clock moves on
+            if call.done() or self.review is not review:  # answered, or an operator decided meanwhile
+                return
+            seconds = max(min(seconds, review.started + REVIEW_TIMEOUT - self.ov.clock()), 0)
+        naps = [asyncio.ensure_future(self.ov.sleep(seconds)), asyncio.ensure_future(self.stop_event.wait())]
+        try:
+            await asyncio.wait([*naps, call] if call else naps, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for nap in naps:
+                nap.cancel()
 
     async def _rebuild(self, cid: str, reviewed_id: int, now: float) -> None:
         """A resumed run: replay the conversation's events. Those up to the last
@@ -756,8 +957,18 @@ class TaskRun:
         if new:
             scan(new, self.sig)
             self.pending.extend(new)
-            self.last_activity = now
+            if not all(map(is_pause, new)):
+                self.last_activity = now
             self.seen_id = new[-1]["id"]
+
+    def _shown(self) -> list[dict]:
+        """The unreviewed events as a reviewer gets them: during a pause, without it."""
+        if self.paused_since is None:
+            return self.pending
+        return [e for e in self.pending if not is_pause(e)]
+
+    def _did_more_than(self, upto: int) -> bool:
+        return visible([e for e in self.pending if e["id"] > upto and not is_pause(e)])
 
     def _state_at(self, event_id: int) -> str | None:
         """The agent's state as a reviewer who saw events up to `event_id` knows it."""
@@ -775,12 +986,39 @@ class TaskRun:
             await self._end_stopped()
             return True
 
-        await self._fetch(t, now)
+        # An answer is applied first: it covers what was shown, whatever has happened since.
+        if self.review and self.review.call.done():
+            return await self._collect(t)
+        if self.review and now - self.review.started >= REVIEW_TIMEOUT:
+            review = self.review
+            review.call.cancel()
+            await asyncio.wait({review.call}, timeout=5)  # closes the connection
+            if review.call.done() and not review.call.cancelled():
+                return await self._collect(t)
+            self.review = None
+            return await self._failed(review, ModelUnreachable(f"no answer within {REVIEW_TIMEOUT} s"))
 
-        if now - self._started(t) > cfg.max_runtime_minutes * 60:
+        try:
+            await self._fetch(t, now)
+        except httpx.HTTPError:
+            if self.pause_asked is None:
+                raise
+            self.pause_polls += 1  # a poll that cannot read the events does not report a pause
+            if not self._pause_overdue(now):
+                raise
+            return await self._end_paused("the agent could not be seen to pause")
+
+        if self.paused_since is not None and await self._hold(cid, now):
+            return True
+
+        if self._run_time(self._started(t), now) > cfg.max_runtime_minutes * 60:
             await self._end("stopped", f"runtime limit ({cfg.max_runtime_minutes} min)",
                             "limit", stop_conversation=True)
             return True
+
+        await self._pause_if_due(now)
+        if self.review:  # one is out already
+            return False
 
         idle = self.sig.agent_state in IDLE_STATES
         reasons = self._due(now, idle)
@@ -803,12 +1041,15 @@ class TaskRun:
             self.due_event.set()
             return False
 
+        state = self.sig.agent_state
+        if self.paused_since is not None and state == "paused":
+            state = "paused (by the overseer, while no review was possible; `continue` lets it go on)"
         review = ReviewInput(
             task=t["task"],
-            elapsed_minutes=(now - self._started(t)) / 60,
-            agent_state=self.sig.agent_state,
+            elapsed_minutes=self._run_time(self._started(t), now) / 60,
+            agent_state=state,
             notes=t["notes"],
-            log=render(self.pending, cfg.digest_chars),
+            log=render(self._shown(), cfg.digest_chars),
             changed_files=await self._changed_files(cid),
             steers_used=t["steers"],
             steers_left=max(cfg.max_steers - t["steers"], 0),
@@ -817,60 +1058,190 @@ class TaskRun:
             risky=list(self.sig.risky),
             error_streak=self.sig.error_streak,
         )
+        # Counted before it is asked for, so that one a restart cuts off counts too.
+        waited = ov.db_waited
+        await ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)
+        if self.stop_reason or self.halted:  # while that was being written
+            return False
+        now = self._unless_waited(now, waited)
+        call = asyncio.create_task(ov.supervisor.review(review, self.fallback_state), name=f"review-{self.tid}")
+        self.review = Review(call, self.seen_id, now, ov.db_waited, ov.clock())
+        return False
+
+    async def _collect(self, t: dict) -> bool:
+        """Apply the answer to the review that is out. Returns True when the run has ended."""
+        ov, review = self.ov, self.review
         try:
-            result = await self._review(review)
+            decision, usage = review.call.result()
         except Exception as e:  # noqa: BLE001 - SupervisorError, API, auth and network errors alike
+            self.review = None
+            return await self._failed(review, e)
+        if self.stop_reason or self.halted:
+            return False  # the next poll ends the run
+        if decision.action == "done":  # not if the agent went on during the review
+            await self._fetch(t, ov.clock())  # on an error the answer stays for the next poll
+        self.review = None
+        self.reviewed_at = review.started
+        self.failures = self.unreachable = 0
+        self.retry_after = 0.0
+        if self.unreviewed_since is not None:
+            self.unreviewed_since = None
+            await ov.db(self.store.update, self.tid, unreviewed_since=None)
+        await ov.model_answered()
+        if decision.action == "done" and self._did_more_than(review.upto):
+            await self._discard(decision, usage, "the agent did more during the review")
+            return False
+        now = self._unless_waited(review.now, review.waited)
+        try:
+            ended = await self._take(decision, usage, "supervisor", now, review.upto)
+        except httpx.HTTPError as e:
+            # Counted apart from oh_errors, which the polls until the next answer reset:
+            # else a decision that is never taken would be bought again and again.
+            self.undelivered += 1
+            if self.undelivered >= MAX_OPENHANDS_ERRORS:
+                raise RuntimeError(cause(e)) from e
+            self.retry_after = self.ov.clock() + min(self.cfg.poll_seconds * 2 ** self.undelivered,
+                                                     OPENHANDS_BACKOFF_MAX)
+            raise
+        self.undelivered = 0
+        return ended
+
+    async def _failed(self, review: Review, e: Exception) -> bool:
+        """A review gave no decision. Returns True when the run has ended."""
+        ov = self.ov
+        kind = ("unreachable" if isinstance(e, ModelUnreachable)
+                else "refused" if isinstance(e, ModelRefused) else "unusable")
+        waited = ov.db_waited
+        self.unreviewed_since = self.unreviewed_since or review.started
+        if kind == "unreachable":
+            self.unreachable += 1
+            self.retry_after = ov.clock() + retry_seconds(self.unreachable)
+        else:
             self.failures += 1
-            waited = ov.db_waited
-            await ov.db(self.store.add_decision, self.tid, cid, "error", "review_failed", reason=cause(e)[:500])
-            log.warning("task %s review failed (%d): %s", self.tid, self.failures, one_line(redact(e)))
+        await self._pause_if_due(ov.clock())  # before anything that may wait for the database
+        t = await ov.db(self.store.task, self.tid)
+        await ov.db(self.store.add_decision, self.tid, t["conversation"], "error", "review_failed",
+                    reason=cause(e)[:500])
+        refund = 1 if getattr(e, "free", False) else 0  # it did not cost anything
+        await ov.db(self.store.update, self.tid, reviews=t["reviews"] - refund,
+                    unreviewed_since=self.unreviewed_since)
+        if kind == "unusable":  # the model did answer
+            await ov.model_answered()
+        else:
+            await ov.model_failed(kind)
+        log.warning("task %s review failed (%s): %s", self.tid, kind, one_line(redact(e)))
+        if kind != "unreachable":
             if self.failures >= MAX_SUPERVISOR_FAILURES:
                 await self._end("failed", f"supervisor unavailable: {cause(e)}", "limit",
                                 stop_conversation=True)
                 return True
-            self.retry_after = self._unless_waited(now, waited) + SUPERVISOR_RETRY_SECONDS * self.failures
-            return False
-        if self.stop_reason or self.halted:
-            if result:
-                who = "by the operator " if self.stop_reason else ""
-                await self._discard(*result, f"stopped {who}during the review")
-            await self._end_stopped()
-            return True
-        self.failures = 0
-        decision, usage = result
-        upto = self.seen_id
-        if decision.action == "done":  # not if the agent went on during the review
-            await self._fetch(t, now)
-            if visible([e for e in self.pending if e["id"] > upto]):
-                await self._discard(decision, usage, "the agent did more during the review")
-                await ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)
-                return False
-        return await self._take(decision, usage, "supervisor", now, upto)
+            self.retry_after = self._unless_waited(review.now, waited) + SUPERVISOR_RETRY_SECONDS * self.failures
+        return False
 
-    async def _review(self, review: ReviewInput) -> tuple[Decision, dict] | None:
-        """Ask the supervisor, in a thread. None if the operator stops the task first."""
-        call = asyncio.ensure_future(asyncio.to_thread(self.ov.supervisor.review, review, self.fallback_state))
-        stop = asyncio.ensure_future(self.stop_event.wait())
-        try:
-            await asyncio.wait({call, stop}, return_when=asyncio.FIRST_COMPLETED)
-            if call.done():
-                return call.result()
-            # The thread cannot be interrupted; its answer is not used.
-            call.add_done_callback(lambda c: c.cancelled() or c.exception())
-            return None
-        finally:
-            stop.cancel()
+    async def _drop_review(self, why: str) -> None:
+        """Cancel the review that is out, or set its answer aside, and record that."""
+        review, self.review = self.review, None
+        if not review:
+            return
+        call = review.call
+        if not call.done():
+            call.cancel()
+            await asyncio.wait({call}, timeout=5)
+        if call.done() and not call.cancelled() and call.exception() is None:
+            await self._discard(*call.result(), why)
+            return
+        cid = (await self.ov.db(self.store.task, self.tid))["conversation"]
+        await self.ov.db(self.store.add_decision, self.tid, cid, "supervisor", "discarded",
+                         f"review cancelled, {why}")
 
     async def _discard(self, d: Decision, usage: dict | None, why: str) -> None:
         cid = (await self.ov.db(self.store.task, self.tid))["conversation"]
         await self.ov.db(self.store.add_decision, self.tid, cid, "supervisor", "discarded",
                          f"{d.action} not applied, {why}: {d.reason}", risk_flags=d.risk_flags, usage=usage)
 
+    # ── the pause ────────────────────────────────────────────────────────────
+
+    async def _pause_if_due(self, now: float, blind_since: float | None = None) -> None:
+        """Hold the agent if it has gone unreviewed too long, or ran a flagged command
+        that no review has covered while reviews fail. Writes nothing: also used while
+        the database cannot be written. `blind_since` is what the guard counts from
+        then, if no review has failed."""
+        since = self.unreviewed_since or blind_since
+        if self.paused_since is not None or self.ov.supervisor is None or since is None:
+            return
+        flagged = self.sig.risky and self.unreviewed_since is not None  # at once only after a failure
+        if not flagged and now - since < self.cfg.max_unreviewed_minutes * 60:
+            return
+        self.paused_since, self.pause_recorded, self.pause_sent = now, False, False
+        log.warning("task %s paused until it can be reviewed", self.tid)
+        # An idle agent needs no pause, unless a message is about to wake it.
+        if self.sig.agent_state not in IDLE_STATES or now < self.grace_until:
+            await self._ask_pause(now)
+
+    async def _ask_pause(self, now: float) -> None:
+        self.pause_asked, self.pause_polls, self.pause_sent = now, 0, True
+        try:
+            await self.oh.pause(self.live)
+        except httpx.HTTPError as e:  # it counts as asked: not seen to pause, it is stopped
+            log.warning("task %s: could not pause its agent: %s", self.tid, redact(repr(e)))
+
+    def _pause_overdue(self, now: float) -> bool:
+        return self.pause_polls >= 2 and now - self.pause_asked >= PAUSE_CONFIRM_SECONDS
+
+    async def _hold(self, cid: str, now: float) -> bool:
+        """A poll of a paused task. Returns True when the run has ended."""
+        try:
+            status = (await self.oh.conversation(cid) or {}).get("status", "STOPPED")
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code not in (404, 410):
+                raise
+            status = "STOPPED"
+        # Not while a decision is being carried out again: an escalation stops it itself.
+        if status in ("STOPPED", "ARCHIVED", "ERROR") and not self.undelivered:
+            return await self._end_paused("OpenHands closed the conversation while the task was paused")
+        if self.sig.agent_state not in IDLE_STATES:
+            if self.pause_asked is None:  # woken again, or found working after a restart
+                await self._ask_pause(now)
+            else:
+                self.pause_polls += 1
+                if self._pause_overdue(now):
+                    return await self._end_paused(NOT_PAUSED)
+        else:
+            self.pause_asked = None
+        if reason := self._pause_spent(now):
+            return await self._end_paused(reason)
+        if self.pause_asked is None and not self.pause_recorded:
+            await self.ov.db(self.store.update, self.tid, paused_since=self.paused_since,
+                             unreviewed_since=self.unreviewed_since)
+            await self.ov.db(self.store.add_decision, self.tid, cid, "limit", "paused",
+                             reason="no review was possible; the agent waits for one")
+            self.pause_recorded = True
+        return False
+
+    async def _end_paused(self, reason: str) -> bool:
+        await self._end("stopped", reason, "limit", stop_conversation=True)
+        return True
+
+    async def _pause_report(self, cid: str, reason: str) -> str | None:
+        notes = ""
+        with suppress(sqlite3.Error):  # not waited for: the agent is still to be stopped
+            notes = self.store.task(self.tid)["notes"]
+        d = Decision(action="stop", reason=reason, message_to_agent="", progress_summary=notes, risk_flags=[])
+        try:
+            return await asyncio.wait_for(self._report({"conversation": cid}, d), 60)
+        except (httpx.HTTPError, TimeoutError) as e:
+            log.warning("task %s: no report, OpenHands did not give one: %s", self.tid, redact(repr(e)))
+            return None
+
     def _due(self, now: float, idle: bool) -> list[str]:
         """Why a review is due now (empty: not due)."""
         if now < self.retry_after:
             return []
         cfg, sig, reasons = self.cfg, self.sig, []
+        if self.paused_since is not None:  # a review is the way out
+            reasons.append("paused until it is reviewed")
+        elif self.unreviewed_since is not None:
+            reasons.append("the last review failed")
         if idle and now >= self.grace_until and (self.pending or sig.agent_state != self.reviewed_state):
             reasons.append(f"agent is {sig.agent_state}")
         if sig.risky:
@@ -897,6 +1268,9 @@ class TaskRun:
         If OpenHands fails meanwhile, what was to be reviewed stays unreviewed: the
         run is reviewed again (or the caller, who gets the error, decides again)."""
         waited = self.ov.db_waited
+        # Reviewed: a pause not yet reported no longer has to be. If the decision cannot
+        # be carried out and the agent works on, the next poll asks again.
+        self.pause_asked = None
         t = await self.ov.db(self.store.task, self.tid)
         reviewed_state = self._state_at(upto)
         # An agent that stopped after the reviewer looked is not nudged on: that stop
@@ -906,23 +1280,42 @@ class TaskRun:
                          d.message_to_agent, d.progress_summary, d.risk_flags, usage)
         if source == "operator":
             record()  # nothing is done yet: the caller gets the error and can decide again
+            await self._drop_review("an operator decided during it")
         else:
             await self.ov.db(record)  # the review is paid for
+        # An operator's decision counts as a review; the supervisor's was counted when asked.
+        counted = {"reviews": t["reviews"] + 1} if source == "operator" else {}
+        was_paused = self.paused_since is not None  # the guard may pause while this is carried out
         try:
             ended = await self._apply(d, idle, source)
         except httpx.HTTPError as e:
             await self.ov.db(self.store.add_decision, self.tid, t["conversation"], "error", "apply_failed",
                              reason=redact(f"{d.action}: {e!r}")[:500])
-            await self.ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1)  # it still cost a review
+            if counted:  # it still cost a review
+                await self.ov.db(self.store.update, self.tid, **counted)
             raise
         if d.action == "escalate" and not ended:  # a new conversation, nothing seen yet
             upto, self.pending = -1, []
         # What the reviewer saw is now reviewed; a restart resumes after it.
-        await self.ov.db(self.store.update, self.tid, reviews=t["reviews"] + 1, notes=d.progress_summary,
-                         last_event_id=upto)
+        fields = {"notes": d.progress_summary, "last_event_id": upto, **counted}
+        resumed = not ended and was_paused
+        if source == "operator":
+            self.failures = self.unreachable = self.undelivered = 0
+            self.retry_after, self.unreviewed_since = 0.0, None
+            self.reviewed_at = self.ov.clock()
+            fields["unreviewed_since"] = None
+        if resumed:
+            self.paused_total += self.ov.clock() - self.paused_since
+            self.paused_since = self.pause_asked = None
+            self.pause_sent = self.pause_recorded = False
+            self.grace_until = self.ov.clock() + self.grace_seconds()
+            fields.update(paused_since=None, paused_total=self.paused_total)
+        await self.ov.db(self.store.update, self.tid, **fields)
         if ended:
             return True
-        self.pending = [e for e in self.pending if e["id"] > upto]
+        if resumed:
+            await self.ov.db(self.store.add_decision, self.tid, t["conversation"], source, "resumed")
+        self.pending = [e for e in self.pending if e["id"] > upto and not (resumed and is_pause(e))]
         self.sig.risky = scan(self.pending).risky
         now = self._unless_waited(now, waited)
         self.last_review, self.reviewed_state = now, reviewed_state
@@ -932,7 +1325,7 @@ class TaskRun:
         if d.action == "escalate":  # a new conversation: start its signals afresh
             self.sig, self.reviewed_state = Signals(), None
         if d.action in ("steer", "escalate") or (d.action == "continue" and idle):
-            self.grace_until = now + self.grace_seconds()
+            self.grace_until = max(self.grace_until, now + self.grace_seconds())
         return False
 
     # ── external supervisor (an operator or Claude Code, through the API) ────
@@ -951,9 +1344,10 @@ class TaskRun:
                 await self._fetch(t, now)
                 if not t["last_event_id"] <= upto <= self.seen_id:
                     raise StaleDecision("another decision already covered that digest; read the digest again")
-                if d.action == "done" and visible([e for e in self.pending if e["id"] > upto]):
+                if d.action == "done" and self._did_more_than(upto):
                     raise StaleDecision("the agent did more after that digest; read the digest again")
-                if d.action != "done" and t["reviews"] >= self.cfg.max_reviews:
+                # The review that is out gives way to this decision, so it does not count here.
+                if d.action != "done" and t["reviews"] - bool(self.review) >= self.cfg.max_reviews:
                     await self._end("stopped", f"review limit ({self.cfg.max_reviews})", "limit",
                                     stop_conversation=True)
                     return True
@@ -977,11 +1371,12 @@ class TaskRun:
             "id": self.tid, "status": t["status"], "task": redact(t["task"]),
             "review_due": bool(self.due_reasons), "due_reasons": list(self.due_reasons),
             "agent_state": sig.agent_state,
-            "elapsed_minutes": round((self.ov.clock() - self._started(t)) / 60, 1),
+            "elapsed_minutes": round(self._run_time(self._started(t), self.ov.clock()) / 60, 1),
             "steers_used": t["steers"], "steers_left": max(self.cfg.max_steers - t["steers"], 0),
             "error_streak": sig.error_streak, "risky": list(sig.risky), "notes": redact(t["notes"]),
             "last_agent_message": redact(sig.last_agent_message),
-            "log": render(self.pending, self.cfg.digest_chars),
+            "paused": self.paused_since is not None,
+            "log": render(self._shown(), self.cfg.digest_chars),
             "cursor": f"{cid}:{self.seen_id}" if cid else None,
         }
         out["changed_files"] = await self._changed_files(cid) if cid else []
@@ -1004,6 +1399,10 @@ class TaskRun:
         if action != "stop" and (self.stop_reason or self.halted):
             await self._end_stopped()
             return True
+        if action == "continue" and self.paused_since is not None and (
+                self.pause_sent or self.sig.agent_state == "paused"):
+            await self.oh.send_message(cid, RESUME)  # not a correction: no steer is counted
+            return False
         if action == "continue" and idle:
             action = "steer"  # an idle agent never continues on its own
 
