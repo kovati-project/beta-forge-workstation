@@ -90,6 +90,15 @@ def test_another_status_is_named_with_what_to_do(api, lf, status, reason):
     assert (r.status_code, r.json()) == (503, {"detail": {"message": reason}})
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_langfuse_that_is_not_there_is_not_said_to_time_out(api, lf, error):
+    def gone(request):
+        raise error("no route")
+    lf.state["handler"] = gone
+    assert (api.client.get("/api/traces").json()["detail"]["message"]
+            == "Langfuse is unreachable; check that the langfuse container is running")
+
+
 def _timed_out(api):
     r = api.client.get("/api/traces")
     assert r.status_code == 503, r.text
@@ -113,7 +122,7 @@ def test_an_answer_that_trickles_in_is_cut_off(api, lf):
             for _ in range(200):
                 await asyncio.sleep(0.05)
                 yield b" "
-    lf.monkeypatch.setattr(lf.traces, "_TIMEOUT", 0.3)
+    lf.monkeypatch.setattr(lf.traces, "_ANSWER_SECONDS", 0.3)
     lf.state["handler"] = lambda request: httpx.Response(200, stream=Trickle())
     began = time.monotonic()
     _timed_out(api)

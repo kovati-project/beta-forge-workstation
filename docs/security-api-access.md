@@ -650,7 +650,8 @@ which its clients expect.
 **For API consumers.** Until #289 `detail` was usually a string (and a raw list
 for validation errors). Read `detail.message`; to support both versions, use
 `detail.message` when `detail` is an object and `detail` itself when it is a
-string. Status codes did not change, except the 200 → 503 below.
+string. Status codes did not change, except the 200 → 503 below. Later,
+`GET /api/traces` went from 502 to 503 when Langfuse answers with another HTTP status.
 
 ### "Cannot be read right now" is 503
 

@@ -179,9 +179,13 @@ async def _query_range(client: httpx.AsyncClient, spec: Dict[str, Any],
     # str.replace, not format(): the queries contain PromQL braces
     query = (spec["query"].replace("{step}", str(step))
              .replace("{rate_window}", str(max(step, 60))))
-    return _lines(await ask_prometheus(
+    result = await ask_prometheus(
         client, f"{PROMETHEUS_URL}/api/v1/query_range",
-        {"query": query, "start": start, "end": end, "step": step}, "matrix", REQUEST_TIMEOUT_S), spec)
+        {"query": query, "start": start, "end": end, "step": step}, "matrix", REQUEST_TIMEOUT_S)
+    try:
+        return _lines(result, spec)
+    except (AttributeError, TypeError) as e:
+        raise PrometheusUnavailable("Prometheus returned an unexpected response") from e
 
 
 async def _answer(client: httpx.AsyncClient, spec: Dict[str, Any], start: int, end: int,

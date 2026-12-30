@@ -175,9 +175,8 @@ async def get_system_metrics() -> Dict:
     }
 
 
-# One answer for all clients of the container list, as with the CPU reading above: this
-# route needs no sign-in, and each reading asks Prometheus twice and Docker once per
-# container. A failure is handed out again too. The page asks every 15 s.
+# One answer for all clients of the container list, as with the CPU reading above. A
+# failure is handed out again too. The page asks every 15 s.
 _CONTAINERS_REUSE_SECONDS = 5.0
 _CONTAINERS_QUERY_SECONDS = 5.0     # for the whole answer to each query
 _containers_reading: Optional[asyncio.Task] = None      # running, or the last one
@@ -202,7 +201,9 @@ async def _instant_by_name(client: httpx.AsyncClient, query: str) -> Dict[str, f
 
 async def _query_containers() -> Tuple[Dict[str, float], Optional[Dict[str, float]]]:
     """(memory, cpu) by container name; cpu is None when only its query failed."""
-    async with httpx.AsyncClient(timeout=_CONTAINERS_QUERY_SECONDS, verify=SSL_CONTEXT) as client:
+    # connect: shorter than the whole, so that "unreachable" is not taken for "timed out"
+    timeout = httpx.Timeout(_CONTAINERS_QUERY_SECONDS, connect=_CONTAINERS_QUERY_SECONDS * 0.6)
+    async with httpx.AsyncClient(timeout=timeout, verify=SSL_CONTEXT) as client:
         memory, cpu = await asyncio.gather(
             _instant_by_name(client, 'max by (name) (container_memory_usage_bytes{name!=""})'),
             # percent of one core over the last minute
@@ -224,7 +225,11 @@ async def _read_containers() -> Tuple[List[Dict], Optional[str]]:
         try:
             memory, cpu = await _query_containers()
         except Exception as e:
-            reason = str(e) if isinstance(e, PrometheusUnavailable) else no_answer("Prometheus", e)
+            if isinstance(e, PrometheusUnavailable):
+                reason = str(e)
+            else:
+                logger.warning("Container metrics: %s: %s", type(e).__name__, e)
+                reason = no_answer("Prometheus", e)
             warn_occasionally(logger, "Container metrics query failed: %s", reason)
             return [], reason
         try:
@@ -275,7 +280,7 @@ async def get_container_metrics() -> Dict:
 
     `memory_mb` is MiB (bytes / 1024**2) despite the name.
 
-    All clients share one reading, at most _CONTAINERS_REUSE_SECONDS old.
+    All clients share one reading, reused for _CONTAINERS_REUSE_SECONDS.
     """
     containers, reason = await _containers()
     if reason is not None:

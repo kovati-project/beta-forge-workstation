@@ -133,11 +133,13 @@ def test_prometheus_down_is_unavailable_not_an_empty_list(cm):
     r = cm.client.get("/api/metrics/containers")
     assert r.status_code == 503             # #289: was 200 {"available": false}
     assert r.json() == {"detail": {
-        "message": "Prometheus is unreachable (ConnectError)"}}
+        "message": "Prometheus is unreachable; check that the prometheus container is running"}}
 
 
 @pytest.mark.parametrize("status,reason", [
+    (502, "Prometheus returned HTTP 502; it may still be starting"),
     (503, "Prometheus returned HTTP 503; it may still be starting"),
+    (504, "Prometheus returned HTTP 504; it may still be starting"),
     (429, "Prometheus is busy (HTTP 429); try again in a moment"),
     (404, "Prometheus returned HTTP 404; check its address (PROMETHEUS_URL)"),
     (302, "Prometheus returned HTTP 302; check its address (PROMETHEUS_URL)"),
@@ -150,7 +152,13 @@ def test_a_status_is_named_with_what_to_do(cm, status, reason):
 
 
 @pytest.mark.parametrize("body,reason", [
-    ({"status": "error", "errorType": "timeout", "error": "secret"}, "Prometheus query failed (timeout)"),
+    ({"status": "error", "errorType": "timeout", "error": "secret"}, "Prometheus timed out"),
+    ({"status": "error", "errorType": "unavailable"}, "Prometheus is not ready; it may still be starting"),
+    ({"status": "error", "errorType": "bad_data"}, "Prometheus query failed (bad_data)"),
+    ({"status": "error", "errorType": "http://secret <b>"}, "Prometheus query failed"),
+    ({"status": "error"}, "Prometheus query failed"),
+    ({"status": "success", "data": {"resultType": "vector", "result": "x"}},
+     "Prometheus returned an unexpected response"),
     ({"status": "success", "data": {"resultType": "matrix", "result": []}},
      "Prometheus returned an unexpected response"),
     ({"status": "success", "data": {"resultType": "vector", "result": [{"metric": {}, "value": []}]}},
@@ -203,6 +211,19 @@ def test_calls_at_the_same_time_share_one_reading(cm, fails):
     assert len(asked) == 2                      # memory and CPU, once each
     assert len(answers) == 49 and all(a == answers[0] for a in answers)
     assert bool(answers[0][1]) is fails
+
+
+def test_a_reading_that_broke_is_not_handed_out_again(cm, monkeypatch):
+    async def broken(names):
+        raise RuntimeError("bug")
+
+    async def run():
+        with monkeypatch.context() as m:
+            m.setattr(cm.module.runtime, "container_states", broken)
+            with pytest.raises(RuntimeError):
+                await cm.module._containers()
+        return await cm.module._containers()
+    assert asyncio.run(run())[1] is None
 
 
 def test_a_reading_is_handed_out_again_until_it_is_too_old(cm, monkeypatch):

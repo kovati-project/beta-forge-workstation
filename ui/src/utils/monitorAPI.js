@@ -107,7 +107,6 @@ export async function getTraces(params = {}, { signal } = {}) {
       if (response.status === 401) {
         return { traces: [], available: false, reason: 'Sign in required to read traces (HTTP 401): open the UI through https://ai.local/loadout/ or send an API key' };
       }
-      // The status stays in front: the API's text may name another one (Langfuse's).
       const failed = `Traces request failed (HTTP ${response.status})`;
       const message = await errorDetail(response, '');
       return { traces: [], available: false, reason: message ? `${failed}: ${message}` : failed };

@@ -22,7 +22,7 @@ from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .json_depth import MAX_DEPTH, TOO_DEEP, too_deep
 from .log_limit import warn_env_unreadable
-from .upstream import SSL_CONTEXT, TIMEOUTS, bad_status
+from .upstream import SSL_CONTEXT, bad_status, no_answer
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +34,8 @@ router = APIRouter()
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
-_TIMEOUT = 10.0         # for the whole answer to one request to Langfuse
+_TIMEOUT = 10.0         # for the connection, and for each read
+_ANSWER_SECONDS = 25.0  # for the whole answer to one request to Langfuse (the page waits 30)
 
 # The latency filters are applied here, so matches are looked for
 # across Langfuse's pages: this many traces per request (the most Langfuse
@@ -189,9 +190,8 @@ def _latency(trace: Dict) -> float:
 
 
 async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
-    # httpx's own timeouts are per read: an answer that trickles in has no end
     resp = await asyncio.wait_for(
-        client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth), _TIMEOUT)
+        client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth), _ANSWER_SECONDS)
     if resp.status_code == 401:
         raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
     if resp.status_code != 200:
@@ -383,12 +383,7 @@ async def get_traces(
         return Response(status_code=499)
     except HTTPException:
         raise
-    except TIMEOUTS as e:
-        logger.error("Langfuse at %s timed out: %s", LANGFUSE_URL, type(e).__name__)
-        raise unavailable(
-            "Langfuse timed out: it is there but does not answer; check the langfuse container's log")
-    except httpx.HTTPError as e:
-        logger.error("Langfuse is unreachable at %s: %s: %s", LANGFUSE_URL, type(e).__name__, e)
-        raise unavailable(
-            "Langfuse is unreachable; check that the langfuse container is running"
-        )
+    except (httpx.HTTPError, asyncio.TimeoutError) as e:
+        reason = no_answer("Langfuse", e)
+        logger.error("%s (at %s: %s: %s)", reason, LANGFUSE_URL, type(e).__name__, e)
+        raise unavailable(reason)

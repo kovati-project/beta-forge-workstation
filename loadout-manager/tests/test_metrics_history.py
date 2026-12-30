@@ -281,8 +281,13 @@ async def _hang(_request):
     (lambda r: httpx.Response(422, json={"status": "error", "errorType": "execution"}),
      "Prometheus query failed (execution)"),
     (lambda r: httpx.Response(503, text="<html>"), "Prometheus returned HTTP 503; it may still be starting"),
-    (lambda r: _raise(httpx.ConnectError("prom.internal")), "Prometheus is unreachable (ConnectError)"),
-    (lambda r: _raise(RuntimeError("prom.internal")), "Prometheus query failed (RuntimeError)"),
+    (lambda r: _raise(httpx.ConnectError("prom.internal")), "Prometheus is unreachable; check that the prometheus container is running"),
+    (lambda r: _raise(httpx.ConnectTimeout("prom.internal")), "Prometheus is unreachable; check that the prometheus container is running"),
+    (lambda r: _raise(httpx.RemoteProtocolError("prom.internal")),
+     "Prometheus closed the connection without a complete answer"),
+    (lambda r: httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": ["x"]}}),
+     "Prometheus returned an unexpected response"),
+    (lambda r: _raise(RuntimeError("prom.internal")), "Prometheus query failed; see the loadout-manager log"),
     (_hang, "Prometheus timed out"),
 ])
 def test_one_failed_query_leaves_the_other_graphs(prom, monkeypatch, how, reason):
@@ -333,7 +338,7 @@ def test_no_http_client_is_a_503(prom, monkeypatch):
     def broken(**_kwargs):
         raise ValueError("bad proxy address")
     monkeypatch.setattr(httpx, "AsyncClient", broken)
-    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus query failed (ValueError)"
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus query failed; see the loadout-manager log"
 
 
 def test_prometheus_timeout(prom):
@@ -361,7 +366,7 @@ def test_prometheus_http_error_with_html_body(prom):
 def test_prometheus_query_error_json(prom):
     prom.status = 422
     prom.body = {"status": "error", "errorType": "timeout", "error": "query timed out"}
-    assert "timeout" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
+    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 @pytest.mark.parametrize("body", [
