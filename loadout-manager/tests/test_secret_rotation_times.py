@@ -224,7 +224,7 @@ def test_a_failed_recreate_is_recorded_as_incomplete(rot):
 @pytest.mark.parametrize("status, complete", [
     ("recreated", True), ("not running", True), ("held back", False), ("error", False)])
 def test_what_counts_as_every_service_recreated(rot, monkeypatch, status, complete):
-    async def results(consumers):
+    async def results(consumers, keys=()):
         return [{"service": service, "status": status} for _, service, _ in consumers]
     monkeypatch.setattr(rot.secrets, "recreate_consumers", results)
     _rotate(rot, "LANGFUSE_NEXTAUTH_SECRET")
@@ -232,7 +232,7 @@ def test_what_counts_as_every_service_recreated(rot, monkeypatch, status, comple
 
 
 def test_a_rotation_cut_off_during_the_recreate_is_recorded_as_incomplete(rot, monkeypatch):
-    async def cut_off(consumers):
+    async def cut_off(consumers, keys=()):
         raise RuntimeError("cut off")
     monkeypatch.setattr(rot.secrets, "recreate_consumers", cut_off)
     with pytest.raises(RuntimeError, match="cut off"):
@@ -338,7 +338,7 @@ def test_rotate_all_completes_only_the_records_it_wrote(rot, monkeypatch):
 
 def test_a_record_replaced_during_the_recreate_is_left_alone(rot, monkeypatch):
     """E.g. the file restored from a backup while the services were recreated."""
-    async def restored(consumers):
+    async def restored(consumers, keys=()):
         _seed_record(rot, "MINIO_ROOT_PASSWORD", record=INCOMPLETE)
         return [{"service": service, "status": "recreated"} for _, service, _ in consumers]
 

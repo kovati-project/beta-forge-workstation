@@ -83,6 +83,14 @@ def test_a_save_with_docker_hung_ends_within_the_short_limit(hung, caplog):
     assert f"axolotl: not recreated: Docker did not answer `docker compose ps` within {QUERY}s" \
         in message
     assert "unsloth: not recreated: Docker did not answer for a service before it" in message
+    # axolotl is a batch job: a stopped one keeps its last run's log, so no command
+    # that recreates a stopped one is given for it; unsloth gets both
+    axolotl, unsloth = message.split("; unsloth: ")
+    assert "--no-start" not in axolotl and "--force-recreate" not in axolotl
+    assert "up -d --no-deps axolotl`" in axolotl
+    assert "leave it until its last run's log has been read" in axolotl
+    assert "up --no-start --no-deps --force-recreate unsloth`" in unsloth
+    assert "not recreated, as Docker did not answer before: unsloth" in caplog.text
     assert "Applied to" not in message
     assert "WANDB_API_KEY=fake-new" in hung.env_file.read_text()
 
@@ -120,28 +128,105 @@ def test_a_rotation_with_docker_hung_is_partial_not_rotated(hung):
     assert listed["WEBUI_SECRET_KEY"]["rotation_record"] != "recreated"
 
 
-def test_a_ps_that_answers_late_is_still_waited_for_up_to_the_short_limit(api, monkeypatch):
-    """A slow `ps` that answers within QUERY_TIMEOUT is not given up on."""
-    monkeypatch.setattr(api.secrets, "QUERY_TIMEOUT", 5)
-    api.env_file.write_text("WANDB_API_KEY=old\n")
+def _slow_ps(api, monkeypatch, seconds, which=lambda n: True):
+    """`docker compose ps` answers after ``seconds`` (a callable, read when the
+    `ps` runs), for the n-th `ps` (from 1) that ``which`` picks."""
     fake = asyncio.create_subprocess_exec
+    count = [0]
 
     async def start(*argv, **kwargs):
         proc = await fake(*argv, **kwargs)
         if _is_ps([str(a) for a in argv]):
-            done = proc.communicate
+            count[0] += 1
+            if which(count[0]):
+                done = proc.communicate
 
-            async def slow(input=None):
-                await asyncio.sleep(0.2)
-                return await done(input)
+                async def slow(input=None):
+                    await asyncio.sleep(seconds())
+                    return await done(input)
 
-            proc.communicate = slow
+                proc.communicate = slow
         return proc
 
     monkeypatch.setattr(api.secrets.asyncio, "create_subprocess_exec", start)
+
+
+@pytest.mark.parametrize("share, answered", [(0.6, True), (1.5, False)])
+def test_a_slow_ps_is_waited_for_up_to_the_limit_and_no_longer(api, monkeypatch, share, answered):
+    """Each `ps` answers after ``share`` of QUERY_TIMEOUT: just under the limit
+    it is waited for and the save is applied; over it, it is given up on."""
+    monkeypatch.setattr(api.secrets, "QUERY_TIMEOUT", 0.5)
+    api.env_file.write_text("WANDB_API_KEY=old\n")
+    _running(api, "axolotl")
+    _slow_ps(api, monkeypatch, lambda: share * api.secrets.QUERY_TIMEOUT)
     r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "fake-new"})
+    if answered:
+        assert r.status_code == 200, r.text
+        assert [(s["service"], s["status"]) for s in r.json()["services"]] == [
+            ("axolotl", "recreated"), ("unsloth", "not running")]
+    else:
+        assert r.status_code == 502, r.text
+        assert "Docker did not answer" in r.json()["detail"]["message"]
+        assert [c for c in api.exec.calls if _is_up(c)] == []
+
+
+DIFY = ["dify-api", "dify-worker", "dify-beat", "dify-plugin-daemon"]
+
+
+@pytest.fixture
+def seeded(api):
+    from conftest import ENV_SAMPLE
+    api.env_file.write_text(ENV_SAMPLE + "DIFY_REDIS_PASSWORD=dify-redis-old\n")
+    # every database container exists and runs
+    api.exec.on(lambda a: a[:3] == ["docker", "container", "inspect"], lines=["true"])
+    return api
+
+
+def test_a_slow_but_working_docker_still_gets_every_service_recreated(seeded, monkeypatch):
+    """The review case: a busy daemon answering one `ps` after 17 s. With the real
+    limit that is waited for, and the rest is asked and recreated as before."""
+    assert seeded.secrets.QUERY_TIMEOUT > 17
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", 0.6)
+    _running(seeded, *DIFY)
+    # the third `ps` answers after 2/3 of the limit (17 s of 60 s is less)
+    _slow_ps(seeded, monkeypatch, lambda: 0.4, which=lambda n: n == 3)
+    r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
     assert r.status_code == 200, r.text
-    assert len([c for c in api.exec.calls if _is_ps(c)]) == 4   # running, then stopped, each
+    assert r.json()["status"] == "rotated", r.text
+    assert [(s["service"], s["status"]) for s in r.json()["services"]] == [
+        (svc, "recreated") for svc in DIFY]
+
+
+def test_a_database_password_left_unapplied_says_it_was_changed(seeded, monkeypatch, caplog):
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", QUERY)
+    _hang(seeded, monkeypatch, _is_ps)
+    with caplog.at_level(logging.ERROR):
+        r = seeded.client.post("/api/secrets/DIFY_DB_PASSWORD/rotate")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "partial"
+    assert [s["service"] for s in body["services"]] == DIFY
+    for s in body["services"]:
+        assert s["status"] == "error"
+        assert ("The database password (DIFY_DB_PASSWORD) has already been changed, so it "
+                "cannot connect to its database until it is recreated") in s["detail"]
+    assert "dify-db-old" not in seeded.env_file.read_text()
+    assert len([c for c in seeded.exec.calls if _is_ps(c)]) == 1
+    # the ones not asked are logged by name
+    assert ("not recreated, as Docker did not answer before: dify-worker, dify-beat, "
+            "dify-plugin-daemon") in caplog.text
+
+
+def test_a_redis_password_left_unapplied_says_redis_goes_first(seeded, monkeypatch):
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", QUERY)
+    _hang(seeded, monkeypatch, _is_ps)
+    r = seeded.client.post("/api/secrets/DIFY_REDIS_PASSWORD/rotate")
+    assert r.json()["status"] == "partial", r.text
+    services = r.json()["services"]
+    assert [s["service"] for s in services] == ["dify-redis", *DIFY]
+    for s in services:
+        assert "recreate dify-redis first and only then" in s["detail"], s
+        assert "database password" not in s["detail"]
 
 
 def test_the_recreate_keeps_the_long_limit(api, monkeypatch, caplog):
@@ -181,4 +266,5 @@ def test_only_the_reads_get_the_short_limit(api, monkeypatch):
     assert {t for what, t in limits if what == "ps"} == {query}
     # None: COMMAND_TIMEOUT
     assert {t for what, t in limits if what == "up"} == {None}
-    assert 10 <= query <= 20 < api.secrets.COMMAND_TIMEOUT
+    # a daemon that passed the check before a rotation is given at least as long
+    assert api.secrets.DAEMON_CHECK_TIMEOUT < query < api.secrets.COMMAND_TIMEOUT
