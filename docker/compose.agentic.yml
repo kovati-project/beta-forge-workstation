@@ -725,14 +725,15 @@ services:
         - -I
         - -c
         - &mcp-healthcheck-py |
-          # initialize, then tools/list, with this container's token; exit 1
-          # unless the tools come back within 8 s (under the timeout). argv[1]: the port.
+          # initialize, then tools/list, with this container's token; exit 1 unless the
+          # tools come back within 7 s. The session is ended either way, in 1.5 s at most:
+          # all within the timeout of 10 s. argv[1]: the port.
           import http.client, json, os, sys, threading
 
-          PORT, LIMIT = int(sys.argv[1]), 8
+          PORT, LIMIT, CLEANUP = int(sys.argv[1]), 7, 1.5
           HEADERS = {"Authorization": "Bearer " + os.environ.get("MCP_AUTH_TOKEN", "").strip(),
                      "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
-          tools = []
+          tools, sessions = [], []
 
 
           def post(message, session=None):
@@ -757,15 +758,12 @@ services:
                   "protocolVersion": "2025-03-26", "capabilities": {},
                   "clientInfo": {"name": "healthcheck", "version": "1"}}})
               session = response.getheader("Mcp-Session-Id")
+              sessions.extend([session] if session else [])
               post({"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
               _, reply = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, session)
               if not reply.get("result", {}).get("tools"):
                   raise RuntimeError("tools/list: %.200s" % json.dumps(reply))
               tools.extend(reply["result"]["tools"])
-              if session:                              # it was only a check: end the session
-                  conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=2)
-                  conn.request("DELETE", "/mcp", headers=dict(HEADERS, **{"Mcp-Session-Id": session}))
-                  conn.getresponse().read()
 
 
           def run():
@@ -779,6 +777,13 @@ services:
           thread.start()
           thread.join(LIMIT)
           print("ok: %d tools" % len(tools) if tools else "no tools/list answer within %d s" % LIMIT)
+          for session in sessions[:1]:                 # it was only a check: end the session
+              try:
+                  conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=CLEANUP)
+                  conn.request("DELETE", "/mcp", headers=dict(HEADERS, **{"Mcp-Session-Id": session}))
+                  conn.getresponse().read()
+              except Exception as err:
+                  print("mcp healthcheck: the session was not ended:", err)
           sys.stdout.flush()
           os._exit(0 if tools else 1)
         - "3100"
@@ -800,7 +805,7 @@ services:
     build:
       context: ./mcp
       dockerfile: fetch/Dockerfile
-    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits5
+    image: kovati/mcp-fetch:2026.10.28-auth2-egress4-locked-limits6
     container_name: mcp-fetch
     restart: unless-stopped
     depends_on: &mcp-gateway
@@ -896,14 +901,25 @@ services:
         - -e
         - |
           // The check of mcp-filesystem above, in node (this image has no python).
-          const port = Number(process.argv[1]), limit = 8000;
+          const port = Number(process.argv[1]), limit = 7000, cleanup = 1500;
           const url = 'http://127.0.0.1:' + port + '/mcp';
           const headers = { authorization: 'Bearer ' + (process.env.MCP_AUTH_TOKEN || '').trim(),
                             'content-type': 'application/json', accept: 'application/json, text/event-stream' };
-          setTimeout(() => {
-            console.log('no tools/list answer within ' + limit / 1000 + ' s');
-            process.exit(1);
-          }, limit);
+          let session = null, ending = false;
+
+          async function end(code, text) {             // it was only a check: end the session either way
+            if (ending) return;
+            ending = true;
+            console.log(text);
+            if (session) {
+              await fetch(url, { method: 'DELETE', headers: { ...headers, 'mcp-session-id': session },
+                                 signal: AbortSignal.timeout(cleanup) })
+                .catch((err) => console.log('mcp healthcheck: the session was not ended: ' + err.message));
+            }
+            process.exit(code);
+          }
+
+          setTimeout(() => end(1, 'no tools/list answer within ' + limit / 1000 + ' s'), limit);
 
           async function post(message, session) {
             const res = await fetch(url, { method: 'POST', body: JSON.stringify(message),
@@ -932,21 +948,13 @@ services:
           (async () => {
             const [res] = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
               protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'healthcheck', version: '1' } } });
-            const session = res.headers.get('mcp-session-id');
+            session = res.headers.get('mcp-session-id');
             await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, session);
             const [, reply] = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, session);
             const tools = reply.result?.tools ?? [];
             if (!tools.length) throw new Error('tools/list: ' + JSON.stringify(reply).slice(0, 200));
-            if (session) {                             // it was only a check: end the session
-              await fetch(url, { method: 'DELETE', headers: { ...headers, 'mcp-session-id': session },
-                                 signal: AbortSignal.timeout(2000) }).catch(() => {});
-            }
-            console.log('ok: ' + tools.length + ' tools');
-            process.exit(0);
-          })().catch((err) => {
-            console.log('mcp healthcheck: ' + err.message);
-            process.exit(1);
-          });
+            await end(0, 'ok: ' + tools.length + ' tools');
+          })().catch((err) => end(1, 'mcp healthcheck: ' + err.message));
         - "3101"
       interval: 30s
       timeout: 10s

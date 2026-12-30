@@ -11,6 +11,11 @@ Stand-ins for the programs behind the MCP servers, for test_healthchecks.py.
   mcp_stand_in.py http-hung ... --port N
                                         accepts connections on 127.0.0.1:N and
                                         never answers
+  mcp_stand_in.py http-stuck RECORD ... --port N
+                                        opens a session and then never answers
+                                        tools/list; each DELETE of a session is
+                                        written to the file RECORD as a line
+                                        "DELETE <session id>"
 
 The last --port wins, as in Playwright MCP (auth-proxy.mjs appends its own).
 The working stdio server is ../fetch/tests/stub_server.py.
@@ -75,6 +80,44 @@ def http_hung(port):
         threading.Thread(target=lambda c=conn: c.recv(1 << 20), daemon=True).start()
 
 
+def http_stuck(port, record):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def _answer(self, status, body=b"", headers=()):
+            self.send_response(status)
+            for name, value in (("Content-Length", str(len(body))), *headers):
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            message = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if message.get("method") == "initialize":
+                body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {
+                    "protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "stuck", "version": "1"}}}).encode()
+                self._answer(200, body, (("Content-Type", "application/json"), ("Mcp-Session-Id", "stuck-session")))
+            elif "id" not in message:
+                self._answer(202)
+            else:
+                time.sleep(3600)            # tools/list: never answered
+
+        def do_DELETE(self):
+            with open(record, "a", encoding="utf-8") as f:
+                f.write(f"DELETE {self.headers.get('Mcp-Session-Id')}\n")
+            self._answer(200)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    server.serve_forever()
+
+
 if __name__ == "__main__":
     mode, rest = sys.argv[1], sys.argv[2:]
     if mode == "stdio-hung":
@@ -83,6 +126,8 @@ if __name__ == "__main__":
         http(_port(rest), "--auth" in rest)
     elif mode == "http-hung":
         http_hung(_port(rest))
+    elif mode == "http-stuck":
+        http_stuck(_port(rest), rest[0])
     else:
         sys.exit(f"unknown mode {mode}")
     os._exit(0)

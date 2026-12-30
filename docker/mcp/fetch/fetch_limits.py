@@ -21,7 +21,8 @@ memory or keep every other call waiting. This module replaces parts of
   such a process too (``--robots``), because rules times user agents can be a lot.
 
 Two messages of the package are corrected as well: an answer of the egress proxy
-(mcp-egress) is not passed off as one of the site, and a refused private address no
+(mcp-egress: a refusal, an unreachable site, a site that does not accept a connection in
+time) is not passed off as one of the site, and a refused private address no
 longer comes with the advice to switch that rule off.
 
 A page that goes over a limit is a tool error that says so. The server stays up.
@@ -60,6 +61,9 @@ TOO_BIG, TOO_DEEP, TOO_LONG_TEXT = 3, 4, 5      # exit codes of the processes
 SIMPLIFIED_TO_NOTHING = "<error>Page failed to be simplified from HTML</error>"      # the package's words
 UNREACHABLE = "{host} cannot be reached, or its answer is not valid HTTP"
 NOT_PUBLIC = "the name {host} cannot be looked up, or it is not a public internet address, and this server only fetches those"
+NO_CONNECTION = "{host} did not accept a connection in time"
+PROXY_NO_CONNECTION = ("the proxy for all outgoing requests could not reach the proxy after it in time; "
+                       "this is not the site's fault")
 RAW_HINT = "Fetch it with raw=true to get the HTML itself."
 
 # Text codecs that Python knows but no page is written in. punycode takes minutes for
@@ -176,19 +180,23 @@ def _is_about_tls(exc):
 
 
 async def _egress_refusal(httpx, response):
-    """What is wrong when a 403 or 502 comes from the egress proxy itself, which it says in
-    its text (message() and badGateway() in browser/egress-proxy.mjs). None for the site's own."""
+    """What is wrong when a 403, 502 or 504 comes from the egress proxy itself, which it says in
+    its text (message(), badGateway() and timedOutText() in browser/egress-proxy.mjs). None for
+    the site's own."""
     start = bytearray()
     with contextlib.suppress(httpx.HTTPError, TimeoutError):        # the proxy's own text comes whole and at once
         async with asyncio.timeout(EGRESS_TEXT_SECONDS):
             async for data in response.stream:
                 start += data
-                if len(start) > 100:
+                if len(start) > 600:                                # a host name is 253 bytes at most
                     break
     if response.status_code == 502 and b" egress proxy: upstream unreachable" in start[:100]:
         return UNREACHABLE
     if response.status_code == 403 and start.startswith(b"Blocked by the ") and b" egress policy" in start[:100]:
         return NOT_PUBLIC
+    first = bytes(start[:600]).split(b"\n", 1)[0]
+    if response.status_code == 504 and b" egress proxy: " in first[:40] and b" did not accept a connection" in first:
+        return PROXY_NO_CONNECTION if b" egress proxy: the upstream proxy " in first else NO_CONNECTION
     return None
 
 
@@ -201,7 +209,7 @@ def limited_transport(httpx, inner, proxy_url=None):
             try:
                 response = await inner.handle_async_request(request)
                 try:
-                    if proxy_url and request.url.scheme == "http" and response.status_code in (403, 502):
+                    if proxy_url and request.url.scheme == "http" and response.status_code in (403, 502, 504):
                         refusal = await _egress_refusal(httpx, response)
                         if refusal:
                             raise Refused(refusal.format(host=request.url.host))
@@ -210,7 +218,10 @@ def limited_transport(httpx, inner, proxy_url=None):
                 finally:
                     await response.aclose()
             except httpx.ProxyError as exc:                 # the proxy opens no tunnel to an https site
-                refusal = {"502": UNREACHABLE, "403": NOT_PUBLIC}.get(str(exc)[:3])
+                # Only the status line comes with it; the proxy names a timeout of the proxy after
+                # it in the reason phrase (connectAnswer() in browser/egress-proxy.mjs).
+                refusal = PROXY_NO_CONNECTION if str(exc).startswith("504 Upstream Proxy Timeout") else {
+                    "502": UNREACHABLE, "403": NOT_PUBLIC, "504": NO_CONNECTION}.get(str(exc)[:3])
                 raise Refused(refusal.format(host=request.url.host) if refusal else f"the egress proxy answered {exc}") from None
             except httpx.ConnectTimeout:
                 raise Refused("no connection in time") from None

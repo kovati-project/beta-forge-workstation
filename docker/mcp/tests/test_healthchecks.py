@@ -93,8 +93,10 @@ def _clean_env(**extra):
     return env
 
 
-def _start(service, hung):
+def _start(service, hung, record=None):
     """The server of `service` on a free port, in front of a working or a hung program.
+    With `record` (a file), mcp-browser and mcp-code-exec get a program that opens a
+    session, never answers tools/list, and writes each DELETE to that file.
 
     Returns (process, port).
     """
@@ -106,11 +108,13 @@ def _start(service, hung):
         wait = [port]
     elif service == "mcp-browser":                                # auth-proxy.mjs and an HTTP server
         upstream = _free_port()
+        program = ["http-stuck", str(record)] if record else ["http-hung" if hung else "http"]
         cmd = [NODE, str(BROWSER_PROXY), "--listen-port", str(port), "--upstream-port", str(upstream), "--",
-               sys.executable, str(STAND_IN), "http-hung" if hung else "http"]
+               sys.executable, str(STAND_IN), *program]
         wait = [port, upstream]
     else:                                                         # server.py: no proxy
-        cmd = [sys.executable, str(STAND_IN), "http-hung" if hung else "http", "--auth", "--port", str(port)]
+        program = ["http-stuck", str(record)] if record else ["http-hung" if hung else "http", "--auth"]
+        cmd = [sys.executable, str(STAND_IN), *program, "--port", str(port)]
         wait = [port]
     proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     for p in wait:
@@ -170,7 +174,7 @@ def test_unhealthy_within_the_timeout_when_the_program_behind_it_hangs(checks, s
     finally:
         _stop(proc)
     assert code == 1, output
-    assert "no tools/list answer within 8 s" in output
+    assert "no tools/list answer within 7 s" in output
     assert took < _seconds(checks[service]["timeout"])
 
 
@@ -191,3 +195,30 @@ def test_unhealthy_at_once_when_nothing_listens(checks, service):
     code, output, took = _run_check(checks[service], _free_port())
     assert code == 1, output
     assert took < _seconds(checks[service]["timeout"])
+
+
+# mcp-browser has the node check, mcp-code-exec the python one of the other three.
+@pytest.mark.parametrize("service", ["mcp-browser", "mcp-code-exec"])
+def test_a_check_that_fails_still_ends_its_session(checks, service, tmp_path):
+    record = tmp_path / "deleted"
+    record.touch()
+    proc, port = _start(service, hung=True, record=record)
+    try:
+        code, output, took = _run_check(checks[service], port)
+    finally:
+        _stop(proc)
+    assert code == 1, output
+    assert "no tools/list answer within 7 s" in output
+    assert record.read_text().splitlines() == ["DELETE stuck-session"]
+    assert took < _seconds(checks[service]["timeout"])
+
+
+@pytest.mark.parametrize("service", ["mcp-browser", "mcp-code-exec"])
+def test_a_check_that_succeeds_ends_its_session(checks, service):
+    """The working stand-ins keep their sessions; a DELETE that ends one is answered 200."""
+    proc, port = _start(service, hung=False)
+    try:
+        code, output, _ = _run_check(checks[service], port)
+    finally:
+        _stop(proc)
+    assert code == 0 and "not ended" not in output, output

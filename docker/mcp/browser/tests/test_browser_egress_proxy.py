@@ -528,7 +528,7 @@ def test_an_upstream_proxy_that_does_not_answer_the_connection_gets_504(method):
             assert status == 504
         else:
             body = _connect_answer(proxy, "127.0.0.1:443")
-            assert body.startswith(b"HTTP/1.1 504 Gateway Timeout\r\n")
+            assert body.startswith(b"HTTP/1.1 504 Upstream Proxy Timeout\r\n")
         assert b"the upstream proxy (on the way to 127.0.0.1" in body
     finally:
         proc.kill()

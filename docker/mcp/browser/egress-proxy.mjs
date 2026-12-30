@@ -373,7 +373,8 @@ export function createEgressProxy({
     });
     request.on('error', (err) => {
       if (!client.writable) client.destroy();
-      else if (err.connectTimedOut) answer('504 Gateway Timeout', timedOut(authority));
+      // The reason phrase tells a client that sees only the status line (mcp-fetch) whose fault it is.
+      else if (err.connectTimedOut) answer('504 Upstream Proxy Timeout', timedOut(authority));
       else answer('502 Bad Gateway');
     });
     client.on('close', () => request.destroy());

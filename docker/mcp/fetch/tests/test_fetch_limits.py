@@ -224,6 +224,36 @@ def test_an_https_site_cannot_pass_for_the_egress_proxy():
     assert asyncio.run(run()).status_code == 403
 
 
+OWN_504 = b"mcp-egress egress proxy: site.test did not accept a connection within 10 s\n"
+UPSTREAM_504 = (b"mcp-browser egress proxy: the upstream proxy (on the way to site.test) did not accept "
+                b"a connection within 10 s\n")
+
+
+@pytest.mark.parametrize("body, said", [(OWN_504, fl.NO_CONNECTION), (UPSTREAM_504, fl.PROXY_NO_CONNECTION)],
+                         ids=["site", "upstream-proxy"])
+def test_a_site_that_did_not_accept_the_connection_is_named_as_such(body, said):
+    inner = Answer([body[:30], body[30:]], status=504)
+    with pytest.raises(fl.Refused) as refused:
+        get(inner, proxy_url="http://proxy.test:3128")
+    assert str(refused.value) == said.format(host="site.test") and inner.closed
+    assert get(Answer([body], status=504)).status_code == 504                       # without a proxy it is the site
+    for own in (b"", b"Gateway Timeout", b"x egress proxy: did not accept a connection"[2:]):
+        assert get(Answer([own], status=504), proxy_url="http://proxy.test:3128").status_code == 504
+    assert get(Answer([body], status=502), proxy_url="http://proxy.test:3128").status_code == 502
+
+
+def test_the_upstream_proxy_is_not_blamed_on_the_site():
+    assert "site" not in fl.PROXY_NO_CONNECTION.split(";")[0] and "{host}" not in fl.PROXY_NO_CONNECTION
+
+
+@pytest.mark.parametrize("line, said", [("504 Gateway Timeout", fl.NO_CONNECTION),
+                                        ("504 Upstream Proxy Timeout", fl.PROXY_NO_CONNECTION)])
+def test_a_tunnel_that_did_not_open_in_time_is_named_as_such(line, said):
+    with pytest.raises(fl.Refused) as refused:                                      # an https site
+        get(Answer(error=httpx.ProxyError(line)), proxy_url="http://proxy.test:3128")
+    assert str(refused.value) == said.format(host="site.test")
+
+
 def test_another_answer_to_a_tunnel_is_named():
     with pytest.raises(fl.Refused, match="the egress proxy answered 400 Bad Request"):
         get(Answer(error=httpx.ProxyError("400 Bad Request")), proxy_url="http://proxy.test:3128")
@@ -717,9 +747,18 @@ def test_a_private_address_is_refused_without_a_way_around_it(site):
 
 
 EGRESS = """
+import net from 'node:net';
 import { createEgressProxy } from %s;
-const open = process.argv.at(-1) === 'open';
-const server = createEgressProxy({ name: 'mcp-egress', log: () => {}, ...(open ? { isBlocked: () => false } : {}) });
+const policy = process.argv.at(-1);
+const open = policy !== 'strict';
+// `silent`: a connection to port 9 never opens (a site that does not react); `silent-upstream`:
+// the same for the proxy after this one. Both with a limit of 1 s.
+const silent = policy.startsWith('silent') ? {
+  connectTimeoutMs: 1000,
+  connect: (port, host) => (port === 9 ? Object.assign(new net.Socket(), { connecting: true }) : net.connect(port, host)),
+  ...(policy === 'silent-upstream' ? { upstream: { host: '127.0.0.1', port: 9 } } : {}),
+} : {};
+const server = createEgressProxy({ name: 'mcp-egress', log: () => {}, ...(open ? { isBlocked: () => false } : {}), ...silent });
 server.listen(0, '127.0.0.1', () => console.log(server.address().port));
 """
 
@@ -748,6 +787,33 @@ def test_the_real_egress_proxy_is_understood(site, tmp_path, policy, said):
         finally:
             proxy.kill()
             proxy.communicate()
+
+
+@real
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+@pytest.mark.parametrize("policy, said", [("silent", fl.NO_CONNECTION), ("silent-upstream", fl.PROXY_NO_CONNECTION)])
+def test_the_real_egress_proxy_connect_limit_is_understood(site, tmp_path, policy, said):
+    """A site (or the proxy after the egress proxy) that never accepts the connection."""
+    script = tmp_path / "egress.mjs"
+    script.write_text(EGRESS % json.dumps((HERE.parents[1] / "browser" / "egress-proxy.mjs").as_uri()), encoding="utf-8")
+    proxy = subprocess.Popen(["node", str(script), policy], stdout=subprocess.PIPE, text=True)
+    try:
+        address = f"http://127.0.0.1:{int(proxy.stdout.readline())}"
+
+        async def run():
+            async with client(site, [str(ENTRY), f"--proxy-url={address}"]) as fetch:
+                for scheme in ("http", "https"):
+                    started = time.monotonic()
+                    failed, text = await fetch(f"{scheme}://127.0.0.1:9/")
+                    assert failed and said.format(host="127.0.0.1") in text, text
+                    assert "status code 504" not in text and "answered 504" not in text, text
+                    assert time.monotonic() - started < 10
+                    if policy == "silent-upstream":
+                        assert "127.0.0.1 did not accept" not in text, text
+        asyncio.run(run())
+    finally:
+        proxy.kill()
+        proxy.communicate()
 
 
 @real
