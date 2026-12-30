@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from overseer import runner
+from overseer.supervisor import render_review
 
 from conftest import decision, ev, make_config, state
 from test_keeps_going import actions, after, finish, restart, until
@@ -280,12 +281,84 @@ async def test_a_closed_conversation_that_takes_a_message_is_read_again(harness)
     await until(lambda: status.asked)
     assert ov.runs[tid].closed == "c1"
     cursor = (await ov.digest(tid))["cursor"]
-    del order[:]  # the digest's own reading
     assert await ov.decide(tid, "steer", "go on", "Add a test.", cursor=cursor) is False
     assert oh.messages == [("c1", "Add a test.")]
     t = await stop(ov, tid)
     assert ("git", "c1") in order
     assert section(t["report"], "Changed files") == "- A hello.py"
+
+
+# ── the changed files of a digest or review ─────────────────────────────────
+
+NOT_READ = [CLOSED]  # the one entry without an earlier list
+
+
+async def closed_with(harness, older, then="null"):
+    """A watched run whose conversation reads closed once; `older` was read of it before."""
+    ov, oh, _, clock, status, tid = await start(harness, "STOPPED", then)
+    if older is not None:
+        oh.changes = older
+        await ov.digest(tid)
+    await until(lambda: status.asked)
+    assert ov.runs[tid].closed == "c1"
+    return ov, oh, clock, status, tid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("older, entries", [
+    (None, NOT_READ),
+    ([{"status": "A", "path": "hello.py"}], [CLOSED, OLDER, "A hello.py"]),
+    ([], [CLOSED, OLDER, "(it was empty then)"]),
+], ids=["none-read", "older-list", "older-empty"])
+async def test_a_digest_does_not_read_a_closed_conversation(harness, older, entries):
+    ov, oh, _, _, tid = await closed_with(harness, older)
+    order = watch_git(oh)
+    assert (await ov.digest(tid))["changed_files"] == entries
+    assert (await ov.digest(tid, wait=0.01))["changed_files"] == entries
+    assert order == []
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_digest_does_not_show_the_list_of_another_conversation(harness):
+    ov, _, _, _, tid = await closed_with(harness, None)
+    ov.runs[tid].seen_files = ("c0", ["- A other.py"])
+    assert (await ov.digest(tid))["changed_files"] == NOT_READ
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_digest_reads_a_conversation_that_runs_again(harness):
+    ov, oh, _, status, tid = await closed_with(harness, None, then="RUNNING")
+    order = watch_git(oh)
+    await until(lambda: len(status.asked) >= 2)
+    assert (await ov.digest(tid))["changed_files"] == ["A hello.py"] and order == [("git", "c1")]
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_that_takes_an_operators_message_is_read_again(harness):
+    ov, oh, _, _, tid = await closed_with(harness, None)
+    order = watch_git(oh)
+    assert await ov.message(tid, "go on")
+    assert (await ov.digest(tid))["changed_files"] == ["A hello.py"] and order == [("git", "c1")]
+    await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_review_of_a_closed_conversation_says_that_its_files_were_not_read(harness):
+    ov, oh, sup, _, status, tid = await start(
+        harness, "STOPPED", "null", decisions=[decision("continue")] * 40, cfg={"review_seconds": 30})
+    order = watch_git(oh)
+    await until(lambda: status.asked)
+    read, reviews = len(order), len(sup.reviews)
+    assert sup.reviews[0].changed_files == ["A hello.py"]
+    await until(lambda: len(sup.reviews) > reviews)
+    assert len(order) == read
+    files = sup.reviews[-1].changed_files
+    assert files == [CLOSED, OLDER, "A hello.py"]
+    assert f"<changed_files>\n- {CLOSED}\n- {OLDER}\n- A hello.py\n</changed_files>" in render_review(sup.reviews[-1])
+    await stop(ov, tid)
 
 
 # ── the status that cannot be had ───────────────────────────────────────────
