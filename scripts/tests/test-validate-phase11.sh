@@ -2,7 +2,7 @@
 # Test harness for the vLLM checks of scripts/validate-phase11.sh: vllm-4gpu and
 # vllm-embed are checked when the active loadout has them, or when nothing says
 # what should run; the completion requests to vllm-4gpu and, through the stable
-# address, to the active loadout's chat model, and what their answers count as.
+# address, to the active loadout's chat servers, and what their answers count as.
 # The overseer checks: test-deploy-phase11-overseer.sh.
 #
 # The script runs as a copy in a throwaway repo with /data/ rewritten to a
@@ -58,6 +58,14 @@ touch "$REPO/configs/continue/config.yaml" "$REPO/configs/continue/config.json" 
 #   STUB_CHAT_BODY, STUB_CHAT_CODE, STUB_CHAT_RC, STUB_CHAT_UPSTREAM
 #                   the same for the completion through the stable address (curl in
 #                   the loadout-manager container), and the server that answered
+#   STUB_BAD        servers whose own request (by a model name, or direct) gets
+#   STUB_BAD_BODY, STUB_BAD_CODE, STUB_BAD_RC, STUB_BAD_UPSTREAM
+#                   this instead of a completion (default: HTTP 500)
+#   STUB_HANG_OTHERS  docker does not answer those requests
+#   STUB_NO_NAMES   containers whose command names no model
+#   STUB_NAMES_EQ   commands written as --served-model-name=<name>
+#   STUB_INSPECT_HANG, STUB_INSPECT_FAILS
+#                   `docker inspect` of those commands hangs, or docker is gone
 #   STUB_EXEC_RC    docker cannot run curl in that container
 #   STUB_EXEC_HANG  docker does not answer that call
 #   STUB_MANAGER_STATE  what `docker inspect` says of loadout-manager
@@ -69,18 +77,43 @@ LOG="$WORK/calls.log"
 STDIN_LOG="$WORK/stdin.log"     # the curl config lines sent into the container
 export LOG STDIN_LOG
 mkdir -p "$BIN"
+# What `docker inspect` prints of each vllm container: its command, as compose has it.
+CMDS="$WORK/commands"
+export CMDS
+awk '/^  [a-z0-9-]+:$/ { svc = $1; sub(":", "", svc) }
+     cmd && !/^      [^ ]/ { print ""; cmd = 0 }
+     cmd { sub(/^ +/, ""); printf " %s", $0; next }
+     svc ~ /^vllm-/ && /^    command: >$/ { cmd = 1; printf "/%s", svc }' \
+    "$ROOT/docker/compose.inference.yml" > "$CMDS"
+grep -q '^/vllm-huihui-fp8 .* --served-model-name ' "$CMDS" || { echo "FAIL: no commands read from compose"; exit 1; }
 cat > "$BIN/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "ps --format {{.Names}}")
     [[ -z "${STUB_DOCKER_DOWN:-}" ]] || exit 1
     for n in ${STUB_RUNNING:-} ${STUB_NO_MANAGER-loadout-manager}; do echo "$n"; done ;;
-  "ps -q") [[ -z "${STUB_DOCKER_DOWN:-}" ]] || exit 1; echo 0123456789ab ;;
+  "ps -q") [[ -z "${STUB_DOCKER_DOWN:-}" && ! -e "$HANG.gone" ]] || exit 1; echo 0123456789ab ;;
+  "inspect -f {{.Name}}{{range .Config.Cmd}} {{.}}{{end}} "*)
+    printf 'docker %s\n' "$*" >> "$LOG"
+    [[ -z "${STUB_INSPECT_HANG:-}" ]] || exec sleep 30
+    [[ -z "${STUB_INSPECT_FAILS:-}" ]] || { : > "$HANG.gone"; exit 1; }
+    shift 3
+    rc=0
+    for n in "$@"; do
+        if [[ " ${STUB_RUNNING:-} " != *" $n "* ]]; then rc=1
+        elif [[ " ${STUB_NO_NAMES:-} " == *" $n "* ]]; then echo "/$n /models/x --tensor-parallel-size 2"
+        elif [[ -n "${STUB_NAMES_EQ:-}" ]]; then grep "^/$n " "$CMDS" | sed 's/--served-model-name /--served-model-name=/'
+        else grep "^/$n " "$CMDS"; fi
+    done
+    exit $rc ;;
   "exec -i loadout-manager curl "*)
     cat > "$STDIN_LOG"
     printf 'docker %s\n' "${*//$'\n'/ }" >> "$LOG"
     [[ -z "${STUB_EXEC_RC:-}" ]] || exit "$STUB_EXEC_RC"
-    if [[ -n "${STUB_EXEC_HANG:-}" ]]; then
+    all=$*
+    [[ "$all" =~ \"model\":\ \"([^\"]*)\" ]]
+    model=${BASH_REMATCH[1]}
+    if [[ -n "${STUB_EXEC_HANG:-}" || ( -n "${STUB_HANG_OTHERS:-}" && "$model" != kovati-chat ) ]]; then
         # The sleep holds the script's pipe: end it with the stub.
         sleep 30 &
         child=$!
@@ -91,8 +124,31 @@ case "$*" in
         exit 0
     fi
     ok='{"choices":[{"text":"return a + b"}]}'
-    printf '%s\n%s %s' "${STUB_CHAT_BODY-$ok}" "${STUB_CHAT_CODE:-200}" "${STUB_CHAT_UPSTREAM:-}"
-    exit "${STUB_CHAT_RC:-0}" ;;
+    if [[ "$model" == kovati-chat ]]; then
+        printf '%s\n%s %s' "${STUB_CHAT_BODY-$ok}" "${STUB_CHAT_CODE:-200}" "${STUB_CHAT_UPSTREAM:-}"
+        exit "${STUB_CHAT_RC:-0}"
+    fi
+    # Asked directly: the address names the server. By name: the first running one
+    # that serves it, as the stable address does.
+    server="" upstream=""
+    if [[ "$all" == *http://vllm-* ]]; then
+        server=${all#*http://}
+        server=${server%%:8000*}
+    else
+        while read -r line; do
+            s=${line%% *}
+            s=${s#/}
+            [[ " ${STUB_RUNNING:-} " == *" $s "* && " $line " == *" $model "* ]] || continue
+            server=$s upstream=$s
+            break
+        done < "$CMDS"
+    fi
+    if [[ " ${STUB_BAD:-} " == *" $server "* ]]; then
+        boom='{"error":{"message":"boom","code":500}}'
+        printf '%s\n%s %s' "${STUB_BAD_BODY-$boom}" "${STUB_BAD_CODE:-500}" "${STUB_BAD_UPSTREAM-$upstream}"
+        exit "${STUB_BAD_RC:-0}"
+    fi
+    printf '%s\n200 %s' "$ok" "$upstream" ;;
   "compose version" | "compose -f docker/compose.codegen.yml config") ;;
   "inspect -f {{.State.Status}} loadout-manager") echo "${STUB_MANAGER_STATE:-running}" ;;
   *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
@@ -139,11 +195,13 @@ EOF
 chmod +x "$TBIN/timeout"
 TIMED="$TBIN:$BIN:$PATH"
 # The same script with a limit of 1 s on that call.
-sed 's/CHAT_EXEC_LIMIT=75$/CHAT_EXEC_LIMIT=1/' "$REPO/scripts/validate-phase11.sh" > "$REPO/scripts/quick.sh"
+sed -e 's/CHAT_EXEC_LIMIT=75$/CHAT_EXEC_LIMIT=1/' -e 's/NAMES_LIMIT=30$/NAMES_LIMIT=1/' \
+    "$REPO/scripts/validate-phase11.sh" > "$REPO/scripts/quick.sh"
 
 run() { # run [VAR=value ...]: sets OUT and RC
     : > "$LOG"
     : > "$STDIN_LOG"
+    rm -f "$HANG.gone"
     OUT=$(env -u DISABLED_SERVICES -u LOADOUT_API PATH="$BIN:$PATH" \
         STUB_RUNNING="openhands vllm-4gpu vllm-embed" "$@" \
         timeout 60 bash "$REPO/scripts/${SCRIPT:-validate-phase11.sh}" 2>&1 </dev/null)
@@ -450,6 +508,165 @@ run STUB_METRICS="$(metrics image-studio comfyui rembg vllm-pair-b)" \
     STUB_RUNNING="openhands comfyui rembg vllm-pair-b" STUB_CHAT_CODE=500
 check "image-studio: its pair B model is asked" says "✗ kovati-chat completion through the stable address (vllm-pair-b) failed: HTTP 500"
 
+echo "validate-phase11.sh: every chat server of the loadout"
+FP8=vllm-huihui-fp8
+FP8_NAME=huihui-qwen3.8-27b-abliterated
+FP8_PASSED="✓ $FP8 completes through the stable address (model $FP8_NAME)"
+FP8_FAILED="✗ $FP8 completion through the stable address (model $FP8_NAME) failed:"
+requests() { [[ "$(grep -c '^docker exec -i ' "$LOG")" -eq "$1" ]]; }
+
+dual STUB_CHAT_UPSTREAM="$CODER"
+check "dual, both working: exits 0"            rc_is 0
+check "  kovati-chat passes"                   says "$CHAT_PASSED"
+check "  the second server passes too"         says "$FP8_PASSED"
+check "  asked for by its model name"          asked "\"model\": \"$FP8_NAME\""
+check "  one request each"                     requests 2
+
+# second_fails <case> <what it must say> [VAR=value ...]
+second_fails() {
+    local desc=$1 want=$2
+    shift 2
+    dual STUB_CHAT_UPSTREAM="$CODER" STUB_BAD="$FP8" "$@"
+    check "$desc: exits 1"                     rc_is 1
+    check "  says what was seen"               says "$want"
+    check "  only that fails"                  crosses 1
+}
+second_fails "the second server fails the completion" "$FP8_FAILED HTTP 500 (check: docker logs --tail 50 $FP8)"
+check "  kovati-chat still passes"             says "$CHAT_PASSED"
+second_fails "it gives no answer" "$FP8_FAILED no answer within 60 s" \
+    STUB_BAD_RC=28 STUB_BAD_CODE=000 STUB_BAD_BODY=
+second_fails "it is not ready" \
+    "✗ $FP8 is not answering (HTTP 503 model_not_ready, model $FP8_NAME)" \
+    STUB_BAD_CODE=503 STUB_BAD_BODY="$(proxy_error model_not_ready)" STUB_BAD_UPSTREAM=
+second_fails "the manager does not count it as running" \
+    "✗ $FP8: the stable address does not serve its model $FP8_NAME (HTTP 404 model_not_found" \
+    STUB_BAD_CODE=404 STUB_BAD_BODY="$(proxy_error model_not_found)" STUB_BAD_UPSTREAM=
+second_fails "another server gets its request" \
+    "✗ $FP8 did not get the request for its model $FP8_NAME: the stable address sent it to $CODER" \
+    STUB_BAD_CODE=200 STUB_BAD_BODY='{"choices":[{"text":"return"}]}' STUB_BAD_UPSTREAM="$CODER"
+dual STUB_CHAT_UPSTREAM="$CODER" STUB_RUNNING="openhands $CODER vllm-embed"
+check "no container for it: exits 1"           rc_is 1
+check "  named"                                says "✗ $FP8 not asked: it has no container (check: docker ps -a"
+check "  only that"                            crosses 1
+dual STUB_CHAT_UPSTREAM="$CODER" STUB_NO_NAMES="$FP8"
+check "no model name for it: exits 1"          rc_is 1
+check "  named"                                says "✗ $FP8 not asked: its container names no model (--served-model-name; check: docker inspect $FP8)"
+dual STUB_CHAT_CODE=500 STUB_BAD="$FP8"
+check "both fail: two failures"                crosses 2
+dual STUB_CHAT_CODE=503 STUB_CHAT_BODY="$(proxy_error model_not_ready)" STUB_BAD="$FP8"
+check "the first not ready: the second is asked" says "$FP8_FAILED HTTP 500"
+dual STUB_CHAT_UPSTREAM="$FP8" STUB_BAD="$FP8"
+check "kovati-chat went to the second: that one is asked too" says "$FP8_FAILED HTTP 500"
+check "  the first is not reported twice"      crosses 2
+dual STUB_CHAT_UPSTREAM="$CODER" STUB_NAMES_EQ=1
+check "names written with '=': read too"       says "$FP8_PASSED"
+# Both switched off, both running: which one answered is not known.
+run STUB_METRICS="$(metrics inference-huihui-fp8-dual vllm-embed)" STUB_RUNNING="$DUAL_UP" \
+    DISABLED_SERVICES="$CODER $FP8" STUB_CHAT_RC=28 STUB_CHAT_CODE=000 STUB_CHAT_BODY= STUB_BAD="$FP8"
+check "both switched off: none is guessed"     says "✗ kovati-chat completion through the stable address failed: no answer within 60 s (check: docker logs --tail 50 loadout-manager)"
+check "  each is asked"                        requests 3
+
+# The first switched off in DISABLED_SERVICES, still running and healthy.
+off STUB_CHAT_UPSTREAM="$CODER" STUB_BAD="$FP8"
+check "first switched off, second broken: exits 1" rc_is 1
+check "  the second is named"                  says "$FP8_FAILED HTTP 500"
+check "  only that"                            crosses 1
+off STUB_CHAT_RC=28 STUB_CHAT_CODE=000 STUB_CHAT_BODY= STUB_BAD="$FP8"
+check "which answered unknown: both asked"     requests 3
+check "  the broken one named"                 says "$FP8_FAILED HTTP 500"
+run STUB_METRICS="$(metrics inference-huihui-fp8-dual "$CODER" vllm-embed)" STUB_RUNNING="$DUAL_UP" \
+    DISABLED_SERVICES="$FP8" STUB_CHAT_UPSTREAM="$CODER" STUB_BAD="$FP8" \
+    STUB_BAD_CODE=404 STUB_BAD_BODY="$(proxy_error model_not_found)" STUB_BAD_UPSTREAM=
+check "switched off and not served: exits 0"   rc_is 0
+check "  a warning"                            says "⊘ $FP8 not checked: it is in DISABLED_SERVICES and the stable address does not serve it"
+
+# One chat server: one request, and its container is not looked into.
+# one_request <case> [VAR=value ...]
+one_request() {
+    local desc=$1
+    shift
+    run "$@"
+    check "$desc: exits 0"                     rc_is 0
+    check "  one request"                      requests 1
+    check "  no names read"                    never_asked "{{.Config.Cmd}}"
+}
+one_request "vllm-4gpu" STUB_METRICS="$DEFAULT" STUB_CHAT_UPSTREAM=vllm-4gpu
+one_request "huihui" STUB_METRICS="$(metrics inference-huihui-4gpu vllm-huihui vllm-embed)" \
+    STUB_RUNNING="openhands vllm-huihui vllm-embed" STUB_CHAT_UPSTREAM=vllm-huihui
+one_request "pair A" STUB_METRICS="$(metrics inference-pair-a vllm-pair-a vllm-embed)" \
+    STUB_RUNNING="openhands vllm-pair-a vllm-embed" STUB_CHAT_UPSTREAM=vllm-pair-a
+
+# Custom loadouts. pair-a and huihui both serve huihui-qwen3.8-27b-abliterated;
+# pair-a also has its own current-model.
+SHARED=(STUB_METRICS="$(metrics my-shared vllm-pair-a "$FP8" vllm-embed)"
+    STUB_RUNNING="openhands vllm-pair-a $FP8 vllm-embed" STUB_CHAT_UPSTREAM=vllm-pair-a)
+printf 'LLM_PROXY_API_KEY=%s\n' fake-key > "$REPO/docker/.env"
+run "${SHARED[@]}"
+check "no name of its own: exits 0"            rc_is 0
+check "  says so"                              says "⊘ $FP8: every model name it serves is also another server's"
+check "  asked directly"                       says "✓ $FP8 completes asked directly (model $FP8_NAME)"
+check "  at its own address"                   asked "http://$FP8:8000/v1/completions"
+check "  without the stable address's key"     bash -c '! grep -q . "$1"' _ "$STDIN_LOG"
+dual STUB_CHAT_UPSTREAM="$CODER"
+check "by name through the stable address: with the key" grep -qF "Bearer fake-key" "$STDIN_LOG"
+rm -f "$REPO/docker/.env"
+# A switched-off server's place in the order is not known: its names are not used.
+run STUB_METRICS="$(metrics my-shared "$FP8" vllm-embed)" DISABLED_SERVICES=vllm-pair-a \
+    STUB_RUNNING="openhands vllm-pair-a $FP8 vllm-embed" STUB_CHAT_UPSTREAM=vllm-pair-a
+check "a switched-off server has the name: asked directly" says "✓ $FP8 completes asked directly (model $FP8_NAME)"
+run "${SHARED[@]}" STUB_BAD="$FP8"
+check "  broken: exits 1"                      rc_is 1
+check "  says so"                              says "✗ $FP8 completion asked directly (model $FP8_NAME) failed: HTTP 500 (check: docker logs --tail 50 $FP8)"
+run STUB_METRICS="$(metrics my-shared "$FP8" vllm-pair-a vllm-embed)" \
+    STUB_RUNNING="openhands vllm-pair-a $FP8 vllm-embed" STUB_CHAT_UPSTREAM="$FP8"
+check "the other order: by its own name"       says "✓ vllm-pair-a completes through the stable address (model current-model)"
+check "  no warning"                           lacks "every model name"
+
+# A loadout the manager lists no service of: those that run are asked.
+run STUB_METRICS="$(metrics gone-loadout)" STUB_RUNNING="openhands $CODER $FP8 vllm-embed" \
+    STUB_CURL_DOWN=8002 STUB_CHAT_UPSTREAM="$CODER" STUB_BAD="$FP8"
+check "unknown loadout: the second one too"    says "$FP8_FAILED HTTP 500"
+check "  exits 1"                              rc_is 1
+
+echo "validate-phase11.sh: one failure for one cause, however many servers"
+# blocked <case> <what it must say> <requests> [VAR=value ...]
+blocked() {
+    local desc=$1 want=$2 n=$3
+    shift 3
+    run STUB_METRICS="$THREE" STUB_RUNNING="openhands vllm-pair-a vllm-huihui vllm-pair-b vllm-embed" \
+        STUB_CHAT_UPSTREAM=vllm-pair-a "$@"
+    check "$desc: exits 1"                     rc_is 1
+    check "  says it"                          says "$want"
+    check "  once"                             crosses 1
+    check "  and no further request"           requests "$n"
+}
+THREE="$(metrics my-three vllm-pair-a vllm-pair-b vllm-huihui vllm-embed)"
+blocked "key refused" "✗ kovati-chat not checked: the stable address refused" 1 STUB_CHAT_CODE=401
+blocked "a switch" "✗ kovati-chat not checked: a loadout switch is in progress" 1 \
+    STUB_CHAT_CODE=503 STUB_CHAT_BODY="$(proxy_error loadout_switching)"
+blocked "nothing listens" "(curl exit 7, HTTP 000)" 1 STUB_CHAT_RC=7 STUB_CHAT_CODE=000 STUB_CHAT_BODY=
+blocked "curl not run" "✗ kovati-chat not checked: curl could not be run" 1 STUB_EXEC_RC=126
+blocked "a switch after kovati-chat" "✗ vllm-pair-b not checked: a loadout switch is in progress, run this again" 2 \
+    STUB_BAD=vllm-pair-b STUB_BAD_CODE=503 STUB_BAD_BODY="$(proxy_error loadout_switching)"
+blocked "the loadout stopped meanwhile" "✗ vllm-pair-b not checked: the stable address has no chat model any more" 2 \
+    STUB_BAD=vllm-pair-b STUB_BAD_CODE=503 STUB_BAD_BODY="$(proxy_error no_active_model)"
+blocked "the listener gone meanwhile" "✗ vllm-pair-b not checked: nothing listens on the stable address any more" 2 \
+    STUB_BAD=vllm-pair-b STUB_BAD_RC=7 STUB_BAD_CODE=000 STUB_BAD_BODY=
+SCRIPT=quick.sh
+blocked "docker hangs at the next request" "✗ vllm-pair-b not checked: Docker gave no answer in 1 s" 2 \
+    STUB_HANG_OTHERS=1
+blocked "docker hangs reading the names" "✗ Not checked: vllm-pair-b vllm-huihui (Docker gave no answer in 1 s; run: docker ps)" 1 \
+    STUB_INSPECT_HANG=1
+SCRIPT=validate-phase11.sh
+blocked "docker gone meanwhile" "✗ Not checked: vllm-pair-b vllm-huihui (cannot query docker; run: docker ps)" 1 \
+    STUB_INSPECT_FAILS=1
+# A server asked directly that is down is one server's fault: the next is still asked.
+run STUB_METRICS="$(metrics my-three vllm-pair-a vllm-huihui vllm-pair-b vllm-embed)" \
+    STUB_RUNNING="openhands vllm-pair-a vllm-huihui vllm-pair-b vllm-embed" STUB_CHAT_UPSTREAM=vllm-pair-a \
+    STUB_BAD=vllm-huihui STUB_BAD_RC=7 STUB_BAD_CODE=000 STUB_BAD_BODY=
+check "no direct answer: that server fails"    says "✗ vllm-huihui completion asked directly (model $FP8_NAME) failed:"
+check "  the next is still asked"              says "✓ vllm-pair-b completes through the stable address (model huihui-qwen3.8-27b-coder390-abliterated)"
+
 # The key: to curl on stdin, never in docker's arguments or the output.
 KEY='fake "key" \ for test'
 printf "LLM_PROXY_API_KEY='%s'\n" "$KEY" > "$REPO/docker/.env"
@@ -468,6 +685,7 @@ rm -f "$REPO/docker/.env"
 
 run STUB_METRICS="$DUAL" STUB_RUNNING="$DUAL_UP" PATH="$NOJQ"
 check "no jq: cannot be checked"               says "✗ kovati-chat completion through the stable address ($CODER) not checked: jq is not installed"
+check "  said once, not for each server"       crosses 1
 
 echo "validate-phase11.sh: the vllm-4gpu loadout through the stable address"
 run STUB_METRICS="$DEFAULT"

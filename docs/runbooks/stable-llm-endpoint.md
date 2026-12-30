@@ -172,8 +172,15 @@ same way; apps that use it need no change if the model name stays `kovati-chat`.
 `bash scripts/validate-phase11.sh` asks `kovati-chat` for one short completion when the
 active loadout has a chat model. It asks from inside the `loadout-manager` container
 (port 8801 is not published) and sends `LLM_PROXY_API_KEY` when `docker/.env` has one.
-It asks `kovati-chat` only: in a loadout with two chat servers the other one gets no
-completion from it.
+Every other chat server of the loadout (`vllm-huihui-fp8` in
+`inference-huihui-fp8-dual`) then gets one completion of its own, through the same
+address, by a model name its container was started with (`--served-model-name`). The
+requests run one after the other, each with a limit of 60 s.
+
+A name goes to the first server of the loadout that serves it. A custom loadout can
+therefore hold a server that the stable address never reaches, because each of its
+names belongs to an earlier one: the script warns and asks that server directly. Give
+it a name of its own in `docker/compose.inference.yml` to reach it through the address.
 
 By hand:
 
