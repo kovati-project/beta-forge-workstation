@@ -61,7 +61,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
-from .envfile import PENDING_DIR, pending_write_age, read_env
+from .envfile import PENDING_COMMAND, PENDING_DIR, pending_write_age, read_env
 from .errors import error_response
 from .filecache import FileCache
 from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
@@ -210,8 +210,8 @@ WRITE_SECONDS = 10
 
 class UnfinishedWrite(OSError):
     """A write of docker/.env is unfinished, by the rule that makes a settings save
-    answer 409 (envfile.pending_copies): what the file holds now is not taken for its
-    settings. ``running``: the write may still be going on."""
+    answer 409 (envfile.pending_copies); treated like an unreadable file.
+    ``running``: the write may still be going on."""
 
     def __init__(self, running: bool):
         super().__init__()
@@ -279,11 +279,14 @@ def env_file_settings() -> Optional[Dict[str, str]]:
         if error != _read_error:
             _read_error = error
             logger.error(
-                "Cannot read docker/.env (%s): %s. See docs/security-api-access.md.", error,
+                "Cannot read docker/.env (%s): %s. %sSee docs/security-api-access.md.", error,
                 "it has not been read since start, so every request that needs sign-in is "
                 "refused (503)" if _last_read is None else
                 "the access settings as last read stay in effect, and if sign-in is on in "
-                "them every request that needs it is refused (503)")
+                "them every request that needs it is refused (503)",
+                f"A write of it did not finish; run in the repository directory on the host "
+                f"to see how to restore it: {PENDING_COMMAND} . " 
+                if isinstance(e, UnfinishedWrite) else "")
         return _last_read
     if _read_error is not None:
         _read_error = None

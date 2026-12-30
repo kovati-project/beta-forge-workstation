@@ -465,6 +465,7 @@ def _leave(env_file, content):
 @pytest.mark.parametrize("place", [".", "env-pending"])
 @pytest.mark.parametrize("left", LEFT)
 def test_an_unfinished_write_keeps_the_settings_as_last_read(lm, access, caplog, place, left):
+    from api import envfile
     key = _make_key()
     access.ENV_FILE.write_text(WHOLE)
     lan = _client(lm)
@@ -478,6 +479,7 @@ def test_an_unfinished_write_keeps_the_settings_as_last_read(lm, access, caplog,
             _assert_unavailable(access, lan.post("/stop", headers=key))
         (line,) = _errors(caplog)
         assert "(UnfinishedWrite)" in line and "as last read" in line
+        assert envfile.PENDING_COMMAND in line
 
         access.ENV_FILE.write_text(copy.read_text())    # finished by hand, the copy not removed
         assert lan.post("/stop").status_code == 401
@@ -571,7 +573,7 @@ def test_a_save_by_the_api_refuses_nothing(lm, access, caplog, monkeypatch, half
     assert _errors(caplog) == []
 
 
-def test_a_save_by_the_api_that_fails_is_noticed(lm, access, monkeypatch):
+def test_a_failed_save_by_the_api_counts_as_unfinished(lm, access, monkeypatch):
     from api import envfile
     access.ENV_FILE.write_text(WHOLE)
     assert _client(lm).post("/stop").status_code == 401
@@ -589,7 +591,7 @@ def test_a_save_by_the_api_that_fails_is_noticed(lm, access, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt" or not shutil.which("bash"), reason="needs bash")
-def test_a_write_by_the_host_scripts_that_fails_is_noticed(access):
+def test_a_failed_write_by_the_host_scripts_counts_as_unfinished(access):
     access.ENV_FILE.write_text(WHOLE)
     assert access.require_auth_enabled() is True and access.settings_unavailable() is False
     # env_file_write whose copy over the file fails after a part
