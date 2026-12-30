@@ -13,7 +13,7 @@ from overseer import runner
 from conftest import decision, ev, make_config, state
 from test_keeps_going import actions, after, finish, restart, until
 from test_report_always import CLOSED, OLDER, PUSH, TASK, section, status_error, watch_git, watching
-from test_review_wait import Model
+from test_review_wait import UNREACHABLE, Model
 
 CLOSED_REASON = "OpenHands closed the conversation"
 # A command that has not come back: the log ends with the agent running it.
@@ -240,6 +240,52 @@ async def test_a_message_that_is_being_delivered_is_not_cut_short(harness):
     await until(lambda: oh.messages)
     assert before == [] and not ov.runs[tid].ended
     await stop(ov, tid)
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_overseer_paused_is_not_ended_as_closed_while_quiet(harness):
+    """Its pause is not reported, and a message was refused by the closed conversation and
+    dropped: the run ends for the pause, not as closed by OpenHands."""
+    ov, oh, _, clock = harness([], scripts=[[BUSY + PUSH]])
+    ov.supervisor = model = Model(clock)
+    model.error, model.answers = UNREACHABLE, [UNREACHABLE, decision("steer", "Do not push.")]
+    oh.pause_works = False
+
+    async def refused(cid, text):
+        oh.status[cid] = "STOPPED"
+        raise status_error(500)
+
+    oh.send_message = refused
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    assert "discarded" in actions(ov, tid) and oh.status["c1"] == "STOPPED"  # it was refused
+    assert t["outcome"] == runner.NOT_PAUSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["RUNNING", "STARTING"])
+async def test_a_closed_conversation_that_runs_again_is_read_again(harness, then):
+    ov, oh, _, _, status, tid = await start(harness, "STOPPED", then)
+    order = watch_git(oh)
+    await until(lambda: len(status.asked) >= 2)
+    t = await stop(ov, tid)
+    assert ("git", "c1") in order
+    assert section(t["report"], "Changed files") == "- A hello.py"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_conversation_that_takes_a_message_is_read_again(harness):
+    ov, oh, _, _, status, tid = await start(harness, "STOPPED", "null")  # null says neither
+    order = watch_git(oh)
+    await until(lambda: status.asked)
+    assert ov.runs[tid].closed == "c1"
+    cursor = (await ov.digest(tid))["cursor"]
+    del order[:]  # the digest's own reading
+    assert await ov.decide(tid, "steer", "go on", "Add a test.", cursor=cursor) is False
+    assert oh.messages == [("c1", "Add a test.")]
+    t = await stop(ov, tid)
+    assert ("git", "c1") in order
+    assert section(t["report"], "Changed files") == "- A hello.py"
 
 
 # ── the status that cannot be had ───────────────────────────────────────────

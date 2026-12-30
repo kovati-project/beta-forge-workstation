@@ -693,6 +693,53 @@ async def test_a_worse_second_reading_keeps_the_first_marked_older(harness):
     assert "+print('hello')" in t["report"]
 
 
+@pytest.mark.asyncio
+async def test_a_later_reading_replaces_an_earlier_one_and_is_not_marked_older(harness):
+    ov, oh, _, _ = harness([decision("escalate", "Fix it.")], scripts=[[WORK, ASK]])
+    stop, asked = oh.stop, []
+
+    async def numbered(cid):
+        asked.append(cid)
+        return [{"status": "A", "path": f"read{len(asked)}.py"}]
+
+    async def refused(cid):
+        raise httpx.ConnectError("OpenHands is restarting")
+
+    oh.git_changes, oh.stop = numbered, refused
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    oh.stop = stop
+    await until(lambda: not ov.store.get_meta(UNSTOPPED_KEY))
+    assert t["status"] == "failed" and len(asked) > 2
+    assert section(t["report"], "Changed files") == f"- A read{len(asked)}.py"
+
+
+@pytest.mark.asyncio
+async def test_a_reading_from_before_the_conversation_closed_is_marked_older(harness):
+    """The first try to stop it for an escalation reads it and fails; it is closed then."""
+    ov, oh, _, clock = harness([], scripts=[[WORK + PUSH]])
+    ov.supervisor = model = Model(clock)
+    model.error, model.answers = UNREACHABLE, [UNREACHABLE, decision("escalate", "Fix it.")]
+    order, stop = watch_git(oh), oh.stop
+
+    async def refused(cid):
+        order.append(("stop", cid))
+        oh.status[cid] = "STOPPED"
+        raise httpx.ConnectError("OpenHands is restarting")
+
+    oh.stop = refused
+    tid = ov.submit(TASK)
+    [t] = await finish(ov, tid)
+    oh.stop = stop
+    await until(lambda: not ov.store.get_meta(UNSTOPPED_KEY))
+    assert t["status"] == "failed"
+    nothing_read_after_the_stop(order)  # it was closed from the first try on
+    assert section(t["report"], "Changed files") == (
+        f"{CLOSED}\nOlder, read at an earlier try to stop it; "
+        "the list and the diffs below may be out of date:\n- A hello.py")
+    assert "+print('hello')" in t["report"]
+
+
 # ── a conversation known to be closed is not read ───────────────────────────
 
 @pytest.mark.asyncio
@@ -1027,9 +1074,10 @@ def test_a_change_within_a_masked_value_shows_as_a_change(separator, old, new):
 
 
 def test_a_blank_line_of_a_diff_stays_blank():
-    old = 'password="x1x1\x0c\x0cx2x2"\n\nq: 1\n'
+    """Also one between form feeds, in a line whose other parts are blanked."""
+    old = 'password="x1x1\x0c\x0cx2x2"\nq: 1\n'
     diff = _diff_text({"original": old, "modified": old.replace("q: 1", "q: 2")}, "f")
-    assert "\n \n-q: 1\n+q: 2\n" in diff
+    assert "\n [redacted]\x0c \x0c [redacted]\n-q: 1\n+q: 2\n" in diff
 
 
 def test_an_added_first_line_is_masked_as_any_other():
