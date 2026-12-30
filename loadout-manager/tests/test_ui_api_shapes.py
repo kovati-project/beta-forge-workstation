@@ -191,6 +191,14 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
 
 # ── the answers: each builder returns every variant worth a field ────────────
 
+def _with_a_lost_gpu(w, path):
+    import pynvml
+    real = pynvml.nvmlDeviceGetMemoryInfo
+    with w.monkeypatch.context() as m:
+        m.setattr(pynvml, "nvmlDeviceGetMemoryInfo", lambda h: real(h) if h else 1 / 0)
+        return _ok(w.client.get(path))
+
+
 def status(w):
     w.lm.make_active("inference-4gpu")
     w.lm.main.state.update(phase="pulling", last_stopped="idle", last_error="boom",
@@ -212,10 +220,11 @@ def status(w):
         m.setattr(w.lm.main, "_state_not_saved", "r")                      # state_not_saved
         m.setattr(w.lm.main, "_state_unread", True)                        # state_not_read
         annotated = _ok(w.client.get("/status"))
+    one_lost = _with_a_lost_gpu(w, "/status")                              # unreadable
     w.lm.telemetry_down()
     blind = _ok(w.client.get("/status"))
     w.lm.nvml.reset()
-    return [annotated, blind]
+    return [annotated, one_lost, blind]
 
 
 def loadouts(w):
@@ -241,10 +250,11 @@ def services(w):
 
 def gpu_metrics(w):
     up = _ok(w.client.get("/api/metrics/gpu"))
+    one_lost = _with_a_lost_gpu(w, "/api/metrics/gpu")
     w.lm.telemetry_down()
     down = _ok(w.client.get("/api/metrics/gpu"))
     w.lm.nvml.reset()
-    return [up, down]
+    return [up, one_lost, down]
 
 
 def system_metrics(w):

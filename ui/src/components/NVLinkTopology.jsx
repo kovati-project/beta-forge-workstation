@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { useApp } from '../context/useApp';
-import { nvlinkBridges } from '../utils/gpus';
+import { nvlinkBridges, unreadableGpus } from '../utils/gpus';
 import { Unavailable } from './Unavailable';
 import './NVLinkTopology.css';
 import { asSentence } from '../utils/apiErrors';
@@ -50,6 +50,8 @@ export function NVLinkTopology() {
   // keeps its box and its bridge.
   const rows = toRows(state.knownGpus, state.gpuBridges);
 
+  const unreadable = unreadableGpus(state.gpuTelemetry);
+
   const getServiceType = (gpu) => {
     if (!gpu || gpu.vram_used_gb < 1) return null;
     return gpu.service_type || 'inference'; // Default to inference
@@ -67,9 +69,9 @@ export function NVLinkTopology() {
 
   const describeGpu = (index) => {
     const gpu = gpuMap[index];
-    if (!gpu) return `GPU ${index}: no reading, reported earlier, not now`;
+    if (!gpu) return `GPU ${index}: no reading, ${unreadable[index] || 'reported earlier, not now'}`;
     return `GPU ${index}: ${gpuRole(gpu)}, ${gpu.vram_used_gb.toFixed(1)} of ${gpu.vram_total_gb} GiB, `
-      + `${gpu.utilization_pct}% busy, ${gpu.temp_c}°C`;
+      + `${gpu.utilization_pct ?? '—'}% busy, ${gpu.temp_c ?? '—'}°C`;
   };
 
   const joins = rows.filter((row) => row.bridge)
@@ -87,7 +89,7 @@ export function NVLinkTopology() {
           <rect x={x} y={y} width="80" height="56" strokeWidth="1" rx="3" className="gpu-box" />
           <text x={x + 40} y={y + 14} textAnchor="middle" className="gpu-label">GPU {index}</text>
           {/* One line is wider than the box. */}
-          {['reported', 'earlier,', 'not now'].map((words, i) => (
+          {(unreadable[index] ? ['cannot', 'be read'] : ['reported', 'earlier,', 'not now']).map((words, i) => (
             <text key={words} x={x + 40} y={y + 27 + i * 11} textAnchor="middle" className="gpu-util">
               {words}
             </text>
@@ -150,7 +152,7 @@ export function NVLinkTopology() {
           textAnchor="middle"
           className="gpu-util"
         >
-          {gpu.utilization_pct}% · {gpu.temp_c}°C
+          {gpu.utilization_pct ?? '—'}% · {gpu.temp_c ?? '—'}°C
         </text>
 
         {/* Role in words, beside the box */}

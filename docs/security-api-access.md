@@ -675,7 +675,7 @@ Successful answers of these routes still carry `"available": true` for older
 clients.
 
 Not changed: fields that say one part of a larger answer is missing stay as they
-are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
+are (`/status` `gpu_telemetry.available` and `unreadable`, `GET /api/metrics/gpu` `available`,
 `GET /api/network` `routes_available` and `interfaces.available`), and so does
 `GET /api/training/status`, whose `available: false` means "this API does not
 track training jobs", not an outage.

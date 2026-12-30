@@ -16,7 +16,6 @@ import pytest
 def gpu(lm, monkeypatch):
     from api import gpu
     monkeypatch.setattr(gpu, "_gpu_last_error", None)
-    monkeypatch.setattr(gpu, "_gpu_last_error_logged", 0.0)
     lm.nvml.processes = {1: [(4242, 1.5)]}
     return gpu
 

@@ -53,14 +53,16 @@ async def _cpu_percent_per_core() -> List[float]:
         return cores
 
 
-def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
+def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str], Dict[int, str]]:
     """Read NVML via the shared reader (api/gpu.py), reused for a second or
-    two; blocking on a miss, so async callers use asyncio.to_thread (#274). Returns ({gpu_index: metrics}, error).
+    two; blocking on a miss, so async callers use asyncio.to_thread (#274).
+    Returns ({gpu_index: metrics}, error, {gpu_index: why it cannot be read}).
 
     error is None when the GPUs were read; otherwise the reader's error string
     and the dict is empty.
     """
     telemetry = cached_gpu_telemetry()
+    unreadable = {u["index"]: u["error"] for u in telemetry["unreadable"]}
     gpus = {
         g["index"]: {
             "vram_used_gb":  g["vram_used_gb"],
@@ -72,13 +74,14 @@ def _read_gpus() -> Tuple[Dict[int, Dict], Optional[str]]:
         }
         for g in telemetry["gpus"]
     }
-    return gpus, telemetry["error"]
+    return gpus, telemetry["error"], unreadable
 
 
 def _nvml_gpu_vram_used_gb() -> Optional[float]:
-    """Return total VRAM used (GiB) across all GPUs, or None when unavailable."""
-    gpus, _ = _read_gpus()
-    if not gpus:
+    """Return total VRAM used (GiB) across all GPUs, or None when it is unknown
+    for one of them: a sum of the others would be too low."""
+    gpus, _, unreadable = _read_gpus()
+    if not gpus or unreadable:
         return None
     return round(sum(g["vram_used_gb"] for g in gpus.values()), 1)
 
@@ -93,22 +96,23 @@ async def get_gpu_metrics() -> Dict:
 
     Top-level `available` says whether NVML telemetry could be read. When it
     could not, `error` says why and every GPU reports null metrics rather than
-    zeros.
+    zeros. A single GPU that cannot be read has null metrics and an `error` of its
+    own; `utilization` and `temp` are also null on a card that does not report them.
     """
-    gpus, error = await asyncio.to_thread(_read_gpus)
+    gpus, error, unreadable = await asyncio.to_thread(_read_gpus)
     result: Dict = {}
 
     # The GPUs NVML reported; when it could not be read, the slots the
     # Monitor page expects (LOADOUT_GPU_SLOTS, default 4) with null metrics.
     # A fixed range(4) hid a 5th GPU and invented slots on a smaller box (#289).
-    slots = sorted(gpus) if gpus else range(env_number("LOADOUT_GPU_SLOTS", 4, minimum=1,
+    slots = sorted({*gpus, *unreadable}) if gpus else range(env_number("LOADOUT_GPU_SLOTS", 4, minimum=1,
                                                        maximum=64, integer=True))
     for i in slots:
         g = gpus.get(i)
         if g is not None:
             result[f"GPU{i}"] = {
                 **g,
-                "active":       g["utilization"] > 5 or g["vram_used_gb"] > 2.0,
+                "active":       (g["utilization"] or 0) > 5 or g["vram_used_gb"] > 2.0,
             }
         else:
             # Keep the slot and keys so the Monitor page still renders; null
@@ -122,6 +126,8 @@ async def get_gpu_metrics() -> Dict:
                 "power_limit_w": None,
                 "active":        False,
             }
+            if i in unreadable:
+                result[f"GPU{i}"]["error"] = unreadable[i]
 
     result["available"] = bool(gpus)
     if error is not None:

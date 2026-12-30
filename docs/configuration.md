@@ -73,7 +73,7 @@ anything is saved and for a new config that leaves the field out. See
 | `LOADOUT_GPU_COUNT` | GPUs a custom loadout may use | `4` | number from 1 to 64; a fraction is cut off |
 | `LOADOUT_GPU_VRAM_GB` | GiB per GPU, the limit for a custom loadout's VRAM figure | `24` | number from 0.001 to 1000000 |
 | `LOADOUT_GPU_SLOTS` | GPU slots the Monitor page shows while the GPUs cannot be read | `4` | whole number from 1 to 64 |
-| `LOADOUT_GPU_TELEMETRY_TTL` | Seconds one GPU reading is reused | `1.5` | number; `0` turns the cache off |
+| `LOADOUT_GPU_TELEMETRY_TTL` | Seconds one GPU reading is reused | `1.5` | number; `0` reads the GPUs for each request. While the driver does not answer, the last reading is still shown for up to 20 seconds |
 
 ## API, logs, alerts and voice
 

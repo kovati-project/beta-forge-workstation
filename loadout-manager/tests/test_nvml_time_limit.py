@@ -135,7 +135,7 @@ def test_the_answers_name_the_driver(lm, driver):
     for path in ("/status", "/health"):
         time.sleep(0.05)
         telemetry = lm.client.get(path).json()["gpu_telemetry"]
-        assert telemetry == {"available": False, "error": f"NVML: {SAID}"}, path
+        assert telemetry == {"available": False, "error": f"NVML: {SAID}", "unreadable": []}, path
     assert SAID in lm.client.get("/api/metrics/gpu").json()["error"]
 
 
@@ -157,7 +157,8 @@ def test_health_does_not_blame_a_driver_it_barely_waited_for(lm, driver, caplog)
     with caplog.at_level(logging.INFO, logger="api.gpu"):
         body = lm.client.get("/health").json()
     assert body["status"] == "ok"
-    assert body["gpu_telemetry"] == {"available": False, "error": "NVML: no reading yet"}
+    assert body["gpu_telemetry"] == {"available": False, "error": "NVML: no reading yet",
+                                     "unreadable": []}
     assert caplog.records == []
 
 
@@ -193,6 +194,22 @@ def test_it_recovers_by_itself_and_says_so_once(lm, driver, caplog):
     assert [r.levelname for r in caplog.records] == ["ERROR", "INFO"]
 
 
+def test_a_driver_that_is_always_too_slow_is_logged_once(lm, driver, monkeypatch, caplog):
+    """It answers every read, each after the poll gave up."""
+    from api import gpu, nvml_thread
+    monkeypatch.setattr(gpu, "KEEP_READING_SECS", 0.0)
+    real = driver.real
+    driver.real = lambda: (time.sleep(0.5), real())
+    with caplog.at_level(logging.INFO, logger="api.gpu"):
+        for _ in range(3):
+            assert lm.client.get("/status").json()["gpus"] == []
+            nvml_thread.call(lambda: None, 10)
+        assert [r.levelname for r in caplog.records] == ["ERROR"]
+        driver.real = real
+        assert len(lm.client.get("/status").json()["gpus"]) == 4
+    assert [r.levelname for r in caplog.records] == ["ERROR", "INFO"]
+
+
 # ── Switches ─────────────────────────────────────────────────────────────────
 
 def test_a_switch_is_refused_with_the_reason(lm, driver):
@@ -209,6 +226,22 @@ def test_the_gate_does_not_use_the_kept_reading(lm, driver):
     driver.on = True
     r = lm.activate("training-unsloth")
     assert r.status_code == 409 and SAID in r.text, r.text
+
+
+def test_the_gate_does_not_join_a_poll_that_already_runs(lm, driver, monkeypatch):
+    """What it began to read may be older than the question."""
+    from api import gpu
+    monkeypatch.setattr(gpu, "GATE_LIMIT", 10.0)
+    driver.on = True
+    lm.client.get("/status")                    # gives up; its read is still running
+    assert driver.calls == 1
+    with ThreadPoolExecutor(1) as pool:
+        gate = pool.submit(gpu.read_gpu_telemetry)
+        time.sleep(0.1)
+        lm.set_free(1)
+        driver.end()
+        assert [g["vram_free_gb"] for g in gate.result(20)["gpus"]] == [1.0] * 4
+    assert driver.calls == 2
 
 
 def test_a_hang_after_the_teardown_ends_the_switch(lm, driver, monkeypatch):
@@ -236,7 +269,9 @@ def test_idle_can_still_be_activated(lm, driver):
 def test_the_process_memory_is_unknown(lm, driver):
     from api import gpu
     driver.on = True
-    assert gpu.process_vram_gb(1, 4242) is None
+    answers = []
+    assert _took(lambda: answers.append(gpu.process_vram_gb(1, 4242))) < 2
+    assert answers == [None]
 
 
 def test_the_setup_probe_says_so(lm, driver, monkeypatch):
