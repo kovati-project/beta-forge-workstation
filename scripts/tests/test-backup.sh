@@ -1089,6 +1089,21 @@ ln -s "$DATA/nowhere" "$DATA/datasets"
 sleep 1; stamp
 STUB_VOLUMES="$ALL_VOLUMES" BACKUP_INCLUDE_DATASETS=true run_backup all
 check "datasets behind a broken link: a failure" [ "$(manifest_failed | grep -cx datasets)" -eq 1 ]
+check "and the old run is kept" [ -d "$OLD" ]
+rm "$DATA/datasets"
+make_repo
+mv "$REPO/docker/.env" "$DATA/env-elsewhere"
+ln -s "$DATA/env-elsewhere" "$REPO/docker/.env"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "docker/.env behind a link that works is copied" grep -q s3cret "$RUN/docker-env"
+make_old "$OLD"
+rm "$DATA/env-elsewhere"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "docker/.env behind a broken link: a failure" [ "$(manifest_failed)" = docker-env ]
+check "the manifest says why there is no copy" grep -q "docker-env FAILED, it is behind a link" "$RUN/MANIFEST.txt"
+check "and the old run is kept" [ -d "$OLD" ]
 
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env

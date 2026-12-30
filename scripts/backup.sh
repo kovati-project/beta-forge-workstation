@@ -76,7 +76,8 @@
 # The manifest is then written again and the
 # datasets archive and the new manifest are copied to MinIO. A failed datasets
 # step (or an invalid setting) still ends in exit 1 but does not stop the
-# pruning; in mode 'datasets', where it is the whole run, it does.
+# pruning; in mode 'datasets', where it is the whole run, it does. So does a
+# datasets folder behind a broken link, which is noticed before the pruning.
 #
 # Pruning removes runs older than 30 days, but never one of the newest 7 full
 # backups (mode 'all', nothing missing but the datasets or the MinIO copy), here
@@ -827,7 +828,7 @@ broken_link() {
     while :; do
         while [[ "$p" == ?*/ ]]; do p=${p%/}; done     # -L follows a link with a / after it
         if [ -L "$p" ] && [ ! -e "$p" ]; then
-            printf '%s is a symlink to %s, which is not there or not readable' "$p" "$(readlink "$p")"
+            printf '%s is a symlink to %s, which is not there or not readable' "$p" "$(readlink -- "$p")"
             return 0
         fi
         case "$p" in
@@ -842,7 +843,7 @@ broken_link() {
 leads_nowhere() {
     local link
     link=$(broken_link "$1") || return 1
-    log_error "Failed to backup $2: $link"
+    log_error "Failed to backup $2: $link. Mount the disk, or remove the link if the data is gone for good"
     if [ -e /.dockerenv ]; then     # the UI's helper container, which mounts only DATA_ROOT
         log_error "A backup started from the UI sees only what is under $DATA_ROOT: if the link leads elsewhere, run scripts/backup.sh on the host"
     fi
@@ -1187,7 +1188,9 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "configs" ]; then
     # While a write of it is unfinished it may be cut short or gone: saving it would
     # report success for a backup that lost secrets, so docker-env is FAILED then.
     env_file="$REPO_ROOT/docker/.env"
-    if [ -f "$env_file" ] || env_file_pending "$env_file"; then
+    if leads_nowhere "$env_file" "docker-env"; then
+        NO_ENV_COPY="docker-env FAILED, it is behind a link to a file that is not there (see the log)"
+    elif [ -f "$env_file" ] || env_file_pending "$env_file"; then
         log_step "Backing up: docker-env (secrets, mode 600)..."
         env_rc=0
         copy_env_file "$env_file" "$BACKUP_DIR/docker-env" || env_rc=$?
@@ -1527,7 +1530,8 @@ find_full_runs() {
 # when this run failed to back something up (don't trade good old backups for a
 # bad new one). The optional datasets of mode 'all' are not part of that, and
 # neither is the MinIO copy (minio-sync), which leaves the local run complete:
-# keeping every old run because of them would fill the disk. The MinIO copies are
+# keeping every old run because of them would fill the disk. (Datasets behind a broken
+# link do count: their disk is missing, which wants mending.) The MinIO copies are
 # pruned only after a complete sync, below.
 echo -e "${BLUE}Cleanup:${NC}"
 RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
