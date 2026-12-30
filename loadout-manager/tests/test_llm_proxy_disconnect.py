@@ -38,7 +38,6 @@ def _proxy_state(main_module, monkeypatch):
         load_profiles=lambda: {"inference-4gpu": {"services": ["vllm-4gpu"]}})
     monkeypatch.setattr(llm_proxy, "_host", host)
     monkeypatch.setattr(llm_proxy, "TRANSPORT", None)
-    monkeypatch.setattr(llm_proxy, "_client", None)
     for var in ("LLM_PROXY_API_KEY", "LLM_PROXY_LAN_API_KEY", "LLM_PROXY_MAX_BODY_BYTES",
                 "LLM_PROXY_READ_TIMEOUT", "LLM_PROXY_CONNECT_TIMEOUT"):
         monkeypatch.delenv(var, raising=False)
