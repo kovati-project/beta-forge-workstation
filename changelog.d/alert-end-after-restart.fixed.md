@@ -1,0 +1,2 @@
+- Alerts: when the end of an alert is not reported, for example because the whole server restarted while it was on, the Loadout Manager now notices after about ten minutes that neither Alertmanager nor Prometheus has it any more. It records the alert as resolved and sends "resolved" to the notification channels. While one of the two, or the exporter the alert comes from, doesn't answer, nothing is ended.
+- Alerts: an alert that ends and comes back between two Alertmanager messages no longer leaves an old record that stays "firing" in the history.

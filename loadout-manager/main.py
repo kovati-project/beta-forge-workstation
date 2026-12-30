@@ -47,6 +47,7 @@ from api import hostpath
 from api import whisper_watch
 from api import service_probe
 from api import container_watch
+from api import alert_ends
 from api import notify
 from api import llm_proxy
 from api import models as models_api
@@ -2552,6 +2553,17 @@ async def _stop_container_watch():
 async def _start_alert_queue():
     """Alert messages that still waited for their channel at the last stop."""
     notify.start()
+
+
+@app.on_event("startup")
+async def _start_alert_ends():
+    """Alerts whose end Alertmanager did not report; it only reads from it and Prometheus."""
+    alert_ends.start()
+
+
+@app.on_event("shutdown")
+async def _stop_alert_ends():
+    await alert_ends.stop()
 
 
 @app.on_event("shutdown")

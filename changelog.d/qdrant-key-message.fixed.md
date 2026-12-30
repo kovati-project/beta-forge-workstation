@@ -1,0 +1,1 @@
+- `setup-qdrant.py` gives the right advice in two more cases: on HTTP 401 or 403 it says that Qdrant wants an API key, which this stack doesn't use, and when another server answers halfway it says to check the URL and the port instead of the Qdrant logs.

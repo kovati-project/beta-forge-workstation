@@ -96,8 +96,8 @@ def _message(entry: Any) -> Optional[Message]:
 
 
 def load() -> bool:
-    """Read the file, once. False while that cannot be done. A damaged one is kept under another name, and what can be
-    used of it is carried over."""
+    """Read the file, once. False while that cannot be done. A damaged one is kept under
+    another name, and what can be used of it is carried over."""
     global _loaded
     if _loaded:
         return True
@@ -128,10 +128,11 @@ def load() -> bool:
     _loaded = True
     newer = list(_waiting)
     _waiting[:] = [m for m in read if m]
+    outdated = bool(_superseded)
     _drop_alerts(_superseded)
     _superseded.clear()
     _waiting.extend(newer)
-    if None in read or newer:
+    if None in read or newer or outdated:       # else a restart would read the old ones again
         save()
     return True
 

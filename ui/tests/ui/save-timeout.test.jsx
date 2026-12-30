@@ -9,7 +9,7 @@ import { notices } from './dialogHelpers.jsx';
 import { createMockApi, error } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 import { rollbackService, rotateSecret, updateAllServices, updateConfig } from '../../src/utils/settingsAPI.js';
-import { activateVllmModel, downloadVllmModel } from '../../src/utils/resourcesAPI.js';
+import { downloadVllmModel } from '../../src/utils/resourcesAPI.js';
 import { startTraining } from '../../src/utils/trainingAPI.js';
 import { operationsAPI } from '../../src/utils/operationsAPI.js';
 import { assistantChat } from '../../src/utils/loadoutAPI.js';
@@ -883,6 +883,91 @@ describe('Admin API keys', () => {
   });
 });
 
+// Load only repoints the slot's link (loadout-manager api/models.py
+// activate_vllm_model): no restart and no wait for the model, so a short save.
+describe('loading a model into a slot', () => {
+  const LOAD = 'POST /api/models/vllm/activate';
+  const MODEL = 'huihui-qwen3-coder';
+  const load = () => button(`Load ${MODEL}`);
+  const alertText = () => document.querySelector('.vllm-section .error-message')?.textContent ?? null;
+  const wasSet = () => [...document.querySelectorAll('[role="status"]')]
+    .some((n) => n.textContent.includes(`Pair B was set to ${MODEL}.`));
+  const SAID = `Not confirmed, loading ${MODEL} → Pair B: ${UNKNOWN(60)}`;
+
+  // With `overrides` the Load is answered by them, not held.
+  async function loading(options, overrides) {
+    const server = hangingApi(overrides ? 'nothing held' : LOAD, { ...options, overrides });
+    fakePollTimers();
+    await renderPage('/resources?tab=models', { api: server.api });
+    await settle(server.api);
+    // pair-b is empty: nothing is replaced, so nothing is asked
+    await type(screen.getByLabelText(`Slot to load ${MODEL} into`), 'pair-b');
+    await click(load());
+    return server;
+  }
+
+  it.each([
+    ['no answer', {}],
+    ['a body that never ends', { body: true }],
+  ])('after %s in 60 s says it is not confirmed and reads the slots again', async (_what, options) => {
+    const { api, held } = await loading(options);
+    const before = reads(api, '/api/models/vllm/local');
+    await reachLimit(api, 60, load);
+    expect(alertText()).toBe(SAID);
+    expect(alertText()).not.toMatch(/fail/i);
+    expect(buttonState(load())).toBe('ready');
+    expect(load().textContent).toBe('Load');
+    expect(wasSet()).toBe(false);
+    expect(reads(api, '/api/models/vllm/local')).toBe(before + 1);
+    expect(notices()).toEqual([]);
+    await advance(10 * 60 * 1000);
+    expect(held).toHaveLength(1); // nothing was sent again
+  });
+
+  it('shows the normal result of an answer just before the limit', async () => {
+    const { api, held } = await loading();
+    await advance(59 * 1000);
+    expect(buttonState(load())).toBe('busy');
+    await act(async () => { held[0].late({ slot: 'pair-b', model: MODEL, status: 'active' }); });
+    await settle(api);
+    expect(wasSet()).toBe(true);
+    expect(alertText()).toBeNull();
+    expect(buttonState(load())).toBe('ready');
+    await advance(60 * 1000);
+    expect(alertText()).toBeNull();
+  });
+
+  it('shows nothing of an answer that arrives after the limit', async () => {
+    const { api, held } = await loading();
+    await reachLimit(api, 60, load);
+    await act(async () => { held[0].late({ slot: 'pair-b', model: MODEL, status: 'active' }); });
+    await settle(api);
+    expect(wasSet()).toBe(false);
+    expect(alertText()).toBe(SAID);
+  });
+
+  it('says it in a warning when the page was left', async () => {
+    const { api } = await loading();
+    await act(async () => { window.location.hash = '#/help'; });
+    await advance(59 * 1000);
+    expect(warnings()).toEqual([]);
+    await advance(1000);
+    await settle(api);
+    expect(warnings()).toEqual([SAID]);
+  });
+
+  it('says a refusal as before, at once, and reads nothing again', async () => {
+    const { api } = await loading({}, { [LOAD]: () => error(409, 'not enough VRAM') });
+    await settle(api);
+    expect(alertText()).toBe(`Load failed: ${MODEL} → Pair B: not enough VRAM`);
+    expect(buttonState(load())).toBe('ready');
+    const before = reads(api, '/api/models/vllm/local');
+    await advance(2 * 60 * 1000);
+    expect(reads(api, '/api/models/vllm/local')).toBe(before);
+    expect(alertText()).toBe(`Load failed: ${MODEL} → Pair B: not enough VRAM`);
+  });
+});
+
 describe('long actions', () => {
   it.each([
     ['rotating a secret', () => rotateSecret('LITELLM_MASTER_KEY')],
@@ -891,7 +976,6 @@ describe('long actions', () => {
     ['an image update', () => updateAllServices()],
     ['a rollback', () => rollbackService('ollama')],
     ['a restart', () => operationsAPI.restartService('ollama')],
-    ['loading a model', () => activateVllmModel('pair-a', 'm')],
     ['starting a download', () => downloadVllmModel('org/m', 'm')],
     ['starting training', () => startTraining({})],
     ['a chat with the assistant', () => assistantChat([])],

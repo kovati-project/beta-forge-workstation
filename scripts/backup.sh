@@ -209,6 +209,7 @@ if ! [[ "$BACKUP_MIN_FREE_GB" =~ ^[0-9]+$ ]]; then
     log_error "BACKUP_MIN_FREE_GB must be a whole number of GB, got '$BACKUP_MIN_FREE_GB'"
     exit 2
 fi
+BACKUP_MIN_FREE_GB=$((10#$BACKUP_MIN_FREE_GB))     # 08 is not octal
 
 # Prerequisites. Volume and dataset backups use docker; configs/models are plain tar.
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ] || [ "$BACKUP_MODE" = "datasets" ]; then
@@ -243,11 +244,119 @@ if ! { exec 9< "$BACKUP_DIR" && flock -x -w 10 9; }; then
     log_warn "Could not lock $BACKUP_DIR; the backup goes on. Do not delete this run before it has ended"
 fi
 
+# The run directories directly under BACKUP_ROOT
+RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
+
+# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
+# nothing failed, apart from <names>? A run that was cut off while only the
+# datasets or the MinIO copy were still owed is one too: everything else was
+# complete by then (and a manifest that owes the MinIO copy never gets there).
+run_is_full() {
+    awk -v allowed=" $1 " '
+        /^## / {
+            section = $0
+            if ($0 == "## Restore Instructions" ||
+                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
+                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
+            next
+        }
+        section == "" && $0 == "Mode: all" { all = 1 }
+        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
+        END { exit !(all && complete && !failed) }'
+}
+
+# free_mb: MB free on the backup disk, nothing if df cannot say
+free_mb() { df -Pk "$BACKUP_ROOT" 2>/dev/null | awk 'NR==2 {print int($4 / 1024)}'; }
+
+# When the disk is (nearly) full: say which runs could be deleted. Nothing is deleted
+# here. Only runs that failed or never finished are named, and of those only the ones
+# with nothing in them that a newer run does not have too. So not the one good copy of
+# the databases because its last archive failed, and nothing after a row of failed nights.
+# A run that cannot be read, or may still be going on, is only counted.
+name_deletable_runs() {
+    local r dir text why names files f only_copy size shown=0 more=0 kept=0 unknown=0
+    local -a lines=()
+    local -A newer=()   # the finished files of the newer runs that are not named
+    while read -r r; do
+        [ -n "$r" ] && [ "$r" != "$DATE" ] || continue
+        dir="$BACKUP_ROOT/$r"
+        if ! flock -n -s "$dir" true 2>/dev/null \
+            || ! files=$(ls -A "$dir" 2>/dev/null) \
+            || { [ -e "$dir/MANIFEST.txt" ] && ! text=$(cat "$dir/MANIFEST.txt" 2>/dev/null); }; then
+            unknown=$((unknown + 1))
+            continue
+        fi
+        [ -e "$dir/MANIFEST.txt" ] || text=""
+        # What stops a run from being whole: not a copy to MinIO that failed
+        names=$(printf '%s\n' "$text" | awk '
+            /^## / { f = ($0 == "## FAILED"); next }
+            f && NF && $0 != "minio-sync" && $0 != "datasets-minio-sync" && $0 != "manifest" {
+                printf "%s%s", sep, $0; sep = ", " }')
+        why=""
+        if [[ $'\n'"$text" != *$'\n## Restore '* ]]; then
+            why="never finished"
+            # The container of a killed run can go on writing for hours
+            if [ -n "$(find "$dir" -mmin -360 -print -quit 2>/dev/null)" ]; then
+                unknown=$((unknown + 1))
+                continue
+            fi
+        elif [ -n "$names" ] && ! printf '%s\n' "$text" | run_is_full "datasets datasets-minio-sync minio-sync"; then
+            why="failed: $names"
+        fi
+        files=$(printf '%s\n' "$files" | grep -E '(\.(tar|sql)\.gz|^docker-env)$' || true)
+        if [ -n "$why" ]; then
+            only_copy=""
+            while read -r f; do
+                if [ -n "$f" ] && [ -z "${newer[$f]:-}" ]; then only_copy=1; fi
+            done < <(printf '%s\n' "$files")
+            if [ -z "$only_copy" ]; then
+                if [ "$shown" -ge 10 ]; then more=$((more + 1)); continue; fi
+                size=$(du -sh "$dir" 2>/dev/null | cut -f1)
+                lines+=("  $dir (${size:-size unknown}, $why)")
+                shown=$((shown + 1))
+                continue
+            fi
+            kept=$((kept + 1))
+        fi
+        # Not to be relied on: a run from a clock that was ahead may not be newer, and one
+        # that was killed can hold half a dump or archive under its final name
+        if [[ "$r" > "$DATE" || "$why" == "never finished" ]]; then continue; fi
+        while read -r f; do
+            # A newer recent-checkpoints has other files in it: those of its own 7 days
+            if [ -n "$f" ] && [ "$f" != recent-checkpoints.tar.gz ]; then newer[$f]=1; fi
+        done < <(printf '%s\n' "$files")
+    done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" -printf '%f\n' 2>/dev/null | sort -r)
+    if [ "$shown" -gt 0 ]; then
+        log_warn "These older backups failed or never finished, and newer ones have everything that is in them. Delete them for more space:"
+        printf '%s\n' "${lines[@]}"
+        if [ "$more" -gt 0 ]; then echo "  and $more older ones"; fi
+    else
+        log_warn "No older backup can be deleted without a loss. Make room elsewhere on that disk."
+    fi
+    if [ "$kept" -gt 0 ]; then
+        log_warn "$kept failed or unfinished backup(s) are not named: they hold something that no newer backup has."
+    fi
+    if [ "$unknown" -gt 0 ]; then
+        log_warn "$unknown backup(s) could not be judged: not readable for this user, or perhaps still being written."
+    fi
+}
+
+# After a failure: was it the disk? Below the limit this run started with, or below 1 GB
+warn_if_disk_low() {
+    local free limit=$BACKUP_MIN_FREE_GB
+    [ "$limit" -gt 0 ] || limit=1
+    free=$(free_mb)
+    [ -n "$free" ] && [ "$free" -lt "$((limit * 1024))" ] || return 0
+    log_warn "Only $free MB free on $BACKUP_ROOT now. That may be why this run failed."
+    name_deletable_runs
+}
+
 if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     free_kb=$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')
     if [ "$((free_kb / 1024 / 1024))" -lt "$BACKUP_MIN_FREE_GB" ]; then
         log_error "Less than ${BACKUP_MIN_FREE_GB} GB free on $BACKUP_ROOT ($((free_kb / 1024 / 1024)) GB) — aborting"
         rmdir "$BACKUP_DIR" 2>/dev/null || true
+        name_deletable_runs || true
         exit 2
     fi
 fi
@@ -264,7 +373,8 @@ manifest_body() {
         echo "Mode: $BACKUP_MODE"
         echo ""
         echo "## Files"
-        (cd "$BACKUP_DIR" && ls -lh | awk 'NR>1 && $9 != "MANIFEST.txt" {printf "%s  %s\n", $5, $9}')
+        # Said aloud, because `set -e` is off in the $(...) this runs in
+        (cd "$BACKUP_DIR" && ls -lh | awk 'NR>1 && $9 != "MANIFEST.txt" {printf "%s  %s\n", $5, $9}') || return 1
         if [ "${#COPIES[@]}" -gt 0 ]; then
             echo ""
             echo "## Volume copies"
@@ -412,11 +522,15 @@ manifest_body() {
         echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
         echo "# psql would restore part of it without failing):"
         echo "gunzip -c <file>.sql.gz | tail -n 20 | grep 'database cluster dump complete'"
-        echo "gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres"
-        echo "# <file> <container> <user>: postgres-dump postgres admin, dify-db-dump dify-db dify,"
-        echo "# authentik-db-dump authentik-postgres authentik. Restore before the services that use"
-        echo "# the database start (they would create their tables first). Errors that a role or"
-        echo "# database \"already exists\" are expected (the container's init made them); others are not."
+        echo "# The second loads it, but only while <database> has no tables: over existing data, psql"
+        echo "# would double rows and keep changed ones, and still end without an error."
+        # As load_dump in docs/runbooks/restore-new-machine.md. One line, so that no part is left out.
+        echo "if [ \"\$(docker exec <container> psql -U <user> -d <database> -Atc \"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')\")\" = 0 ]; then gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres; else echo \"STOP: <database> in <container> has tables already, or cannot be read. Nothing was loaded\"; fi"
+        echo "# <file> <container> <user> <database>: postgres-dump postgres admin langfuse,"
+        echo "# dify-db-dump dify-db dify dify, authentik-db-dump authentik-postgres authentik authentik."
+        echo "# Restore before the services that use the database start (they would create their tables"
+        echo "# first). Errors that a role or database \"already exists\" are expected (the container's"
+        echo "# init made them); others are not."
         echo ""
         echo "# To restore a host directory (project-configs, lora-adapters, vllm-models): the archive"
         echo "# holds the directory itself (configs/, loras/, vllm/), so move the current one aside and"
@@ -435,8 +549,24 @@ manifest_body() {
     }
 }
 
+# In one piece: on a full disk every line of its own would fail with a message of its
+# own. What did get written is removed, as the first half could pass for a good run.
 write_manifest() {
-    manifest_body > "$manifest"
+    local body free
+    if ! body=$(manifest_body); then
+        log_error "Could not list the files of this run for MANIFEST.txt"
+        return 1
+    fi
+    if ! printf '%s\n' "$body" 2>/dev/null > "$manifest"; then
+        rm -f "$manifest" || true
+        free=$(free_mb)
+        if [ "${free:-1}" -eq 0 ]; then
+            log_error "The backup disk is full ($BACKUP_ROOT): could not write MANIFEST.txt"
+        else
+            log_error "Could not write $manifest (${free:-?} MB free on that disk)"
+        fi
+        return 1
+    fi
     MANIFEST_WRITTEN=1
 }
 
@@ -445,8 +575,7 @@ write_manifest() {
 # core backup its manifest, as writing over the file would.
 update_manifest() {
     local tmp="$BACKUP_DIR/.MANIFEST.txt.new" body
-    body=$(manifest_body)
-    if printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
+    if body=$(manifest_body) && printf '%s\n' "$body" > "$tmp" && mv -f "$tmp" "$manifest"; then
         return 0
     fi
     rm -f "$tmp" || true
@@ -542,7 +671,8 @@ on_exit() {
         fi
         if current_is_missing; then FAILED+=("$CURRENT"); fi
         set_not_reached
-        write_manifest || log_error "Could not write $manifest"
+        write_manifest || log_error "This run has no manifest, so it does not count as a backup"
+        warn_if_disk_low || true
     elif [ -n "$MINIO_STEP$DATASETS_PENDING$DATASETS_STEP" ]; then
         [ "$rc" -eq 0 ] && rc=1
         abort_unfinished_run
@@ -1582,24 +1712,6 @@ KEEP_FULL_RUNS=7
 FULL_RUNS_NOW=0
 if [ "$BACKUP_MODE" = "all" ]; then FULL_RUNS_NOW=1; fi
 
-# run_is_full <names>: is the manifest on stdin that of an 'all' run in which
-# nothing failed, apart from <names>? A run that was cut off while only the
-# datasets or the MinIO copy were still owed is one too: everything else was
-# complete by then (and a manifest that owes the MinIO copy never gets there).
-run_is_full() {
-    awk -v allowed=" $1 " '
-        /^## / {
-            section = $0
-            if ($0 == "## Restore Instructions" ||
-                $0 == "## Restore steps (run NOT finished: the datasets are still owed)" ||
-                $0 == "## Restore steps (run NOT finished: the MinIO copy is still owed)") complete = 1
-            next
-        }
-        section == "" && $0 == "Mode: all" { all = 1 }
-        section == "## FAILED" && NF && index(allowed, " " $0 " ") == 0 { failed = 1 }
-        END { exit !(all && complete && !failed) }'
-}
-
 # The file names, and the manifest, of a run on disk or in MinIO
 run_files_disk() { ls "$BACKUP_ROOT/$1/" 2>/dev/null; }
 run_manifest_disk() { cat "$BACKUP_ROOT/$1/MANIFEST.txt" 2>/dev/null; }
@@ -1641,7 +1753,6 @@ find_full_runs() {
 # link do count: their disk is missing, which wants mending.) The MinIO copies are
 # pruned only after a complete sync, below.
 echo -e "${BLUE}Cleanup:${NC}"
-RUN_DIR_GLOB='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]'
 local_failures=0
 for name in "${FAILED[@]}"; do
     [ "$name" = "minio-sync" ] || local_failures=$((local_failures + 1))
@@ -1804,5 +1915,6 @@ echo "Without systemd, cron equivalent:"
 echo "  30 3 * * * $SCRIPT_DIR/backup.sh >> /var/log/ai-backup.log 2>&1"
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
+    warn_if_disk_low || true
     exit 1
 fi

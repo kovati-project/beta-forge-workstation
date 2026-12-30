@@ -35,16 +35,20 @@ export async function getVllmLocalModels() {
   }
 }
 
+// Load into a slot: the backend only repoints the slot's link in the model
+// directory (api/models.py activate_vllm_model) and restarts nothing, so it is a
+// short save (utils/saveLimit.js). The vLLM server reads the slot when it starts.
 export async function activateVllmModel(slot, model) {
-  const response = await fetch('/api/models/vllm/activate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ slot, model }),
+  return withSaveLimit(async (signal) => {
+    const response = await fetch('/api/models/vllm/activate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot, model }),
+      signal,
+    });
+    if (!response.ok) throw await apiError(response, 'Failed to activate model');
+    return response.json();
   });
-  if (!response.ok) {
-    throw new Error(await errorDetail(response, 'Failed to activate model'));
-  }
-  return response.json();
 }
 
 export async function searchHuggingFace(query, task = '', limit = 20) {

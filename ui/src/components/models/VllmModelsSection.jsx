@@ -92,7 +92,8 @@ export function VllmModelsSection({ refreshKey, dl }) {
       await loadVllm(true);
     } catch (e) {
       const target = `${modelName} → ${SLOT_LABELS[slot] || slot}`;
-      // No answer: it may be loading; the slots read below say.
+      // No answer (none in 60 s, resourcesAPI): the slot may have been set; the
+      // slots read below say.
       const said = errorNotice(`loading ${target}`, e, `Load failed: ${target}`);
       setLoadError(said);
       notifyIfGone(said, { kind: noticeKind(e) });

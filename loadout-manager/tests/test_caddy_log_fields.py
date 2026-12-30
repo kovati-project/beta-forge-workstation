@@ -15,12 +15,13 @@ import http.client
 import itertools
 import json
 import re
+import socket
 import time
 from urllib.parse import quote
 
 import pytest
 
-from caddy_harness import CADDYFILE, Upstream, WholeFile, adapted, caddy_binary, containers, free_port
+from caddy_harness import CADDYFILE, Upstream, WholeFile, adapted, caddy_binary, containers
 
 needs_caddy = pytest.mark.skipif(caddy_binary() is None, reason="no caddy binary (set CADDY_BIN)")
 
@@ -176,13 +177,15 @@ def _app(handler):
 
 
 class _Down:
-    """An upstream nothing listens on."""
+    """An upstream nothing listens on: its port stays bound, so nothing else can take it."""
 
     def __init__(self):
-        self.port = free_port()
+        self.socket = socket.socket()
+        self.socket.bind(("127.0.0.1", 0))
+        self.port = self.socket.getsockname()[1]
 
     def stop(self):
-        pass
+        self.socket.close()
 
 
 class Logs:

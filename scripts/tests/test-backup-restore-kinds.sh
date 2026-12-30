@@ -451,7 +451,7 @@ CREATE ROLE app LOGIN PASSWORD 'another';
 CREATE DATABASE app OWNER app;
 SQL
 run_step "$D_RUN" "${PG_STEPS[1]} 2> $WORK/pg-restore.err" \
-    "<file>=$PG_SRC-dump" "<container>=$PG_DST" "<user>=admin"
+    "<file>=$PG_SRC-dump" "<container>=$PG_DST" "<user>=admin" "<database>=app"
 # The manifest says "already exists" errors are expected and no other is
 if grep -qv 'already exists' < <(grep -i 'error' "$WORK/pg-restore.err"); then
     cat "$WORK/pg-restore.err" >&2
@@ -464,6 +464,13 @@ dumpall "$PG_DST" > "$WORK/pg.after"
 compare "postgres (pg_dumpall)" "$WORK/pg.before" "$WORK/pg.after"
 [ "$(psql_in "$PG_DST" -d app -tAc 'select count(*) from items')" = 500 ] || fail "app.items does not have its 500 rows"
 [ "$(psql_in "$PG_DST" -d other -tAc "select v->>'x' from notes where k = 'a'")" = 1 ] || fail "other.notes lost its data"
+# Loaded again it would double rows and still end without an error: it must stop instead
+run_step "$D_RUN" "${PG_STEPS[1]} > $WORK/pg-again.out 2>&1" \
+    "<file>=$PG_SRC-dump" "<container>=$PG_DST" "<user>=admin" "<database>=app"
+cat "$WORK/pg-again.out"
+grep -q "^STOP: app in $PG_DST has tables already" "$WORK/pg-again.out" || fail "the dump step did not stop at a database with tables"
+dumpall "$PG_DST" > "$WORK/pg.again"
+compare "postgres after a second try" "$WORK/pg.before" "$WORK/pg.again"
 
 if [ "$FAIL" -ne 0 ]; then
     echo "RESULT: FAIL" >&2

@@ -8,6 +8,7 @@ import json
 import smtplib
 import socket
 import threading
+import time
 
 import httpx
 import pytest
@@ -63,7 +64,9 @@ async def _finish(q):
 
 
 async def _until(true):
+    end = time.monotonic() + 60
     while not true():
+        assert time.monotonic() < end, "it did not come to that"
         await asyncio.sleep(0)
 
 
@@ -492,6 +495,202 @@ async def test_a_mail_is_not_sent_after_its_time(notify, monkeypatch):  # noqa: 
     assert result["email"]["error"] == "TimeoutError" and notify.net.smtp[0]["messages"] == []
 
 
+async def test_a_cut_off_leaves_the_tls_object_alone(notify, monkeypatch):  # noqa: F811
+    """The thread that sends is still using it."""
+    a, b = socket.socketpair()
+    monkeypatch.setattr(notify.mod, "ATTEMPT_LIMIT_S", 0)
+
+    class Tls(socket.socket):
+        def shutdown(self, how):
+            raise AssertionError("an SSLSocket drops its TLS object here")
+    sock, ended = Tls(fileno=a.detach()), threading.Event()
+    with sock, b:
+        thread = threading.Thread(target=notify.mod._cut_off, args=(
+            type("Smtp", (), {"sock": sock}), ended, threading.Event()))
+        thread.start()
+        b.settimeout(30)
+        assert await asyncio.to_thread(b.recv, 1) == b""        # the connection has ended
+        ended.set()
+        thread.join()
+
+
+async def test_no_thread_to_be_had_does_not_end_the_worker(q, monkeypatch):
+    _down(q, 0)
+    real, calls = q.mod._read_config, []
+
+    async def read(name):
+        calls.append(name)
+        if len(calls) < 3:
+            raise RuntimeError("can't start new thread")
+        return await real(name)
+    monkeypatch.setattr(q.mod, "_read_config", read)
+    began = q.now[0]
+    q.mod.schedule(_payload(_alert()))
+    await _finish(q)
+    assert len(q.sent) == 1 and q.now[0] - began == 120
+    assert _feed(q) == ["webhook notifications work again",
+                        "webhook notification failed: RuntimeError (will be tried again)"]
+
+
+async def test_a_mail_that_got_no_thread_is_sent_once_and_not_after_newer_news(q, monkeypatch):
+    """A pool would keep it in its queue and send it later all the same."""
+    monkeypatch.delenv("ALERT_WEBHOOK_URL")
+    _email_env(monkeypatch)
+    real, short = threading.Thread.start, [True]
+    # the settings have their thread already
+    assert await q.mod._read_config("email")
+
+    def start(self):
+        if short[0]:
+            raise RuntimeError("can't start new thread")
+        real(self)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    q.mod.schedule(_payload(_alert()))
+    await _until(lambda: q.queue.waiting("email")[0].failures == 1)
+    q.mod.schedule(_payload(_alert(status="resolved")))
+    await _until(lambda: q.queue.waiting("email")[0].failures == 2)
+    short[0] = False
+    await _finish(q)
+    await asyncio.to_thread(lambda: None)       # what the pool might still hold is done
+    mails = [m for s in q.net.smtp for m in s["messages"]]
+    assert len(mails) == 1 and "RESOLVED" in mails[0]["Subject"]
+    assert "RuntimeError (will be tried again)" in _feed(q)[-1]
+
+
+async def test_no_thread_to_look_up_the_webhook_keeps_the_message(q):
+    _down(q, 0)
+    answer, tries = q.net.handler, []
+
+    def handler(request):
+        tries.append(1)
+        if len(tries) < 5:
+            raise RuntimeError("can't start new thread")
+        return answer(request)
+    q.net.handler = handler
+    q.mod.schedule(_payload(_alert()))
+    await _finish(q)
+    assert len(q.sent) == 1 and len(tries) == 5
+
+
+async def test_a_mail_nobody_waits_for_any_more_does_no_harm(q):
+    go, ended = threading.Event(), threading.Event()
+
+    def work():
+        go.wait()
+        ended.set()
+    task = asyncio.create_task(q.mod._in_a_thread(work))
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    go.set()
+    assert await asyncio.to_thread(ended.wait, 30)
+    await asyncio.sleep(0.05)       # its answer arrives and is ignored
+    assert task.cancelled()
+
+
+async def test_a_test_message_without_a_thread_says_so(q, monkeypatch):
+    async def read(name):
+        raise RuntimeError("can't start new thread")
+    monkeypatch.setattr(q.mod, "_read_config", read)
+    result = await q.mod.deliver(_payload(_alert()), attempts=1)
+    assert set(result) == {"webhook", "email"}
+    assert result["webhook"]["error"] == "the settings could not be read: no thread to be had"
+
+
+async def test_a_file_that_hangs_holds_up_only_its_own_channel(q, monkeypatch):
+    _down(q, 0)
+    _email_env(monkeypatch)
+    monkeypatch.setattr(q.mod, "CONFIG_READ_TIMEOUT_S", 0.3)
+    real, free = q.mod._config, threading.Event()
+
+    def config(name):
+        if name == "webhook":
+            assert threading.current_thread() is not threading.main_thread()
+            free.wait()
+        return real(name)
+    monkeypatch.setattr(q.mod, "_config", config)
+    try:
+        for n in range(2):
+            q.mod.schedule(_payload(_alert(f"A{n}")))
+            await _until(lambda: not q.queue.waiting("email"))
+            # each round would take another thread, if they were shared
+            await _until(lambda: q.queue.waiting("webhook")[0].failures >= 3)
+        assert len([m for s in q.net.smtp for m in s["messages"]]) == 2
+        assert len(q.queue.waiting("webhook")) == 2 and q.sent == []
+    finally:
+        free.set()
+    result = await q.mod.deliver(_payload(_alert()), attempts=1)
+    assert result["webhook"]["ok"] is True
+
+
+async def test_a_test_message_says_when_the_settings_hang(q, monkeypatch):
+    monkeypatch.setattr(q.mod, "CONFIG_READ_TIMEOUT_S", 0.1)
+    free = threading.Event()
+    monkeypatch.setattr(q.mod, "_config", lambda name: free.wait(30) and None)
+    try:
+        result = await q.mod.deliver(_payload(_alert()), attempts=1)
+    finally:
+        free.set()
+    assert result["webhook"]["error"] == "the settings could not be read in time"
+    assert "webhook notification not sent: the settings could not be read in time" in _feed(q)
+
+
+async def test_one_message_that_keeps_failing_does_not_fill_the_feed(q):
+    _down(q, 0)
+
+    def handler(request):
+        text = request.content.decode()
+        if "Poison" in text:
+            return httpx.Response(500)
+        q.sent.append(text)
+        return httpx.Response(200)
+    q.net.handler = handler
+    for n in range(20):
+        q.mod.schedule(_payload(_alert("Poison" if n == 0 else f"A{n}")))
+    await _finish(q)
+    assert len(q.sent) == 19
+    assert _feed(q) == ["webhook notification failed: given up, not sent within 24 hours",
+                        "webhook notification failed: HTTP 500 (will be tried again)"]
+
+
+async def test_a_real_outage_is_reported_although_one_message_kept_failing(q):
+    down = []
+
+    def handler(request):
+        if down or "Poison" in request.content.decode():
+            return httpx.Response(500 if not down else 502)
+        return httpx.Response(200)
+    q.net.handler = handler
+    q.mod.schedule(_payload(_alert("Poison")))
+    q.mod.schedule(_payload(_alert("A1")))
+    await _until(lambda: len(q.queue.waiting("webhook")) == 1)
+    down.append(1)
+    for n in range(2, 5):
+        q.mod.schedule(_payload(_alert(f"A{n}")))
+    await _until(lambda: all(m.failures for m in q.queue.waiting("webhook")))
+    assert _feed(q) == ["webhook notification failed: HTTP 502 (will be tried again)",
+                        "webhook notification failed: HTTP 500 (will be tried again)"]
+
+
+@pytest.mark.parametrize("env, used", [
+    ({}, []), ({"ALERT_WEBHOOK_URL": " "}, []), ({"ALERT_WEBHOOK_URL": "x"}, ["webhook"]),
+    ({"ALERT_WEBHOOK_URL_FILE": "/not/there"}, ["webhook"]), ({"ALERT_EMAIL_TO": " , "}, []),
+    ({"ALERT_EMAIL_TO": ",\t,"}, []), ({"ALERT_EMAIL_TO": "a@example.com"}, ["email"]), ({"ALERT_SMTP_HOST": "mail"}, ["email"]),
+])
+async def test_a_channel_in_use_is_one_that_is_not_off(q, monkeypatch, env, used):
+    """_channels_in_use() reads no file, and has to agree with _config()."""
+    monkeypatch.delenv("ALERT_WEBHOOK_URL")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    def on(name):
+        try:
+            return q.mod._config(name) is not None
+        except q.mod.ConfigError:
+            return True
+    assert q.mod._channels_in_use() == [n for n in q.queue.CHANNELS if on(n)] == used
+
+
 # ── the file ─────────────────────────────────────────────────────────────────
 
 GOOD = {"channel": "webhook", "at": 1.0, "payload": _payload(_alert())}
@@ -588,6 +787,20 @@ async def test_a_file_that_cannot_be_read_at_start_up_is_read_later(q, monkeypat
     await _until(lambda: q.net.requests)
     await q.mod.stop()
     assert [t - tries[0] for t in tries] == [0, 60, 120] and q.mod._workers == {}
+
+
+async def test_what_a_late_read_took_out_does_not_come_back_after_a_restart(q, monkeypatch):
+    """The end was sent while the file with the start could not be read."""
+    _down(q, 0)
+    q.queue.ALERT_QUEUE_PATH.write_text(json.dumps({"waiting": [{**GOOD, "at": q.now[0]}]}))
+    real = type(q.queue.ALERT_QUEUE_PATH).read_bytes
+    monkeypatch.setattr(type(q.queue.ALERT_QUEUE_PATH), "read_bytes",
+                        lambda self: (_ for _ in ()).throw(PermissionError()))
+    q.mod.schedule(_payload(_alert(status="resolved")))
+    await _finish(q)
+    assert len(q.sent) == 1 and "RESOLVED" in q.sent[0]
+    monkeypatch.setattr(type(q.queue.ALERT_QUEUE_PATH), "read_bytes", real)
+    assert q.queue.load() and q.queue.waiting("webhook") == [] and _file(q) == []
 
 
 async def test_a_fault_at_start_up_does_not_keep_the_app_from_starting(q, monkeypatch, caplog):

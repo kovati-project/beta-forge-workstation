@@ -754,9 +754,12 @@ async def test_a_path_in_the_report_stays_on_one_line(harness):
     assert report.count("\n## Supervisor notes") == 1
 
 
-async def test_openhands_errors_are_redacted_before_they_are_stored_or_logged(harness, caplog):
-    def error():  # the @ that makes this a URL password lies behind the cut at 500 characters
-        return httpx.ConnectError("x" * 420 + f" http://me:{FAKE}{FAKE}@openhands")
+# In the first, the @ that makes this a URL password lies behind the cut at 500 characters
+@pytest.mark.parametrize("message", ["x" * 420 + f" http://me:{FAKE}{FAKE}@openhands", f"password: |\n  {FAKE}"],
+                         ids=["long", "two-lines"])
+async def test_openhands_errors_are_redacted_before_they_are_stored_or_logged(harness, caplog, message):
+    def error():
+        return httpx.ConnectError(message)
 
     ov, oh, *_ = harness([decision("steer", "go on"), decision("done")],
                          scripts=[[WORK + [state(4, "awaiting_user_input")], FINISH]])

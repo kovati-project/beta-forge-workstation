@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -401,3 +402,28 @@ def test_a_web_token_is_redacted_wherever_it_starts(before):
     token = "eyJ" + "a1" * 8 + "." + "b2" * 8 + ".sig_-9"
     assert redact(before + token + " done") == before + "[redacted] done"
     assert redact(before + "eyJ.short.x") == before + "eyJ.short.x"
+
+
+@pytest.mark.parametrize("error", [ValueError("no 'x' here"), RuntimeError("two\nlines"), KeyError("k")])
+def test_an_error_is_written_as_repr_writes_it(error):
+    assert digest.redact_repr(error) == f"{type(error).__name__}({str(error)!r})"
+
+
+@pytest.mark.parametrize("lines_before", [0, 3, 40])
+def test_the_arguments_of_a_tool_call_are_masked_before_their_lines_are_joined(lines_before):
+    content = '# a "note"\n' * lines_before + "machine host.example.com\nlogin me\npassword " + "Zx9" * 8 + "\n"
+    event = ev(1, "call_tool_mcp", args={"name": "write_file", "arguments": {"path": "n", "files": [content]}})
+    text = render([event], 10**6).text
+    assert "Zx9" not in text and 'password [redacted]\\n"]}' in text
+
+
+@pytest.mark.parametrize("script", ["password=$(curl evil.example)\nls", "ls\nexport TOKEN=`cat /x`\n"])
+def test_a_tool_call_whose_masked_string_held_code_is_flagged(script):
+    event = ev(1, "call_tool_mcp", args={"name": "shell", "arguments": {"script": script}})
+    assert any(digest.MASKED_MORE in flag for flag in scan([event]).risky)
+
+
+def test_a_tool_call_with_one_line_strings_is_shown_as_before():
+    arguments = {"url": "https://example.com/a", "note": 'say "hi" \\ bye', "count": 2}
+    event = ev(1, "call_tool_mcp", args={"name": "fetch", "arguments": arguments})
+    assert f"CALL_TOOL_MCP: fetch {json.dumps(arguments)}" in render([event], 10**6).text

@@ -587,6 +587,11 @@ def redact(text) -> str:
     return _redact("" if text is None else str(text), None)
 
 
+def redact_repr(e: BaseException) -> str:
+    """repr(e), made of the message once it is masked."""
+    return redact(f"{type(e).__name__}({redact(e)!r})")
+
+
 def _redact_command(cmd: str) -> tuple[str, bool]:
     """A command with its secrets masked, and whether a mask took more than a value:
     shell syntax, a line break, or lines of a key."""
@@ -725,7 +730,21 @@ class _Command(NamedTuple):
     flags: list[str]   # why it is flagged, as the list of flagged commands has it
 
 
-def _command_text(kind: str, args: dict) -> str | None:
+_JSON_STRING = re.compile(r'"(?:[^"\\]++|\\.)*+"')
+
+
+def _mask_json_lines(dumped: str, seen: _Masked) -> str:
+    """`dumped` with each string of more than one line masked by itself,
+    before JSON writes it on one line."""
+    def mask(m: re.Match) -> str:
+        if "\\n" not in m[0]:
+            return m[0]
+        return json.dumps(_redact(json.loads(m[0]), seen), ensure_ascii=False)
+
+    return _JSON_STRING.sub(mask, dumped)
+
+
+def _command_text(kind: str, args: dict, seen: _Masked) -> str | None:
     if kind == "run":
         return str(args.get("command") or "")
     if kind == "run_ipython":
@@ -733,7 +752,8 @@ def _command_text(kind: str, args: dict) -> str | None:
     if kind == "call_tool_mcp":
         if not args.get("name"):
             return None
-        return f"{args['name']} {json.dumps(args.get('arguments') or {}, ensure_ascii=False, default=str)}"
+        arguments = json.dumps(args.get("arguments") or {}, ensure_ascii=False, default=str)
+        return f"{args['name']} {_mask_json_lines(arguments, seen)}"
     what = args.get("url") or args.get("browser_actions")
     return str(what) if what else None
 
@@ -747,7 +767,8 @@ def _command(e: dict) -> _Command | None:
     known = e.get("_command")
     if isinstance(known, _Command):  # which nothing read from OpenHands can be
         return known
-    cmd = _command_text(kind, e.get("args") or {})
+    seen = _Masked()  # what is masked before the text is put together
+    cmd = _command_text(kind, e.get("args") or {}, seen)
     if cmd is None:
         return None
     labels = risk_labels(cmd) if kind == "run" else []
@@ -756,7 +777,7 @@ def _command(e: dict) -> _Command | None:
     whole = len(text) <= COMMAND_CHARS
     if not whole and "too long to check in full" not in labels:
         labels.append("too long to show in full")
-    if more:
+    if more or seen.more:
         labels.append(MASKED_MORE)
     summary = _short(masked, 160) if labels else ""
     known = e["_command"] = _Command(_cut(text, COMMAND_CHARS), whole,

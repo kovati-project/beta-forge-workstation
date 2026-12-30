@@ -197,6 +197,44 @@ def test_a_second_unsure_update_keeps_the_record_that_still_holds(limits, monkey
     assert (rec["image_id"], rec["not_confirmed"], rec["older"]["image_id"]) == (OLD, True, OLDER)
 
 
+def test_an_unsure_update_drops_a_damaged_older_record(limits, monkeypatch, caplog):
+    import json
+    _grafana_runs(limits)
+    limits.record_path.parent.mkdir(parents=True, exist_ok=True)
+    limits.record_path.write_text(json.dumps({_key(): {"image_id": 5, "image_ref": REF}}))
+    _delay(limits, monkeypatch, _image_inspect(REF))
+    _post_update(limits)
+    rec = _stored(limits)[_key()]
+    assert (rec["image_id"], rec["image_ref"], rec["not_confirmed"]) == (OLD, REF, True)
+    assert "older" not in rec
+    limits.stack._checked_record(rec)        # what was written reads back undamaged
+    assert "dropping the damaged rollback record of " + _key() in caplog.text
+
+
+def test_a_rollback_onto_the_image_it_runs_is_refused_not_rolled_back(limits, monkeypatch):
+    """A rollback to OLD that was not confirmed leaves record OLD (confirmed) and OLD
+    running; an update that then cannot tell whether it changed the image must not
+    keep OLD as "older", or the next rollback recreates OLD from OLD and answers
+    "rolled back" (review of #1043)."""
+    _record(limits)                          # confirmed record OLD, and it runs OLD
+    _grafana_runs(limits)
+    _delay(limits, monkeypatch, _image_inspect(REF), times=1)
+    _post_update(limits)
+    rec = _stored(limits)[_key()]
+    assert (rec["image_id"], rec["not_confirmed"]) == (OLD, True)
+    assert "older" not in rec
+    limits.exec.calls.clear()                # the rollback's calls only
+    _runs_before_the_tag(limits, OLD)        # the update did not change it
+    _healthy_rollback(limits)
+    r = _rollback(limits)
+    assert r.status_code == 409, r.text
+    assert _message(r) == (
+        f"grafana was not rolled back: it still runs {OLD[:19]} ({REF}), the image it ran "
+        f"before its last update, so that update did not change its image, and no earlier "
+        f"image is recorded to roll back to. Nothing was changed.")
+    _nothing_changed(limits)
+
+
 def test_update_with_a_slow_image_read_records_the_previous_image(limits, monkeypatch):
     _grafana_runs(limits)
     limits.exec.on(_image_inspect(REF), lines=[NEW])
@@ -608,6 +646,42 @@ def test_rollback_with_nothing_earlier_than_the_image_it_still_runs_is_refused(l
         f"image is recorded to roll back to. Nothing was changed.")
     _nothing_changed(limits)
     assert _stored(limits)[_key()]["not_confirmed"] is True
+
+
+def test_rollback_to_an_older_record_pinned_by_digest_is_refused(limits):
+    import json
+    pinned = f"grafana/grafana@{OLDER}"
+    _not_confirmed(limits, older=OLDER)
+    data = _stored(limits)
+    data[_key()]["older"]["image_ref"] = pinned
+    limits.record_path.write_text(json.dumps(data))
+    _runs_before_the_tag(limits, OLD)        # resolves to the pinned older record
+    _healthy_rollback(limits)
+    r = _rollback(limits)
+    assert r.status_code == 409, r.text
+    assert _message(r).startswith(f"grafana is pinned by digest ({pinned}), which cannot be "
+                                  f"re-tagged.")
+    _nothing_changed(limits)
+    assert _stored(limits) == data           # not confirmed onto the pinned record
+
+
+def test_rollback_whose_record_cannot_be_confirmed_changes_nothing(limits, monkeypatch):
+    _not_confirmed(limits, older=OLDER)
+    before = _stored(limits)
+    _runs_before_the_tag(limits, NEW)
+    _healthy_rollback(limits)
+
+    def cannot_write(_data):
+        raise OSError("read-only file system")
+    monkeypatch.setattr(limits.stack, "_write_previous", cannot_write)
+    r = _rollback(limits)
+    assert r.status_code == 500, r.text
+    assert _message(r) == (
+        "grafana was not rolled back: its rollback record could not be confirmed; see the "
+        "loadout-manager log. Nothing was changed.")
+    _nothing_changed(limits)
+    assert not limits.exec.find("docker", "image", "inspect")   # stopped before the image checks
+    assert _stored(limits) == before
 
 
 def test_rollback_that_cannot_read_the_running_image_is_refused_with_the_facts(limits):

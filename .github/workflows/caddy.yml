@@ -69,6 +69,10 @@ jobs:
           docker cp "$id":/usr/bin/caddy "$RUNNER_TEMP/caddy"
           docker rm "$id"
           "$RUNNER_TEMP/caddy" version
+      # The harness itself: ports that are taken, a Caddy that does not start, cleanup.
+      - name: harness tests
+        run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_harness.py
+        working-directory: loadout-manager
       # What the LLM port lets through: skipped without CADDY_BIN, so tests.yml never runs them.
       - name: LLM route tests
         run: CADDY_BIN="$RUNNER_TEMP/caddy" python -m pytest -q -rs --noconftest tests/test_caddy_llm_routes.py
