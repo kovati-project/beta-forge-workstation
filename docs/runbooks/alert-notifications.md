@@ -235,17 +235,22 @@ recreate loadout-manager.
 
 ## Notes and limits
 
-- **No message doesn't mean that all is well.** Alerts leave the box only while the
+- **No message doesn't mean that all is well.** New alerts leave the box only while the
   server, Prometheus, Alertmanager and loadout-manager all run. When one of them is down,
-  or the server is off or has no network, nothing arrives, and nothing tells you so: the
-  `ServiceDown` alert for loadout-manager itself waits for loadout-manager too. Only
-  something outside this server could notice that, and the stack has no such check.
-- After loadout-manager was down, Alertmanager sends it what is still on, so those alerts
-  arrive late. One that began and ended meanwhile can arrive only as "resolved".
-- An end can arrive twice. Alertmanager sends alerts in groups (same name and component):
-  when one of them has ended and another is still on, the ended one can be in the group's
-  next message again. After Alertmanager was cut off (a power loss, say), a start can
-  arrive twice too.
+  or the server is off or has no network, no new alert arrives, and no message tells you
+  so: the `ServiceDown` alert for loadout-manager itself waits for loadout-manager too.
+  Only something outside this server could notice that, and the stack has no such check.
+- **"Resolved" can be wrong while Prometheus is down.** Alertmanager takes an alert that
+  Prometheus stops reporting for some minutes as ended, though nothing was fixed.
+- After loadout-manager was down, Alertmanager sends it the alerts that began meanwhile and
+  are still on, so those arrive late. One that began and ended meanwhile can arrive only as
+  "resolved" (when another alert of its group is still on), or not at all; then it is not in
+  the alert history either.
+- An end can arrive twice. Alertmanager sends alerts in groups (same name and component).
+  While another alert of the group is still on, the ended one can be in the group's next
+  message again, because Prometheus goes on reporting its end for 15 minutes.
+- A start can arrive twice after Alertmanager was cut off (a power loss, say): it saves its
+  record of what it sent only every 15 minutes and at a normal stop.
 - Delivery is tested here against stubbed SMTP and HTTP, not a real mail server,
   ntfy or Discord. Run the test endpoint once after configuring.
 - The repo ships no URL: which ntfy server or Discord channel (or SMTP relay)
