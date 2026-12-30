@@ -30,7 +30,7 @@ from . import progress
 from . import runtime
 from . import secrets as secrets_api  # compose invocation (_compose) and COMPOSE_DIR
 from .env_number import env_number
-from .envfile import EnvPendingError
+from .envfile import EnvPendingError, EnvUncheckedError, EnvUnreadableError
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
 from .db_gate import REPORT_ONLY  # the database containers, never recreated (#233)
 
@@ -73,6 +73,11 @@ JOB_HEADER = "X-Job-Started"
 # wizard allows for a whole stack's pull.
 PULL_IDLE_TIMEOUT_S = env_number("KOVATI_UPDATE_PULL_IDLE_TIMEOUT", 3600, minimum=1,
                                  maximum=1_000_000, integer=True)
+# Not envfile.ENV_UNREADABLE: images may have been pulled and services recreated by
+# the time a running update finds the file bad.
+UPDATE_ENV_UNREADABLE = (
+    "docker/.env cannot be read, so the update stopped: nothing further is pulled or applied. "
+    "Fix the file on the host (permissions; it must be UTF-8 text), then try again.")
 
 
 def _key(compose_file: str, service: str) -> str:
@@ -272,6 +277,8 @@ async def _stream_cmd(argv: List[str], result: Dict,
         proc = await secrets_api.start_process(
             *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             env=secrets_api.compose_env())
+    except (EnvUnreadableError, EnvUncheckedError):
+        raise   # both OSErrors; the caller says which file, not "could not run docker compose"
     except OSError as e:
         logger.error("cannot run %s: %s", " ".join(argv), e)
         result["rc"] = 127
@@ -737,6 +744,10 @@ async def _update_lines(errors: List[str]) -> AsyncIterator[str]:
         logger.error("stack update stopped: %s", e)
         errors.append("docker/.env has an unfinished write")
         yield f"ERROR: {e}"
+    except (EnvUnreadableError, EnvUncheckedError) as e:
+        logger.error("stack update stopped: %s", e)
+        errors.append("docker/.env cannot be read")
+        yield f"ERROR: {UPDATE_ENV_UNREADABLE}"
     except Exception:
         logger.exception("stack update failed")
         errors.append("the update stopped unexpectedly")
@@ -998,7 +1009,9 @@ async def rollback_service(service: str, request: Request = None) -> Dict:
     references pinned by digest, when the recorded image is no longer on this
     host (pruned), when the named container belongs to a different compose
     project or service than resolved, and while an update is running; 502 when
-    docker or compose fails or the outcome does not verify.
+    docker or compose fails or the outcome does not verify; 503 while docker/.env
+    cannot be read (if that starts after the tag moved, before the recreate, the
+    tag is put back and the message says where the reference points).
 
     With ``Accept: text/event-stream``, a wait for a database is streamed as
     progress lines, then the outcome (api/progress.py).
@@ -1133,13 +1146,6 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             return (f" {image_ref} was pointed back at the image it had before."
                     if rc_ == 0 else f" Could not point {image_ref} back (exit {rc_}).")
 
-        # before the tag moves; asked again as the database wait can take minutes
-        secrets_api.refuse_if_env_pending()
-        rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
-        if rc != 0:
-            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
-            raise HTTPException(status_code=502,
-                                detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
         # A stopped companion stays stopped (it starts on the re-tagged image). A
         # crash-looping one is not stopped.
         follow: List[Tuple[str, str]] = []
@@ -1149,6 +1155,15 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 + ["ps", "-q", "--status", "running", "--status", "restarting", c_svc])
             if rc == 0 and out:
                 follow.append((c_svc, c_container))
+
+        # before the tag moves; asked again as the database wait can take minutes
+        secrets_api.refuse_if_env_pending()
+        secrets_api.refuse_if_env_unreadable()
+        rc, out = await secrets_api._run(["docker", "tag", image_id, image_ref])
+        if rc != 0:
+            logger.error("docker tag %s failed (exit %s): %s", image_ref, rc, secrets_api.log_tail(out))
+            raise HTTPException(status_code=502,
+                                detail=f"docker tag {image_ref} failed (exit {rc}); see the loadout-manager log")
 
         def newer_image() -> str:
             command = _newer_image_command(compose_file, svc, [c for c, _ in follow])
@@ -1196,9 +1211,16 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 + ["up", "-d", *secrets_api.deps_flag(compose_file, svc), "--force-recreate", svc]
                 + [c for c, _ in follow],
                 env=secrets_api.active_profile_env())
-        except EnvPendingError:
-            await restore_tag()     # a host write failed since the check above
-            raise
+        except (EnvPendingError, EnvUnreadableError) as e:
+            # docker/.env changed since the check above, and nothing was started
+            note = await restore_tag()
+            if isinstance(e, EnvPendingError):
+                raise
+            logger.error("rollback recreate of %s not started: %s", container, e)
+            # not ENV_UNREADABLE: the tag moved, and putting it back can fail
+            raise errors.unavailable(
+                f"docker/.env cannot be read, so {container} was not recreated.{note} Fix the file "
+                f"on the host (permissions; it must be UTF-8 text), then try again.")
         if rc != 0:
             logger.error("rollback recreate of %s failed (exit %s): %s", container, rc,
                          secrets_api.log_tail(out))
@@ -1206,9 +1228,16 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
                 status_code=502,
                 detail=f"{image_ref} was re-tagged but recreating {container} failed (exit {rc}); "
                        f"see the loadout-manager log." + await after_failed_up())
-        rc, out = await secrets_api._run(
-            secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
-        is_running = rc == 0 and bool(out)
+        try:
+            rc, out = await secrets_api._run(
+                secrets_api._compose(compose_file) + ["ps", "-q", "--status", "running", svc])
+            is_running = rc == 0 and bool(out)
+        except EnvUnreadableError as e:
+            # bad since the `up`: the container is recreated, and docker answers without the file
+            logger.warning("rollback of %s is checked without compose: %s", container, e)
+            rc, out = await secrets_api._run(
+                ["docker", "inspect", "--format", "{{.State.Running}}", container])
+            is_running = rc == 0 and out.strip() == "true"
         # Verify the outcome: the new container must be on the rolled-back image.
         # `docker inspect` answers for a stopped one too.
         created = await _running_image(container)
@@ -1228,7 +1257,7 @@ async def _rollback(service: str, report: Optional[progress.Report]) -> Dict:
             elif rc != 0 or created is None:
                 unknown = "that it runs" if created else "that it runs on the previous image"
                 problem = (f"{container} was recreated, but docker did not confirm {unknown}, so the rollback is NOT verified; see the loadout-manager log.")
-                logger.error("rollback of %s not verified: compose ps exit %s, image %s", container, rc,
+                logger.error("rollback of %s not verified: running check exit %s, image %s", container, rc,
                              "unreadable" if created is None else "read")
             else:
                 problem = (f"{container} was recreated from the previous image but is not running; "

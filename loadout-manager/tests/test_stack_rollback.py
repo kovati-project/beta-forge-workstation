@@ -1474,3 +1474,105 @@ def test_the_image_list_offers_no_rollback_to_an_unusable_record(stack, monkeypa
     stack.record_path.parent.mkdir(parents=True, exist_ok=True)
     stack.record_path.write_text(json.dumps({_key(): entry}))
     assert _list_images(stack, monkeypatch, "grafana") == {"grafana": None}
+
+
+# ── docker/.env goes bad while a rollback runs ───────────────────────────────
+
+UNCHANGED = ("docker/.env cannot be read, so nothing was changed. Fix the file on the host "
+             "(permissions; it must be UTF-8 text), then try again.")
+
+
+def _go_bad_at(api, predicate, rc=0, lines=()):
+    """A byte that is not UTF-8 appears in docker/.env when ``predicate``'s command runs."""
+    api.exec.on(predicate, rc=rc, lines=lines,
+                effect=lambda _: api.env_file.write_bytes(b"# \xff\n"))
+
+
+def _is_tag(image_id):
+    return lambda a: a[:3] == ["docker", "tag", image_id]
+
+
+def _ups(api):
+    return [c for c in api.exec.calls if "up" in c]
+
+
+def test_a_file_gone_bad_during_the_checks_moves_no_tag(stack):
+    _record(stack)
+    _go_bad_at(stack, lambda a: a[:3] == ["docker", "image", "inspect"] and a[-1] == REF,
+               lines=[NEW])
+    _healthy_rollback(stack)
+    r = _rollback(stack)
+    assert r.status_code == 503 and r.json() == {"detail": {"message": UNCHANGED}}, r.text
+    assert not stack.exec.find("tag") and not _ups(stack)
+
+
+def test_a_file_gone_bad_at_the_look_at_the_worker_moves_no_tag(stack):
+    _ak_records(stack)
+    _go_bad_at(stack, lambda a: "ps" in a and a[-1] == "authentik-worker", lines=["c0ffee"])
+    _ak_rollback_ready(stack)
+    r = _rollback(stack, "authentik")
+    assert r.status_code == 503 and not stack.exec.find("tag") and not _ups(stack), r.text
+
+
+@pytest.mark.parametrize("restore_rc, said", [
+    (0, f"{REF} was pointed back at the image it had before."),
+    (1, f"Could not point {REF} back (exit 1)."),
+])
+def test_a_file_gone_bad_after_the_tag_moved_puts_it_back(stack, restore_rc, said):
+    _record(stack)
+    _go_bad_at(stack, _is_tag(OLD))
+    stack.exec.on(_is_tag(NEW), rc=restore_rc)
+    _tag_was_newer(stack)
+    _healthy_rollback(stack)
+    r = _rollback(stack)
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith("docker/.env cannot be read, so grafana was not recreated.")
+    assert said in message and "nothing was changed" not in message
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF], ["docker", "tag", NEW, REF]]
+    assert not _ups(stack) and _stored(stack)
+
+
+@pytest.mark.parametrize("state, status", [("true", 200), ("false", 502)])
+def test_a_file_gone_bad_during_the_recreate_does_not_hide_what_was_done(stack, state, status):
+    _record(stack)
+    _go_bad_at(stack, _is("up"))
+    stack.exec.on(lambda a: "{{.State.Running}}" in a, lines=[state])
+    _tag_was_newer(stack)
+    _healthy_rollback(stack)
+    r = _rollback(stack)
+    assert r.status_code == status, r.text
+    assert ["docker", "inspect", "--format", "{{.State.Running}}", "grafana"] in stack.exec.calls
+    assert stack.exec.find("tag") == [["docker", "tag", OLD, REF]]     # it was recreated from it
+    if status == 200:
+        assert r.json()["status"] == "rolled back" and r.json()["verified"] is True
+        assert _stored(stack) == {}
+    else:
+        message = r.json()["detail"]["message"]
+        assert "is not running" in message and f"{REF} now points at the previous" in message
+        assert _stored(stack)
+
+
+@pytest.mark.parametrize("fault", ["not UTF-8", "directory"])
+def test_a_streamed_rollback_that_waited_answers_503_for_the_file(stack, monkeypatch, fault):
+    """Not the 500 of an unexpected error: the worker's `ps` or the check before the tag."""
+    from api import envfile
+
+    def cannot_look(path):
+        raise PermissionError(13, "denied")
+
+    async def held_back(compose_dir, compose_file, service, report=None, **kw):
+        report("waiting for the database")
+        if fault == "directory":
+            monkeypatch.setattr(envfile, "pending_copies", cannot_look)
+        else:
+            stack.env_file.write_bytes(b"# \xff\n")
+
+    monkeypatch.setattr(stack.stack.db_gate, "held_back", held_back)
+    _ak_records(stack)
+    _ak_rollback_ready(stack)
+    r = stack.client.post("/api/stack/rollback/authentik", headers={"Accept": "text/event-stream"})
+    result = json.loads(r.text.split("event: result\ndata: ")[1])
+    assert result == {"status": 503, "detail": {"message": envfile.ENV_UNCHECKED
+                                                if fault == "directory" else UNCHANGED}}
+    assert not stack.exec.find("tag") and not _ups(stack)
