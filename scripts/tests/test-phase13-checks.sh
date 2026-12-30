@@ -837,7 +837,9 @@ kohya() { # kohya <address line> [without]
     run validate-phase13.sh STUB_PS="$UP_ALL"
 }
 for head in 'kohya.ai.local, train.ai.local {' 'train.ai.local,kohya.ai.local {' \
-    'kohya.ai.local { # training' 'kohya.ai.local {   '; do
+    'kohya.ai.local { # training' 'kohya.ai.local {   ' \
+    'https://kohya.ai.local {' 'kohya.ai.local:443 {' 'HTTPS://Kohya.AI.local:443 {' \
+    $'kohya.ai.local,\ntrain.ai.local {' $'train.ai.local, # training\n\n    kohya.ai.local {'; do
     kohya "$head" without
     check "'$head' is still that site"         says 'kohya.ai.local (0 of 1)'
     check "...one failure"                     fails_more 1
@@ -849,6 +851,10 @@ run validate-phase13.sh STUB_PS="$UP_ALL"
 check "a second block of a site needs it too"  says 'kohya.ai.local (0 of 1)'
 kohya 'train.ai.local {' without
 check "another address is another site"        fails_more 0
+for head in 'kohya.ai.local:8443 {' 'http://kohya.ai.local {'; do
+    kohya "$head" without
+    check "'$head' is another site"            fails_more 0
+done
 { cat "$CADDYFILE"; echo '# a local note'; } > "$LIVE"
 run validate-phase13.sh STUB_PS="$UP_ALL"
 check "a local edit alone does not fail"       fails_more 0

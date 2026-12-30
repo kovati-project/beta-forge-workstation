@@ -51,6 +51,14 @@ config_lines() { grep -cE "^[[:space:]]*$1" <<< "$2" || true; }
 # site_lines <regex> <text>: "<matching lines><tab><addresses>" of each site block.
 site_lines() {
     awk -v re="^[[:space:]]*$1" '
+        # a list of addresses goes on after a comma at the end of a line
+        list != "" {
+            if ($0 ~ /^[[:space:]]*(#.*)?$/) next
+            sub(/^[[:space:]]+/, ""); $0 = list " " $0; list = ""
+        }
+        site == "" && /^[^[:space:]#({}].*,[[:space:]]*(#.*)?$/ {
+            list = $0; sub(/[[:space:]]*(#.*)?$/, "", list); next
+        }
         /^[^[:space:]#({}].*[{][[:space:]]*(#.*)?$/ {
             site = $0; sub(/[[:space:]]*[{][[:space:]]*(#.*)?$/, "", site); n[site] = 0; next
         }
@@ -60,12 +68,17 @@ site_lines() {
 }
 
 # same_site <addresses> <addresses>: have two site blocks an address in common?
+# Addresses are compared in their normal form: small letters, without the https://
+# and the :443 that are the default.
 same_site() {
     local a b one two
-    IFS=$', \t' read -ra one <<< "$1"
-    IFS=$', \t' read -ra two <<< "$2"
+    IFS=$', \t' read -ra one <<< "${1,,}"
+    IFS=$', \t' read -ra two <<< "${2,,}"
+    one=("${one[@]#https://}") two=("${two[@]#https://}")
     for a in "${one[@]}"; do
         for b in "${two[@]}"; do
+            [[ "$a" != ?*:443 ]] || a=${a%:443}
+            [[ "$b" != ?*:443 ]] || b=${b%:443}
             if [ "$a" = "$b" ]; then return 0; fi
         done
     done
