@@ -69,10 +69,19 @@ _minio_cache: Dict = {}
 # retries, which holds a request for half an hour on a MinIO that hangs.
 _MINIO_CONNECT_TIMEOUT = 3.0
 _MINIO_READ_TIMEOUT = 30.0
+# For the list of buckets, which MinIO answers at once: every listing asks it first,
+# so a MinIO that hangs holds up the storage summary for this long and not for 30 s.
+_MINIO_FIRST_TIMEOUT = 5.0
 
 
 def _minio_http():
-    return urllib3.PoolManager(
+    class Pool(urllib3.PoolManager):
+        def urlopen(self, method, url, redirect=True, **kw):
+            if method == "GET" and urllib3.util.parse_url(url).path in (None, "", "/"):
+                kw["timeout"] = urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_FIRST_TIMEOUT)
+            return super().urlopen(method, url, redirect=redirect, **kw)
+
+    return Pool(
         timeout=urllib3.Timeout(connect=_MINIO_CONNECT_TIMEOUT, read=_MINIO_READ_TIMEOUT),
         retries=False, maxsize=10)
 
@@ -119,7 +128,8 @@ _POSTGRES_DOWN: tuple = (OSError,) + ((psycopg2.OperationalError,) if _have_psyc
 import httpx
 from urllib.parse import quote
 
-from .vectors import _COLLECTION_RE as _QDRANT_COLLECTION_RE
+from .vectors import (_COLLECTION_RE as _QDRANT_COLLECTION_RE, INVALID_ANSWER as _QDRANT_INVALID,
+                      collection_names, collection_params, result_of)
 
 
 def _fmt(n: int) -> str:
@@ -345,11 +355,8 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
         async with httpx.AsyncClient(timeout=3.0) as client:
             resp = await client.get(f"{QDRANT_URL}/collections")
             resp.raise_for_status()
-            data = resp.json()
-            collections = data.get("result", {}).get("collections", [])
             result = []
-            for col in collections:
-                name = col.get("name", "")
+            for name in collection_names(resp):
                 points = 0
                 vectors_config = None
                 error = None
@@ -357,9 +364,9 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
                     info_resp = await client.get(
                         f"{QDRANT_URL}/collections/{quote(name, safe='')}")
                     info_resp.raise_for_status()
-                    info = info_resp.json().get("result", {})
+                    info = result_of(info_resp, dict)
                     points = info.get("points_count", 0)
-                    vectors_config = info.get("config", {}).get("params", {}).get("vectors", None)
+                    vectors_config = collection_params(info).get("vectors")
                 except Exception:
                     # One collection: a row with an error, not a failed listing.
                     logger.exception("Qdrant error reading collection %s", name)
@@ -379,6 +386,9 @@ async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
     except (httpx.HTTPError, OSError):
         logger.exception("Qdrant unreachable listing collections")
         raise _SourceDown("Qdrant unavailable")
+    except ValueError:
+        logger.exception("Qdrant's list of collections cannot be used")
+        raise _SourceDown(_QDRANT_INVALID)
     except Exception:
         logger.exception("Qdrant error listing collections")
         raise _SourceDown("Qdrant request failed")
@@ -732,8 +742,8 @@ async def get_storage_detail(
                 if resp.status_code == 404:
                     raise HTTPException(status_code=404, detail=f"Collection not found: {name}")
                 resp.raise_for_status()
-                data = resp.json().get("result", {})
-                config = data.get("config", {}).get("params", {})
+                data = result_of(resp, dict)
+                config = collection_params(data)
                 return {
                     "type": "qdrant",
                     "name": name,
@@ -753,6 +763,9 @@ async def get_storage_detail(
         except (httpx.HTTPError, OSError) as e:
             logger.error("Qdrant unavailable for collection %s: %s", name, e)
             raise HTTPException(status_code=503, detail="Qdrant unavailable")
+        except ValueError as e:
+            logger.error("Qdrant's info on collection %s cannot be used: %s", name, e)
+            raise HTTPException(status_code=502, detail=_QDRANT_INVALID)
         except Exception:
             logger.exception("Qdrant error reading collection %s", name)
             raise HTTPException(status_code=500, detail="Qdrant request failed")

@@ -79,7 +79,8 @@ def test_a_hanging_minio_is_given_up_after_one_short_try(api, monkeypatch):
     monkeypatch.setattr(storage, "MINIO_ENDPOINT", "127.0.0.1:%d" % server.getsockname()[1])
     monkeypatch.setenv("MINIO_SECRET_KEY", "not-a-real-one")
     monkeypatch.setattr(storage, "_MINIO_CONNECT_TIMEOUT", 0.2, raising=False)
-    monkeypatch.setattr(storage, "_MINIO_READ_TIMEOUT", 0.2, raising=False)
+    # The list of buckets has a limit of its own: the long one would fail the join below.
+    monkeypatch.setattr(storage, "_MINIO_FIRST_TIMEOUT", 0.2)
     storage._minio_cache.clear()
     outcome = []
 
@@ -177,6 +178,14 @@ def test_a_listing_that_answers_late_but_in_time_is_counted(minio_like, monkeypa
     rows = storage._get_minio_collections([])
     assert [(r["name"], r["size_bytes"], r.get("error")) for r in rows] == [
         ("aaa", 5, None), ("bbb", 5, None), ("ccc", 5, None)]
+
+
+def test_only_the_list_of_buckets_has_the_short_limit(minio_like, monkeypatch):
+    storage, server = minio_like
+    server.delay = 0.6
+    monkeypatch.setattr(storage, "_MINIO_FIRST_TIMEOUT", 0.3)
+    monkeypatch.setattr(storage, "_MINIO_READ_TIMEOUT", 5.0)
+    assert [r.get("error") for r in storage._get_minio_collections([])] == [None] * 3
 
 
 @pytest.mark.parametrize("route", ["summary", "buckets"])
