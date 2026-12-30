@@ -666,7 +666,7 @@ that service cannot be read. Until #289 they answered 200
 | `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
 | `GET /api/metrics/containers` | Prometheus cannot be queried |
 | `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails every query, or has no data for the range. When only some of its metrics fail, the answer is 200 and each of those has its reason in `error` |
-| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable, or it answers 200 with something that is not a list of traces |
+| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable or times out, it answers with another HTTP status, or with something that is not a list of traces |
 | `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
 
 When Docker is the source the message is fixed (`Docker cannot be queried; see

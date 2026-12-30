@@ -22,6 +22,7 @@ from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .json_depth import MAX_DEPTH, TOO_DEEP, too_deep
 from .log_limit import warn_env_unreadable
+from .upstream import SSL_CONTEXT, TIMEOUTS, bad_status
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ router = APIRouter()
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 
-_TIMEOUT = 10.0
+_TIMEOUT = 10.0         # for the whole answer to one request to Langfuse
 
 # The latency filters are applied here, so matches are looked for
 # across Langfuse's pages: this many traces per request (the most Langfuse
@@ -188,11 +189,14 @@ def _latency(trace: Dict) -> float:
 
 
 async def _get_page(client: httpx.AsyncClient, params: Dict, auth):
-    resp = await client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth)
+    # httpx's own timeouts are per read: an answer that trickles in has no end
+    resp = await asyncio.wait_for(
+        client.get(f"{LANGFUSE_URL}/api/public/traces", params=params, auth=auth), _TIMEOUT)
     if resp.status_code == 401:
         raise unavailable(f"Langfuse rejected the API keys (401): {_KEYS_HELP}")
     if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Langfuse returned {resp.status_code}")
+        logger.error("Langfuse at %s answered with HTTP %d", LANGFUSE_URL, resp.status_code)
+        raise unavailable(bad_status("Langfuse", resp.status_code, "LOADOUT_LANGFUSE_URL"))
     return _read_page(resp)
 
 
@@ -303,8 +307,9 @@ async def get_traces(
     DEEP_FIELD; the other fields and traces are answered as they are.
 
     503 {"detail": {"message": ...}} when Langfuse cannot be queried (no API
-    keys, keys rejected, unreachable, or an answer that is not a list of
-    traces); until #289 that was 200 {"available": false, "reason": ...}.
+    keys, keys rejected, unreachable, no answer in time, another HTTP status, or
+    an answer that is not a list of traces); until #289 that was 200
+    {"available": false, "reason": ...}, and another HTTP status used to be a 502.
 
     400 for model or status, and for a start_date or end_date that is not a
     full date and time with offset (a plain date was a 502). An empty value asks
@@ -337,7 +342,7 @@ async def get_traces(
                 and (max_latency is None or _latency(trace) <= max_latency))
 
     async def answer() -> Dict:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, verify=SSL_CONTEXT) as client:
             searched_only = None
             if floor is None and max_latency is None:
                 if limit <= SCAN_PAGE_SIZE:
@@ -378,6 +383,10 @@ async def get_traces(
         return Response(status_code=499)
     except HTTPException:
         raise
+    except TIMEOUTS as e:
+        logger.error("Langfuse at %s timed out: %s", LANGFUSE_URL, type(e).__name__)
+        raise unavailable(
+            "Langfuse timed out: it is there but does not answer; check the langfuse container's log")
     except httpx.HTTPError as e:
         logger.error("Langfuse is unreachable at %s: %s: %s", LANGFUSE_URL, type(e).__name__, e)
         raise unavailable(

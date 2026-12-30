@@ -40,6 +40,7 @@ except ImportError:
 
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
+from .upstream import SSL_CONTEXT, PrometheusUnavailable, ask_prometheus, no_answer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -124,10 +125,6 @@ SYSTEM_METRICS: Dict[str, Dict[str, Any]] = {
 _GPU_INDEX = re.compile(r"^\d{1,2}$")
 
 
-class PrometheusUnavailable(Exception):
-    """Prometheus could not give a usable answer. str() is the reason shown to the user."""
-
-
 def _now() -> float:
     return time.time()
 
@@ -156,18 +153,10 @@ def _points(values: Any, scale: float) -> List[List[float]]:
     return out
 
 
-def _parse_matrix(body: Any, spec: Dict[str, Any]) -> Tuple[Dict[str, List[List[float]]], List[str]]:
-    """(series, the keys left out because of MAX_SERIES)."""
-    if not isinstance(body, dict):
-        raise PrometheusUnavailable("Prometheus returned an unexpected response")
-    if body.get("status") != "success":
-        raise PrometheusUnavailable(
-            f"Prometheus query failed ({body.get('errorType') or 'error'})")
-    data = body.get("data")
-    if not isinstance(data, dict) or data.get("resultType") != "matrix":
-        raise PrometheusUnavailable("Prometheus returned an unexpected response")
+def _lines(result: List[Any], spec: Dict[str, Any]) -> Tuple[Dict[str, List[List[float]]], List[str]]:
+    """(series, the keys left out because of MAX_SERIES) of a range query's result."""
     series: Dict[str, List[List[float]]] = {}
-    for item in data.get("result") or []:
+    for item in result:
         key = _series_key(item.get("metric") or {}, spec["group"])
         if key is None:
             continue
@@ -190,21 +179,9 @@ async def _query_range(client: httpx.AsyncClient, spec: Dict[str, Any],
     # str.replace, not format(): the queries contain PromQL braces
     query = (spec["query"].replace("{step}", str(step))
              .replace("{rate_window}", str(max(step, 60))))
-    try:
-        r = await client.get(
-            f"{PROMETHEUS_URL}/api/v1/query_range",
-            params={"query": query, "start": start, "end": end, "step": step})
-    except httpx.TimeoutException:
-        raise PrometheusUnavailable("Prometheus timed out")
-    except httpx.HTTPError as e:
-        raise PrometheusUnavailable(f"Prometheus is unreachable ({type(e).__name__})")
-    try:
-        body = r.json()
-    except ValueError:
-        body = None
-    if r.status_code != 200 and not (isinstance(body, dict) and body.get("status") == "error"):
-        raise PrometheusUnavailable(f"Prometheus returned HTTP {r.status_code}")
-    return _parse_matrix(body, spec)
+    return _lines(await ask_prometheus(
+        client, f"{PROMETHEUS_URL}/api/v1/query_range",
+        {"query": query, "start": start, "end": end, "step": step}, "matrix", REQUEST_TIMEOUT_S), spec)
 
 
 async def _answer(client: httpx.AsyncClient, spec: Dict[str, Any], start: int, end: int,
@@ -212,16 +189,13 @@ async def _answer(client: httpx.AsyncClient, spec: Dict[str, Any], start: int, e
     """{series, not_shown, error} of one metric. Never raises: a query that fails
     must not take the other graphs with it."""
     try:
-        series, not_shown = await asyncio.wait_for(
-            _query_range(client, spec, start, end, step), timeout=REQUEST_TIMEOUT_S)
+        series, not_shown = await _query_range(client, spec, start, end, step)
         return {"series": series, "not_shown": not_shown, "error": None}
     except PrometheusUnavailable as e:
         error = str(e)
-    except asyncio.TimeoutError:
-        error = "Prometheus timed out"
     except Exception as e:   # a failure here must degrade to "unavailable", not a 500
         logger.warning("%s history query failed: %s", what, e)
-        error = f"Prometheus query failed ({type(e).__name__})"
+        error = no_answer("Prometheus", e)
     return {"series": {}, "not_shown": [], "error": error}
 
 
@@ -231,10 +205,10 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
     end = int(_now())
     start = end - span
     try:
-        client = httpx.AsyncClient(timeout=QUERY_TIMEOUT_S)
+        client = httpx.AsyncClient(timeout=QUERY_TIMEOUT_S, verify=SSL_CONTEXT)
     except Exception as e:   # e.g. a malformed proxy variable
         logger.warning("%s history: no HTTP client: %s", what, type(e).__name__)
-        raise unavailable(f"Prometheus query failed ({type(e).__name__})")
+        raise unavailable(no_answer("Prometheus", e))
     async with client:
         answers = await asyncio.gather(*(_answer(client, spec, start, end, step, what)
                                          for spec in metrics.values()))

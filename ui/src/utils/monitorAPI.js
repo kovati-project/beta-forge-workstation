@@ -101,7 +101,7 @@ export async function getTraces(params = {}, { signal } = {}) {
     return await withReadLimit(async (limited) => {
       const response = await fetch(`/api/traces?${query}`, { signal: limited });
       if (response.ok) return response.json();
-      // 503: no Langfuse keys, keys rejected, or Langfuse unreachable.
+      // 503: Langfuse could not be asked; the message says why.
       const down = await unavailableFrom(response, { traces: [] });
       if (down) return down;
       if (response.status === 401) {

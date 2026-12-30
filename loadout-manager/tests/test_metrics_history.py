@@ -280,7 +280,7 @@ async def _hang(_request):
 @pytest.mark.parametrize("how,reason", [
     (lambda r: httpx.Response(422, json={"status": "error", "errorType": "execution"}),
      "Prometheus query failed (execution)"),
-    (lambda r: httpx.Response(503, text="<html>"), "Prometheus returned HTTP 503"),
+    (lambda r: httpx.Response(503, text="<html>"), "Prometheus returned HTTP 503; it may still be starting"),
     (lambda r: _raise(httpx.ConnectError("prom.internal")), "Prometheus is unreachable (ConnectError)"),
     (lambda r: _raise(RuntimeError("prom.internal")), "Prometheus query failed (RuntimeError)"),
     (_hang, "Prometheus timed out"),

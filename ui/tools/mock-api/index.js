@@ -241,7 +241,7 @@ const ROUTES = [
   ['GET', '/api/metrics/gpu', () => d.metricsGpu(), () => d.metricsGpuNvmlDown()],
   ['GET', '/api/metrics/system', () => d.metricsSystem()],
   ['GET', '/api/metrics/containers', () => d.metricsContainers(),
-    () => error(503, 'Prometheus could not be queried for container metrics (ConnectError)')],
+    () => error(503, 'Prometheus is unreachable (ConnectError)')],
   ['GET', '/api/metrics/gpu/history', (r) => d.gpuHistory(r.query.get('range') || '1h', r.now),
     () => error(503, 'Prometheus is unreachable (ConnectError)')],
   ['GET', '/api/metrics/system/history', (r) => d.systemHistory(r.query.get('range') || '1h', r.now),
