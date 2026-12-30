@@ -993,7 +993,12 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
     if not isinstance(outgoing_profile, dict):
         return (f"'{outgoing}' was running before but is no longer defined, so it was "
                 f"not restarted; nothing is running now")
-    if switch_steps._env_pending_refusal(outgoing_profile):
+    try:
+        pending = switch_steps._env_pending_refusal(outgoing_profile)
+    except EnvUncheckedError:       # it would be refused command by command
+        return (f"'{outgoing}' was not restarted, as docker/.env cannot be read "
+                f"({_SEE_LOG}); nothing is running now")
+    if pending:
         return (f"'{outgoing}' was not restarted, {_ROLLBACK_PENDING}; "
                 f"nothing is running now")
     await _set_phase("rolling_back")
@@ -1651,7 +1656,11 @@ class _AssistantOps:
         if state["switching"] or state["rotating"] or _maintenance or switch_recovery.checking():
             raise assistant_api.ToolRefused(_busy_detail())
         # Same gates as confirming will run; refusing now saves the user a click.
-        reason = validate_activation(name, profiles, await _read_gpu_telemetry(profiles[name]))
+        telemetry = await _read_gpu_telemetry(profiles[name])
+        try:
+            reason = validate_activation(name, profiles, telemetry)
+        except EnvUncheckedError as e:      # for the model to pass on, not the end of the chat
+            reason = str(e)
         if reason:
             raise assistant_api.ToolRefused(reason)
         running = list(state["running_services"])

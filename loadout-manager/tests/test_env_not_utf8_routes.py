@@ -210,7 +210,7 @@ def test_a_scheduled_switch_names_the_unfinished_write_when_there_is_one_too(lm,
     assert lm.state["active_profile"] == "inference-4gpu"
 
 
-def test_a_scheduled_switch_says_when_the_folder_of_the_file_cannot_be_listed(lm, api, monkeypatch):
+def test_a_scheduled_switch_says_when_unfinished_writes_cannot_be_looked_for(lm, api, monkeypatch):
     """The file itself can be read: only whether a write is unfinished cannot be told."""
     from api import activity, envfile
 

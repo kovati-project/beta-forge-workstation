@@ -353,6 +353,34 @@ def test_a_write_that_fails_during_the_pull_leaves_the_loadout_running(host):
     assert f"docker/{COPY}" in main.state["last_error"]
 
 
+def _cannot_look(_path):
+    raise OSError(5, "Input/output error")
+
+
+def test_a_rollback_that_cannot_look_for_unfinished_writes_says_so(host, envfile, monkeypatch):
+    """The start failure is still named, and that nothing runs."""
+    main = host.lm.main
+    main.state.update(active_profile="inference-pair-a", running_services=["vllm-pair-a"])
+    host.docker.rules.append(lambda c: monkeypatch.setattr(envfile, "pending_copies", _cannot_look)
+                             if c.verb == "down" else None)
+    r = host.client.post("/activate/inference-pair-b")
+    assert r.status_code == 200, r.text
+    assert host.docker.starts == []
+    assert main.state["active_profile"] is None and not main.state["switching"]
+    error = main.state["last_error"]
+    assert "'inference-pair-a' was not restarted, as docker/.env cannot be read" in error
+    assert "nothing is running now" in error and "Input/output" not in error
+
+
+def test_an_assistant_proposal_that_cannot_look_for_unfinished_writes_is_refused(host, envfile, monkeypatch):
+    """As the tool's answer: the chat goes on."""
+    main = host.lm.main
+    monkeypatch.setattr(envfile, "pending_copies", _cannot_look)
+    ops = next(c for c in vars(main).values() if isinstance(c, type) and "propose_activate" in vars(c))
+    with pytest.raises(main.assistant_api.ToolRefused, match="docker/.env cannot be read"):
+        asyncio.run(ops().propose_activate("inference-pair-b"))
+
+
 def test_a_write_that_fails_during_the_teardown_starts_nothing(host):
     """Past every check: the `up` itself is refused, and so is a rollback."""
     main = host.lm.main
