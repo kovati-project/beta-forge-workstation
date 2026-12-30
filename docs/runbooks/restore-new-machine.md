@@ -62,8 +62,9 @@ A run holds passwords and keys. Do not put it on a shared place.
 ### Pick a run
 
 Take the newest run that says `complete ok` and `Mode: all`, and that has `postgres-dump.sql.gz` and
-`authentik-db-dump.sql.gz` (with Dify also `dify-db-dump.sql.gz`). A database that was not running is
-only listed under `## Skipped`, and the run still says `ok`.
+`authentik-db-dump.sql.gz` (with Dify also `dify-db-dump.sql.gz`). Check that these files are there: a
+run can say `ok` and only list a missing dump under `## Skipped`. Older runs do that for every database
+that was not running, newer ones for a stopped `dify-db` and for a database without a container.
 
 ```bash
 # root shell. B = the folder that holds the run folders (old disk: from the ls above)
