@@ -294,53 +294,110 @@ def test_no_retry_after_for_the_model_list_without_a_loadout(proxy, path):
 
 
 CUT_OFF = {"from": "inference-4gpu", "to": "inference-huihui-4gpu", "holds": "inference-4gpu",
-           "started": "t0"}
+           "started": 1.0}
 
 
-@pytest.mark.parametrize("profile,running,cut_off,unread", [
-    (None, [], CUT_OFF, False),                         # a switch cut off by a restart
-    ("inference-4gpu", [], CUT_OFF, False),
-    ("inference-4gpu", ["vllm-embed"], CUT_OFF, False), # its containers coming back
-    (None, [], None, True),                             # state file not read yet
-    ("inference-4gpu", ["vllm-embed", "whisper"], None, True),
+@pytest.mark.parametrize("profile,running", [
+    (None, []),
+    ("inference-4gpu", []),
+    ("inference-4gpu", ["vllm-embed", "whisper"]),      # containers coming back one by one
 ])
-@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/models"])
-def test_after_a_restart_not_knowing_what_runs_is_worth_retrying(proxy, path, profile, running,
-                                                                 cut_off, unread):
-    """switch_recovery settles a cut-off switch within 30-60 s, and an unread state
-    file is read again on the next pass: that is not "no loadout", which only a person
-    ends, so the client is asked to retry (review of #1093)."""
-    proxy.host.state.update(active_profile=profile, running_services=running,
-                            switch_in_progress=cut_off)
-    proxy.host._state_unread = unread
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/models", "/v1/models/kovati-chat"])
+def test_while_the_manager_does_not_know_what_runs_the_client_is_asked_to_retry(
+        proxy, path, profile, running):
+    """After a restart (a cut-off switch, a state file not read yet: main.what_runs_known)
+    "nothing runs" is not "no loadout", which only a person ends (review of #1093)."""
+    proxy.host.state.update(active_profile=profile, running_services=running)
+    proxy.host.what_runs_known = lambda: False
     r = _chat(proxy) if path == "/v1/chat/completions" else proxy.client.get(path)
     _assert_openai_error(r, 503, "loadout_unknown")
     assert r.headers["retry-after"] == "30" and "x-should-retry" not in r.headers
     assert proxy.vllm.calls == []
 
 
-def test_once_recovery_is_over_no_loadout_is_no_loadout_again(proxy):
-    proxy.host.state.update(active_profile=None, running_services=[], switch_in_progress=CUT_OFF)
-    assert _chat(proxy).json()["error"]["code"] == "loadout_unknown"
-    proxy.host.state["switch_in_progress"] = None       # recovery found nothing to bring back
-    proxy.host._state_unread = False
+@pytest.fixture
+def manager(proxy, main_module, monkeypatch, tmp_path):
+    """The real manager module as the proxy's host: idle, nothing running, a fresh
+    state file path, its own flags and clock; restored afterwards."""
+    m = main_module
+    monkeypatch.setattr(m, "state", {**m.state, "active_profile": None, "running_services": [],
+                                     "switching": False, "rotating": False,
+                                     "switch_in_progress": None})
+    monkeypatch.setattr(m, "STATE_PATH", tmp_path / "state.json")
+    for flag, value in (("_state_unread", False), ("_state_save_tried", False),
+                        ("_state_not_saved", None)):
+        monkeypatch.setattr(m, flag, value)
+    # The clock: the process "started" now, and time passes by moving the start back
+    # (time.monotonic itself is left alone; the event loop and httpx use it).
+    monkeypatch.setattr(m, "_STARTED", m.time.monotonic(), raising=False)
+
+    def advance(seconds):
+        m._STARTED -= seconds
+    monkeypatch.setattr(llm_proxy, "_host", m)
+    return SimpleNamespace(main=m, advance=advance, path=tmp_path / "state.json")
+
+
+def _answer(proxy):
     r = _chat(proxy)
-    _assert_openai_error(r, 503, "no_active_model")
-    assert "retry-after" not in r.headers and r.headers["x-should-retry"] == "false"
+    assert r.status_code == 503, r.text
+    return r.json()["error"]["code"], r.headers.get("retry-after"), r.headers.get("x-should-retry")
 
 
-@pytest.mark.parametrize("unread,cut_off,code", [
-    (True, None, "loadout_unknown"), (False, CUT_OFF, "loadout_unknown"),
-    (False, None, "no_active_model")])
-def test_the_restart_states_are_read_where_main_keeps_them(proxy, main_module, monkeypatch,
-                                                           unread, cut_off, code):
-    """The real manager module as host: its `_state_unread` and `switch_in_progress`."""
-    monkeypatch.setattr(main_module, "_state_unread", unread)
-    for key, value in (("active_profile", None), ("running_services", []), ("switching", False),
-                       ("switch_in_progress", cut_off)):
-        monkeypatch.setitem(main_module.state, key, value)
-    monkeypatch.setattr(llm_proxy, "_host", main_module)
-    _assert_openai_error(_chat(proxy), 503, code)
+UNKNOWN = ("loadout_unknown", "30", None)
+NO_LOADOUT = ("no_active_model", None, "false")
+
+
+def test_a_switch_cut_off_by_a_restart_is_not_known_until_recovery_settles_it(proxy, manager):
+    manager.main.state["switch_in_progress"] = CUT_OFF
+    manager.advance(3600)       # however long Docker takes to answer
+    assert _answer(proxy) == UNKNOWN
+    manager.main.state["switch_in_progress"] = None     # recovery: nothing to bring back
+    assert _answer(proxy) == NO_LOADOUT
+
+
+@pytest.mark.parametrize("content", [
+    '{"active_profile": "inference-4gpu", "running_ser',                     # cut short
+    '{"active_profile": 7, "running_services": []}',                         # a wrong type
+])
+def test_a_state_file_that_stays_unreadable_is_not_waited_for_after_120_s(proxy, manager, content):
+    manager.path.write_text(content, encoding="utf-8")
+    manager.main.load_state()
+    assert manager.main._state_unread
+    assert _answer(proxy) == UNKNOWN                    # it may yet be read
+    manager.advance(119)
+    manager.main._retry_state_read()
+    assert _answer(proxy) == UNKNOWN
+    manager.advance(2)                               # 121 s after start: it will not be
+    manager.main._retry_state_read()
+    assert _answer(proxy) == NO_LOADOUT
+
+
+def test_a_state_file_readable_again_is_known_at_once(proxy, manager):
+    manager.path.write_text("{", encoding="utf-8")
+    manager.main.load_state()
+    assert _answer(proxy) == UNKNOWN
+    manager.path.write_text('{"active_profile": null, "running_services": []}', encoding="utf-8")
+    manager.main._retry_state_read()
+    assert _answer(proxy) == NO_LOADOUT
+
+
+def test_once_a_save_was_tried_the_unread_file_is_not_waited_for(proxy, manager, monkeypatch):
+    """Stop on a damaged state file where setting the file aside fails: the save is
+    tried, the flag stays set, and the file is never read again."""
+    manager.path.write_text("{", encoding="utf-8")
+    manager.main.load_state()
+
+    def refuse(path):
+        raise PermissionError("set aside refused")
+    monkeypatch.setattr(manager.main.state_files, "set_aside", refuse)
+    manager.main.save_state()
+    assert manager.main._state_unread and manager.main._state_save_tried
+    assert _answer(proxy) == NO_LOADOUT
+
+
+def test_a_clean_idle_start_is_no_loadout(proxy, manager):
+    manager.main.load_state()                       # no file
+    assert _answer(proxy) == NO_LOADOUT
 
 
 def test_before_the_manager_is_bound_the_client_is_asked_to_retry(proxy, monkeypatch):

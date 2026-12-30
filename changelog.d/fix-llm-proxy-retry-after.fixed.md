@@ -7,4 +7,5 @@
   in progress and a model that is still loading keep `Retry-After: 30`. Right after
   a restart of loadout-manager, while it does not know yet which loadout runs (a
   switch the restart cut off, or a state file not read yet), the answer is the new
-  503 `loadout_unknown`, with `Retry-After: 30`.
+  503 `loadout_unknown`, with `Retry-After: 30`. An unreadable state file counts
+  for at most 2 minutes after the start, and not once the state has been saved.
