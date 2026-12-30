@@ -35,13 +35,23 @@ check() { # check <description> <command...>
 
 REPO="$WORK/repo"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/loadout-manager/static" "$REPO/ui"
-# EUID cannot be set: the copy takes FAKE_EUID, by default an ordinary user.
-# shellcheck disable=SC2016  # the sed program names the variables, not the shell
-sed 's/\$EUID/${FAKE_EUID:-1000}/g' "$REAL_ROOT/scripts/deploy-ui.sh" > "$REPO/scripts/deploy-ui.sh"
+# EUID cannot be set: the copies take FAKE_EUID, by default an ordinary user. update.sh
+# is here for its refusal of root, which is the same as that of deploy-ui.sh.
+for script in deploy-ui.sh update.sh; do
+    # shellcheck disable=SC2016  # the sed program names the variables, not the shell
+    sed 's/\$EUID/${FAKE_EUID:-1000}/g' "$REAL_ROOT/scripts/$script" > "$REPO/scripts/$script"
+done
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
 touch "$REPO/docker/compose.loadout.yml" "$REPO/loadout-manager/Dockerfile" \
       "$REPO/loadout-manager/main.py" "$REPO/loadout-manager/profiles.yaml" \
-      "$REPO/loadout-manager/static/index.html" "$REPO/ui/package.json" "$REPO/docker/.env"
+      "$REPO/ui/package.json" "$REPO/docker/.env"
+echo built > "$REPO/loadout-manager/static/index.html"
+# A caller such as update.sh: it goes on after a rebuild that failed, not after a signal.
+cat > "$REPO/parent.sh" <<'EOF'
+export PARENT_PID=$$
+bash "$(dirname "$0")/scripts/deploy-ui.sh" --docker-only || echo "parent: the rebuild failed"
+echo "parent: went on"
+EOF
 
 STUB="$WORK/bin"
 mkdir -p "$STUB"
@@ -49,22 +59,43 @@ mkdir -p "$STUB"
 export STUB_LOG="$WORK/calls.log" STUB_STATUS_N="$WORK/status.n"
 
 # docker stub: every call logged; `compose ps --quiet` finds the container
-# (STUB_NONE_RUNNING=1: none); `network inspect` prints nothing (no old-subnet
-# network, #161). STUB_UP_FAIL=1: `up` fails. STUB_UP_SIGNAL=NAME: the script gets
-# that signal during `up`. STUB_NET_FAIL=1: ai-workstation is missing and cannot be made.
+# (STUB_NONE_RUNNING=1: none; STUB_PS_FAIL=1: no answer); `network inspect` prints
+# nothing (no old-subnet network, #161). STUB_BUILD_FAIL=1 / STUB_UP_FAIL=1: `build` /
+# `up` fails. STUB_NET_FAIL=1: ai-workstation is missing and cannot be made.
+# STUB_UP_SIGNAL=NAME: a signal during `up`, to the group that parent.sh leads, else to
+# the script; `docker` dies of it, or with STUB_UP_CATCH=1 handles it and exits 130.
 cat > "$STUB/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
 case "$*" in
-  *" ps --quiet "*) [ -n "${STUB_NONE_RUNNING:-}" ] || echo 0123456789ab ;;
+  *" ps --quiet "*)
+    [ -z "${STUB_PS_FAIL:-}" ] || exit 1
+    [ -n "${STUB_NONE_RUNNING:-}" ] || echo 0123456789ab ;;
   "--version") echo "Docker version 27.0.0, build stub" ;;
   "network inspect ai-workstation"|"network create ai-workstation")
     [ -z "${STUB_NET_FAIL:-}" ] || exit 1 ;;
+  *" build "*) [ -z "${STUB_BUILD_FAIL:-}" ] || exit 1 ;;
   *" up -d "*)
-    [ -z "${STUB_UP_SIGNAL:-}" ] || { kill -s "$STUB_UP_SIGNAL" "$PPID"; exit 1; }
+    if [ -n "${STUB_UP_SIGNAL:-}" ]; then
+      [ -z "${STUB_UP_CATCH:-}" ] || trap 'exit 130' HUP INT TERM
+      kill -s "$STUB_UP_SIGNAL" -- "${PARENT_PID:+-}${PARENT_PID:-$PPID}"
+      exit 1
+    fi
     [ -z "${STUB_UP_FAIL:-}" ] || { echo "no space left on device" >&2; exit 1; } ;;
 esac
 exit 0
+EOF
+# git: update.sh must not reach it as root. stat: STUB_OWNER_ROOT=1 gives every
+# folder to root, as a checkout that was cloned with sudo.
+cat > "$STUB/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git $*" >> "$STUB_LOG"
+exit 1
+EOF
+cat > "$STUB/stat" <<'EOF'
+#!/usr/bin/env bash
+if [ -n "${STUB_OWNER_ROOT:-}" ] && [ "${1:-} ${2:-}" = "-c %U" ]; then echo root; exit 0; fi
+exec /usr/bin/stat "$@"
 EOF
 # node and npm, for the runs that build the UI: the build writes index.html.
 cat > "$STUB/node" <<'EOF'
@@ -128,7 +159,7 @@ EOF
 chmod +x "$STUB"/*
 
 export LOADOUT_STATE_FILE="$WORK/no-such-state.json"
-unset LOADOUT_API_KEY
+unset LOADOUT_API_KEY PARENT_PID
 RC=0
 MODE=(--docker-only)
 run() { # run [VAR=value ...]: deploy-ui.sh with the options in MODE
@@ -327,23 +358,72 @@ run
 check "no index.html: exits non-zero"                           rc_nonzero
 check "no index.html: nothing built, stopped or started"        nothing_done
 check "no index.html: says to build the UI"                     out_has 'bash scripts/deploy-ui\.sh --build-only'
+: > "$REPO/loadout-manager/static/index.html"
+run
+check "empty index.html: exits non-zero"                        rc_nonzero
+check "empty index.html: nothing built, stopped or started"     nothing_done
+rm "$REPO/loadout-manager/static/index.html"
 MODE=()
 run
 check "no index.html, full run: builds it and restarts"         eval 'rc_is 0 && restarted'
 MODE=(--docker-only)
 
 echo "as root"
+me=$(id -un)
+checkout=$(cd "$REPO" && pwd -P)
+# gives_back <user>: the whole command, on a line of its own
+gives_back() { grep -qxF -- "  sudo find $checkout -user root -execdir chown -h $1: {} +" "$WORK/err"; }
 for mode in "" --build-only --docker-only; do
     read -ra MODE <<<"$mode"
     run FAKE_EUID=0
     check "root ${mode:-full run}: exits non-zero"              rc_nonzero
     check "root ${mode:-full run}: nothing built, stopped or started" nothing_done
-    check "root ${mode:-full run}: says why"                    out_has 'not root'
+    check "root ${mode:-full run}: says why"                    out_has 'not as root'
+    [ "$me" = root ] || check "root ${mode:-full run}: how to give the files back" gives_back "$me"
 done
+MODE=(--docker-only)
+if [ "$me" != root ]; then
+    run FAKE_EUID=0 SUDO_USER=someone-else
+    check "sudo by someone else: the owner of the checkout"     gives_back "$me"
+fi
+run FAKE_EUID=0 STUB_OWNER_ROOT=1 SUDO_USER=alice
+check "a checkout of root: the user who ran sudo"               gives_back alice
+run FAKE_EUID=0 STUB_OWNER_ROOT=1 SUDO_USER=
+check "a checkout of root, no sudo: kasemo"                     gives_back kasemo
+if [ "$me" != root ]; then
+    ln -s "$REPO" "$WORK/link"
+    env PATH="$STUB:$PATH" FAKE_EUID=0 bash "$WORK/link/scripts/deploy-ui.sh" > "$WORK/out" 2> "$WORK/err" < /dev/null
+    check "a checkout reached through a link: the real folder"  gives_back "$me"
+fi
 MODE=(--help)
 run FAKE_EUID=0
 check "root --help: exits 0"                                    rc_is 0
 MODE=(--docker-only)
+
+echo "update.sh as root"
+update() { # update [VAR=value ...] [-- argument ...]
+    local vars=()
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
+    [ $# -eq 0 ] || shift
+    : > "$STUB_LOG"
+    RC=0
+    env PATH="$STUB:$PATH" UPDATE_STATE_FILE="$WORK/update.state" SYSTEMD_UNIT_FILE="$WORK/no-unit" \
+        ${vars[@]+"${vars[@]}"} bash "$REPO/scripts/update.sh" "$@" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
+}
+touched_nothing() { [ ! -s "$STUB_LOG" ] && ! compgen -G "$WORK/update.state*" > /dev/null; }
+update FAKE_EUID=0
+check "exits 1"                                                 rc_is 1
+check "no git, no docker, no state file"                        touched_nothing
+check "says why"                                                out_has 'not as root'
+[ "$me" = root ] || check "how to give the files back"          gives_back "$me"
+update FAKE_EUID=0 -- --to v1.0.0
+check "--to: the same"                                          eval 'rc_is 1 && touched_nothing'
+update FAKE_EUID=0 -- --help
+check "--help still works"                                      rc_is 0
+check "--help says it"                                          out_has 'not as root'
+update
+# shellcheck disable=SC2016  # expanded by eval
+check "an ordinary user is not refused: it goes on"             eval 'grep -Eq "^(git|docker) " "$STUB_LOG" && ! out_has "not as root"'
 
 # Stopped for the restart and then not started: the script says it, with the command.
 echo "the run ends between stopping and starting the manager"
@@ -360,8 +440,60 @@ for case in HUP=129 INT=130 TERM=143; do
     check "${case%=*} during up: exits ${case#*=}"              rc_is "${case#*=}"
     check "${case%=*} during up: says so"                       told
 done
-run STUB_UP_FAIL=1 STUB_NONE_RUNNING=1
-check "up fails, nothing was running: no word of a stop"        eval 'rc_nonzero && not_told'
+
+# under a caller, a signal to both: the caller must not take it for a failed rebuild
+under_parent() { # under_parent [VAR=value ...]
+    : > "$STUB_LOG"; rm -f "$STUB_STATUS_N"
+    RC=0
+    setsid -w env --default-signal=HUP,INT,TERM PATH="$STUB:$PATH" "$@" \
+        bash "$REPO/parent.sh" > "$WORK/out" 2> "$WORK/err" < /dev/null || RC=$?
+}
+caller_stopped() { [ "$RC" = "$1" ] && ! grep -q '^parent:' "$WORK/out"; }
+for docker_does in dies catches; do
+    for case in INT=130 TERM=143 HUP=129; do
+        sig=${case%=*}
+        catch=""; [ "$docker_does" = dies ] || catch=1
+        under_parent STUB_UP_SIGNAL="$sig" STUB_UP_CATCH="$catch"
+        check "$sig, docker $docker_does: the caller stops too"  caller_stopped "${case#*=}"
+        check "$sig, docker $docker_does: the note still prints" told
+    done
+done
+under_parent STUB_UP_SIGNAL=INT STUB_UP_CATCH=1 STUB_NONE_RUNNING=1
+check "INT, nothing was running: the caller stops too"          caller_stopped 130
+under_parent STUB_UP_FAIL=1
+check "a failure is no signal: the caller goes on"              grep -q '^parent: the rebuild failed$' "$WORK/out"
+# The script dies of the signal, as before it had a trap: no exit status of its own.
+ended_by() { # ended_by <signal>: -N when the script is killed by signal N
+    : > "$STUB_LOG"; rm -f "$STUB_STATUS_N"
+    python3 -c 'import subprocess, sys
+print(subprocess.run(sys.argv[1:], capture_output=True, stdin=subprocess.DEVNULL).returncode)' \
+        env --default-signal=HUP,INT,TERM PATH="$STUB:$PATH" STUB_UP_SIGNAL="$1" \
+        bash "$REPO/scripts/deploy-ui.sh" --docker-only
+}
+for case in HUP=-1 INT=-2 TERM=-15; do
+    check "${case%=*} to the script alone: killed by it"        test "$(ended_by "${case%=*}")" = "${case#*=}"
+done
+
+# the manager was stopped before this run began, as after a run that failed
+down_told() {
+    grep -q 'loadout-manager is not running' "$WORK/err" && grep -qF -- "$start_cmd" "$WORK/err" \
+        && not_told
+}
+not_down() { ! out_has 'loadout-manager is not running'; }
+run STUB_NONE_RUNNING=1 STUB_UP_FAIL=1
+check "stopped already, up fails: says it is not running"       eval 'rc_is 1 && down_told'
+run STUB_NONE_RUNNING=1 STUB_BUILD_FAIL=1
+check "stopped already, the build fails: the same"              eval 'rc_is 1 && down_told'
+run STUB_NONE_RUNNING=1 STUB_UP_SIGNAL=INT
+check "stopped already, INT during up: the same"                eval 'rc_is 130 && down_told'
+run STUB_NONE_RUNNING=1
+check "stopped already, all goes well: nothing to say"          eval 'rc_is 0 && not_down && not_told'
+run STUB_NONE_RUNNING=1 STUB_HEALTH_DOWN=1
+check "stopped already, started but no health: not said"        eval 'rc_is 1 && not_down'
+run STUB_BUILD_FAIL=1
+check "running, the build fails: not said"                      eval 'rc_is 1 && not_down && not_told'
+run STUB_PS_FAIL=1 STUB_UP_FAIL=1
+check "docker cannot say what runs: no claim"                   eval 'rc_nonzero && not_down'
 run STUB_HEALTH_DOWN=1
 check "no health after up (it was started): no word of a stop"  eval 'rc_is 1 && not_told'
 run STUB_NET_FAIL=1

@@ -203,6 +203,7 @@ done
 for f in main.py requirements.txt Dockerfile static/index.html; do
     touch "$REPO/loadout-manager/$f"
 done
+echo '<!doctype html>' > "$REPO/loadout-manager/static/index.html"   # deploy-ui.sh wants a page
 cp "$REAL_ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
 cat > "$REPO/docker/.env" <<'EOF'
 WORKSTATION_HOST=test.host

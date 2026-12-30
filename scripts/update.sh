@@ -82,6 +82,7 @@
 # (not one opted out of since). A stack that cannot be recorded is not touched.
 #
 # Usage: bash scripts/update.sh [--to <tag|commit>]
+# Run it as the owner of the checkout, not as root or with sudo.
 
 set -euo pipefail
 
@@ -98,6 +99,7 @@ source "$REPO_ROOT/scripts/lib/webui-admin.sh"          # WEBUI_ADMIN_PASSWORD (
 source "$REPO_ROOT/scripts/lib/databases.sh"            # DB_SERVICES, never recreated (#233)
 source "$REPO_ROOT/scripts/lib/boot-services.sh"       # boot_starts: what start-all.sh starts
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
+source "$REPO_ROOT/scripts/lib/storage-owner.sh"        # checkout_root_note
 BASE="$REPO_ROOT/docker"
 export REPO_ROOT
 
@@ -117,7 +119,10 @@ FAILURES=()
 fail() { err "$1"; FAILURES+=("$1"); }
 
 # Arguments. An unknown one stops the run: a mistyped --to must not pull the latest.
-usage() { echo "Usage: bash scripts/update.sh [--to <tag|commit>]"; }
+usage() {
+    echo "Usage: bash scripts/update.sh [--to <tag|commit>]"
+    echo "Run as your own user, not as root or with sudo."
+}
 TARGET_REF=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -131,6 +136,9 @@ while [[ $# -gt 0 ]]; do
         *) err "Unknown argument: $1"; usage >&2; exit 2 ;;
     esac
 done
+
+# Before anything is touched: what a pull by root writes, the owner cannot replace.
+[[ $EUID -ne 0 ]] || { checkout_root_note "$REPO_ROOT" >&2; exit 1; }
 
 # Compose services that reserve a GPU. update.sh never starts, recreates or
 # pulls these; the loadout-manager owns them. scripts/tests and
