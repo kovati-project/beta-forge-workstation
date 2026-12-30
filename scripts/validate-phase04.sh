@@ -15,6 +15,8 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -57,6 +59,7 @@ echo "=== Phase 04 Validation ==="
 echo ""
 
 docker_ask || check "$DOCKER_WHY" false
+need_tools curl || check "$TOOLS_WHY" false
 
 # Core services. ComfyUI is a loadout member (image-studio), not part of the
 # phase deploy (#406): it is checked only while it runs.
@@ -65,12 +68,12 @@ COMFYUI=0
 if (( ! DOCKER_ANSWERS )); then
     warn "ComfyUI not checked: cannot query docker"
 elif (( COMFYUI )); then
-    check "ComfyUI API responding"     "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    http_check "ComfyUI API responding"     "curl -sf --max-time 10 http://localhost:8188/system_stats"
 else
     warn "ComfyUI is not running (activate the image-studio loadout, then run this again)"
 fi
 docker_check "Rembg container running"        "container_running rembg"
-check "Rembg API responding"           "curl -sf --max-time 10 -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
+http_check "Rembg API responding"           "curl -sf --max-time 10 -o /dev/null http://localhost:8190/api"  # as compose's healthcheck
 check "Upscale model present (ComfyUI)" "output_has '.' ls /data/models/comfyui/upscale_models/"
 
 # Models

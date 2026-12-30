@@ -8,29 +8,35 @@ usage() {
 Usage: bash scripts/validate-phase07.sh [-h|--help]
 
 Checks Phase 07: directories, Label Studio, JupyterLab, the training compose file
-and configs. Changes nothing. Run it from the repository root.
+and configs. Changes nothing.
 Exit status: the number of failed checks.
 
 Environment (each read from docker/.env when unset):
   DISABLED_SERVICES  label-studio in it: skipped while it has no container running
   JUPYTER_TOKEN      empty or "changeme": JupyterLab is not expected to run
+Without a readable docker/.env (and no exported JUPYTER_TOKEN) a JupyterLab that
+does not answer cannot be judged, and that is a failed check.
 
 Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
-
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
-source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-token.sh"      # jupyter_token_usable
-source "$(dirname "${BASH_SOURCE[0]}")/lib/jupyter-gpu.sh"        # jupyter_gpu0_free
-source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"  # container_running, output_has (no `docker ... | grep -q` under pipefail)
+source "$REPO_ROOT/scripts/lib/optional-services.sh"  # DISABLED_SERVICES (#385)
+source "$REPO_ROOT/scripts/lib/jupyter-token.sh"      # jupyter_token_usable
+source "$REPO_ROOT/scripts/lib/jupyter-gpu.sh"        # jupyter_gpu0_free
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+# The compose and config files below are the repo's, wherever this is run from.
+repo_cd "$REPO_ROOT"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -55,6 +61,8 @@ echo "=== Phase 07 Validation ==="
 echo ""
 
 docker_ask || check "$DOCKER_WHY" false
+compose_ask || check "$COMPOSE_WHY" false
+need_tools curl || check "$TOOLS_WHY" false
 
 # Directories
 check "Dataset directories exist" "[[ -d /data/datasets/images && -d /data/datasets/text ]]"
@@ -70,7 +78,16 @@ if service_disabled label-studio && ! container_running label-studio 2>/dev/null
     echo "-  Label Studio is in DISABLED_SERVICES; not checked"
 else
     docker_check "Label Studio container running" "container_running label-studio"
-    check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
+    http_check "Label Studio HTTP responding" "curl -sf --max-time 10 http://localhost:8081/"
+fi
+# Without a readable docker/.env there is no saying whether it has a token.
+ENV_WHY=""
+if [[ -z "${JUPYTER_TOKEN+set}" ]]; then
+    if [[ ! -f "$REPO_ROOT/docker/.env" ]]; then
+        ENV_WHY="there is no docker/.env (run: bash scripts/init-secrets.sh)"
+    elif [[ ! -r "$REPO_ROOT/docker/.env" ]]; then
+        ENV_WHY="docker/.env is not readable by $(id -un) (run this as the user who owns it)"
+    fi
 fi
 # Absent for a reason deploy-phase07.sh does not start it for: nothing to check.
 JUPYTER_SKIP=""
@@ -81,12 +98,14 @@ if ! jupyter_token_usable; then
 elif (( DOCKER_ANSWERS )) && ! container_running jupyterlab && ! jupyter_gpu0_free; then
     JUPYTER_SKIP="not running, $JUPYTER_GPU0_REASON"
 fi
-if [[ -n "$JUPYTER_SKIP" ]]; then
+if [[ -n "$JUPYTER_SKIP" && -n "$ENV_WHY" ]]; then
+    check "JupyterLab not checked: $ENV_WHY" false
+elif [[ -n "$JUPYTER_SKIP" ]]; then
     echo "-  JupyterLab not checked: $JUPYTER_SKIP"
 else
     docker_check "JupyterLab container running" "container_running jupyterlab"
     JUPYTER_FAIL_BEFORE=$FAIL
-    check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
+    http_check "JupyterLab HTTP responding" "curl -sf --max-time 10 http://localhost:8888/jupyter/login"
     # A running container from before the /jupyter base URL answers 404 there for
     # good, as deploy-phase07.sh detects (#455, #469): say how to fix it.
     if (( FAIL > JUPYTER_FAIL_BEFORE && DOCKER_ANSWERS )) && container_running jupyterlab; then

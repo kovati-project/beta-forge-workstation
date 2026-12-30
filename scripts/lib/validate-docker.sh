@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Shared helper of validate-phase*.sh: Docker that hangs, Ctrl-C, and a Docker that
-# cannot be asked. Sourcing this puts the time limit of lib/docker-limit.sh on every
-# docker call.
+# Shared helper of validate-phase*.sh: Docker that hangs, Ctrl-C, and what is missing to
+# check at all: a Docker that cannot be asked, `docker compose`, a tool such as curl.
+# Sourcing this puts the time limit of lib/docker-limit.sh on every docker call.
 #
 # Usage: source "$REPO_ROOT/scripts/lib/validate-docker.sh"
 #        docker_ask || check_fail "$DOCKER_WHY"    # once, before anything asks Docker
 # DOCKER_ANSWERS=0 afterwards: what a container does is then not known, so a check that
 # asks Docker says "not checked", never "not running". COMPOSE_ANSWERS=0: `docker
 # compose` does not work either (it needs no daemon and no permission).
+#        compose_ask || check "$COMPOSE_WHY" false        # where compose files are checked
+#        need_tools curl jq || check "$TOOLS_WHY" false   # host tools the checks call
+#        repo_cd "$REPO_ROOT"                             # where they read the repo's files
 
 # shellcheck source=docker-limit.sh
 source "$(dirname "${BASH_SOURCE[0]}")/docker-limit.sh"
@@ -24,6 +27,8 @@ docker_gave_up() {   # $1: the docker command that got no answer
 DOCKER_ANSWERS=1
 COMPOSE_ANSWERS=1
 DOCKER_WHY=""
+COMPOSE_WHY=""
+TOOLS_WHY=""
 
 # docker_ask: ask Docker once. 1 when it cannot be asked, with Docker's own reason and
 # one next step in DOCKER_WHY.
@@ -59,6 +64,70 @@ docker_check() {
 }
 compose_check() {
     if (( COMPOSE_ANSWERS )); then check "$@"; else check "$1: not checked, docker compose does not answer" false; fi
+}
+
+# compose_ask: does `docker compose` work? 1 when it does not while Docker itself
+# answers (the plugin is missing), with what to do in COMPOSE_WHY. Without Docker,
+# docker_ask has said it.
+compose_ask() {
+    (( DOCKER_ANSWERS )) || return 0
+    ! docker compose version > /dev/null 2>&1 || return 0
+    COMPOSE_ANSWERS=0
+    COMPOSE_WHY="docker compose does not answer, so the compose files are not checked. Is the plugin installed? Next: sudo apt install docker-compose-plugin"
+    return 1
+}
+
+# tool_missing <tool>...: 0 when one of them is not installed; NO_TOOL says which.
+NO_TOOL=""
+tool_missing() {
+    local tool
+    NO_TOOL=""
+    for tool in "$@"; do
+        [[ -n "$(type -P "$tool")" ]] || NO_TOOL+="${NO_TOOL:+ and }$tool"
+    done
+    [[ -n "$NO_TOOL" ]] || return 1
+    NO_TOOL+=" not installed"
+}
+# need_tools <tool>...: at the start, 1 when one is missing, with the next step in
+# TOOLS_WHY. The names are those of the packages too.
+need_tools() {
+    local tool missing=""
+    for tool in "$@"; do
+        [[ -n "$(type -P "$tool")" ]] || missing+="${missing:+ }$tool"
+    done
+    [[ -n "$missing" ]] || return 0
+    TOOLS_WHY="Not installed: $missing. What needs it is not checked. Next: sudo apt install $missing"
+    return 1
+}
+# tool_check "<tool>..." <description> <command>...: the caller's check(), for a check
+# that calls these tools.
+tool_check() {
+    local tools=$1
+    shift
+    # shellcheck disable=SC2086  # one tool per word
+    if tool_missing $tools; then check "$1: not checked, $NO_TOOL" false; else check "$@"; fi
+}
+
+# lacks_tool <what> <tool>...: 0 after a check_fail of the caller that <what> is not
+# checked, when one of the tools is not installed.
+lacks_tool() {
+    local what=$1
+    shift
+    tool_missing "$@" || return 1
+    check_fail "$what not checked: $NO_TOOL"
+}
+
+# http_check <description> <command>...: tool_check for one that asks with curl.
+http_check() { tool_check "curl" "$@"; }
+
+# repo_cd <repo root>: change to it, for checks that read the repo's files. A relative
+# path in the environment still means the folder the script was started in.
+repo_cd() {
+    local name
+    for name in LOADOUT_STATE_FILE TMPDIR DOCKER_CONFIG DOCKER_CERT_PATH; do
+        [[ -z "${!name:-}" || "${!name}" == /* ]] || printf -v "$name" '%s' "$PWD/${!name}"
+    done
+    cd "$1" || exit 1
 }
 
 # docker_within <factor> <command>...: for what runs inside a container (`docker exec`),

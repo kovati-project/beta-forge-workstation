@@ -49,6 +49,8 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -91,6 +93,7 @@ echo ""
 # A docker that does not answer says nothing about a container: still a failed
 # check, but not one that reports it down.
 docker_ask || check_fail "$DOCKER_WHY"
+need_tools curl jq || check_fail "$TOOLS_WHY"
 
 # Which of the two vLLM services to check: those the active loadout has, or both
 # when no loadout says what should run (as validate-phase03.sh).
@@ -124,7 +127,7 @@ fi
 
 # 1. Coding model (vllm-4gpu) serving qwen3.8-27b
 CODER_LISTED=0
-if (( CHECK_4GPU )); then
+if (( CHECK_4GPU )) && ! lacks_tool "vllm-4gpu on :8002" curl; then
     if curl -sf --max-time 10 http://localhost:8002/v1/models 2>/dev/null | grep -q '"qwen3.8-27b"'; then
         check_pass "vllm-4gpu serving qwen3.8-27b on :8002"
         CODER_LISTED=1
@@ -134,7 +137,7 @@ if (( CHECK_4GPU )); then
 fi
 
 # 2. Embeddings (vllm-embed) serving nomic-embed-text
-if (( CHECK_EMBED )); then
+if (( CHECK_EMBED )) && ! lacks_tool "vllm-embed on :8003" curl; then
     if curl -sf --max-time 10 http://localhost:8003/v1/models 2>/dev/null | grep -q '"nomic-embed-text"'; then
         check_pass "vllm-embed serving nomic-embed-text on :8003"
     else
@@ -150,7 +153,7 @@ if service_disabled openhands && ! container_running openhands 2>/dev/null; then
 fi
 
 # 3. OpenHands responding
-if (( ! OPENHANDS_SKIP )); then
+if (( ! OPENHANDS_SKIP )) && ! lacks_tool "OpenHands on :3003" curl; then
     if curl -sf --max-time 10 http://localhost:3003 > /dev/null 2>&1; then
         check_pass "OpenHands responding on :3003"
     else
@@ -316,7 +319,9 @@ served_names() {
 # serves and the editor configs ask for. Not asked when check 1 did not find it
 # listed: that has failed already, and a request would report the same fault again.
 COMPLETED=0
-if (( CHECK_4GPU && ! CODER_LISTED )); then
+if (( CHECK_4GPU )) && tool_missing curl; then
+    :   # said above
+elif (( CHECK_4GPU && ! CODER_LISTED )); then
     echo "-  vllm-4gpu completion not tried: qwen3.8-27b is not listed on :8002 (check: docker logs --tail 50 vllm-4gpu)"
 elif (( CHECK_4GPU )); then
     FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
@@ -355,6 +360,8 @@ done
 ASK_EACH=0   # kovati-chat's answer was about one server: ask the others too
 if (( LOADOUT_RC == 2 )); then
     :   # said above
+elif lacks_tool "kovati-chat" curl; then
+    :
 elif ! grep -q '^loadout_switching ' <<< "$LOADOUT_METRICS"; then
     MANAGER_DOWN="the Loadout Manager did not answer, so the stable address is down too (check: docker logs --tail 50 loadout-manager)"
     if (( CHECK_4GPU )); then
@@ -523,7 +530,9 @@ elif [ -n "$(env_file_value "$OVERSEER_ENV" OVERSEER_API_TOKEN 2>/dev/null)" ]; 
     else
         check_fail "openhands-overseer container not healthy (OVERSEER_API_TOKEN is set; run: bash scripts/deploy-phase11.sh)"
     fi
-    if curl -sf --max-time 5 http://localhost:3004/health > /dev/null 2>&1; then
+    if lacks_tool "Overseer API on :3004" curl; then
+        :
+    elif curl -sf --max-time 5 http://localhost:3004/health > /dev/null 2>&1; then
         check_pass "Overseer API answering on :3004 (/health)"
     else
         check_fail "Overseer API not answering on :3004 (/health)"
@@ -584,7 +593,9 @@ echo ""
 PORTS=""
 (( ! CHECK_4GPU )) || PORTS="8002"
 (( ! CHECK_EMBED )) || PORTS="$PORTS 8003"
-if [ -n "$PORTS" ]; then
+if [ -n "$PORTS" ] && tool_missing curl jq; then
+    check_warn "vLLM served models not listed: $NO_TOOL"
+elif [ -n "$PORTS" ]; then
     echo ""
     echo "vLLM served models:"
     for port in $PORTS; do

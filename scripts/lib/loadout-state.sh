@@ -108,6 +108,7 @@ loadout_read_scope() {
     local rc=0
     LOADOUT_PROFILE=""
     LOADOUT_WHY="the Loadout Manager did not answer"
+    command -v curl > /dev/null || { LOADOUT_WHY="curl is not installed"; return 1; }
     loadout_read_metrics || rc=$?
     (( rc == 0 )) || return "$rc"
     LOADOUT_PROFILE=$(sed -n 's/^loadout_active_profile_info{profile="\([^"]*\)"}.*/\1/p' <<< "$LOADOUT_METRICS")

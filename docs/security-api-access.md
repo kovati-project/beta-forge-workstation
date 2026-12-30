@@ -299,6 +299,9 @@ taken from the environment or, when it is not exported, from `docker/.env`. The
 key is passed to curl on stdin, never on its command line, so `ps` does not show
 it. Without a key they get 401 once enforcement is on (#394).
 
+`scripts/validate-phase06.sh` sends the same key with its requests to the manager,
+and says so when the manager refuses it.
+
 In appliance mode `GET /status` needs a key too. `start-all.sh`, `deploy-ui.sh`
 and `deploy-phase06.sh` send the same one to see a running loadout switch, or
 other work of the manager that a restart would cut off, before they restart

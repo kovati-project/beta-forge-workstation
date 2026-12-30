@@ -32,7 +32,9 @@ check_container() {
 AUTHENTIK_READY=0
 check_authentik_ready() {
     AUTHENTIK_READY=0
-    if curl -sf --max-time 10 http://localhost:9080/-/health/ready/ > /dev/null 2>&1; then
+    if ! command -v curl > /dev/null; then
+        check_fail "Authentik API not checked: curl is not installed"
+    elif curl -sf --max-time 10 http://localhost:9080/-/health/ready/ > /dev/null 2>&1; then
         AUTHENTIK_READY=1
         check_pass "Authentik API responding on :9080"
     else
@@ -100,6 +102,10 @@ expect_lines() {
 # check_sign_in <host> <path>: what the running Caddy answers a request without a session.
 check_sign_in() {
     local url="https://$1$2" answer code to
+    if ! command -v curl > /dev/null; then
+        check_fail "$url not checked: curl is not installed"
+        return
+    fi
     answer=$(curl -sk --noproxy '*' --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' \
         --resolve "$1:443:127.0.0.1" "$url" 2>/dev/null) || true
     code=${answer%% *} to=${answer#* }

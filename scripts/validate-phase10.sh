@@ -11,7 +11,7 @@ Usage: bash scripts/validate-phase10.sh [-h|--help]
 
 Checks Phase 10, monitoring: Prometheus, Alertmanager, Grafana and the exporters,
 the monitoring compose file and configs, the Prometheus targets and alert rules.
-Changes nothing. Run it from the repository root.
+Changes nothing.
 Exit status: 1 if a check failed.
 
 Environment:
@@ -23,18 +23,23 @@ Docker is asked first. When it cannot be asked (not allowed, not running, not
 installed), that is a failed check with Docker's reason, what needs Docker is "not
 checked", and the other checks still run. A Docker that does not answer within
 DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/wait-helpers.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"      # wait_for_url (#291)
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"      # wait_for_url (#291)
 # shellcheck source=lib/loadout-state.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"     # container_running
-source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+# The compose and config files below are the repo's, wherever this is run from.
+repo_cd "$REPO_ROOT"
 MONITORING_TIMEOUT="${PHASE10_TIMEOUT:-120}"                      # as deploy-phase10.sh
 # set -u takes a word in an arithmetic context for a variable name and ends the script
 # ([0-9] would match more than ASCII digits in some locales)
@@ -71,44 +76,58 @@ echo "Automated checks:"
 echo ""
 
 docker_ask || check_fail "$DOCKER_WHY"
+compose_ask || check_fail "$COMPOSE_WHY"
+need_tools curl jq || check_fail "$TOOLS_WHY"
 
 # 1. Prometheus responding
-if curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
+if lacks_tool "Prometheus health on :9091" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9091/-/healthy > /dev/null 2>&1; then
     check_pass "Prometheus health check passing on :9091"
 else
     check_fail "Prometheus not responding on :9091"
 fi
 
 # 2. Prometheus metrics endpoint
-if curl -sf --max-time 10 http://localhost:9091/metrics > /dev/null 2>&1; then
+if lacks_tool "Prometheus /metrics endpoint" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9091/metrics > /dev/null 2>&1; then
     check_pass "Prometheus /metrics endpoint available"
 else
     check_fail "Prometheus /metrics endpoint not responding"
 fi
 
 # 3. Alertmanager responding
-if curl -sf --max-time 10 http://localhost:9093/-/healthy > /dev/null 2>&1; then
+if lacks_tool "Alertmanager on :9093" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9093/-/healthy > /dev/null 2>&1; then
     check_pass "Alertmanager health check passing on :9093"
 else
     check_fail "Alertmanager not responding on :9093: no alert is delivered (check: docker logs alertmanager)"
 fi
 
 # 4. Grafana responding
-if curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
+if lacks_tool "Grafana on :3001" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:3001/api/health > /dev/null 2>&1; then
     check_pass "Grafana API responding on :3001"
 else
     check_fail "Grafana not responding on :3001"
 fi
 
 # 5. DCGM exporter responding
-if curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
+if lacks_tool "DCGM Exporter on :9400" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9400/metrics > /dev/null 2>&1; then
     check_pass "DCGM Exporter metrics on :9400"
 else
     check_fail "DCGM Exporter not responding on :9400"
 fi
 
 # 6. Node exporter responding
-if curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
+if lacks_tool "Node Exporter on :9100" curl; then
+    :
+elif curl -sf --max-time 10 http://localhost:9100/metrics > /dev/null 2>&1; then
     check_pass "Node Exporter metrics on :9100"
 else
     check_fail "Node Exporter not responding on :9100"
@@ -116,7 +135,9 @@ fi
 
 # 7. cAdvisor responding (slow to start: waited for, like the deploy scripts do)
 CADVISOR_UP=0
-if wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
+if lacks_tool "cAdvisor on :8989" curl; then
+    :
+elif wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
     CADVISOR_UP=1
     check_pass "cAdvisor API responding on :8989"
 else
@@ -181,7 +202,7 @@ echo ""
 read_targets() {
     TARGETS=$(curl -s --max-time 10 http://localhost:9091/api/v1/targets) || TARGETS=""
 }
-read_targets
+tool_missing curl || read_targets
 
 # A target keeps its old health until the next scrape (15s), so a cAdvisor that
 # has only just started still reads as down: give it two scrapes.
@@ -199,7 +220,9 @@ if (( CADVISOR_UP )); then
     done
 fi
 
-if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
+if lacks_tool "Prometheus targets" curl jq; then
+    :
+elif [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<< "$TARGETS" > /dev/null; then
     echo "Active targets: $(jq '.data.activeTargets | length' <<< "$TARGETS")"
     echo "Dropped targets: $(jq '.data.droppedTargets | length' <<< "$TARGETS")"
 
@@ -275,7 +298,7 @@ if [[ "$TARGETS" == *[![:space:]]* ]] && jq -e '.data.activeTargets | arrays' <<
             # scrape: wait one scrape interval and look once more.
             if [ -n "$HEALTHY_DOWN" ]; then
                 interval=$(awk '$1 == "scrape_interval:" { sub(/s$/, "", $2); print $2; exit }' \
-                    "$(dirname "${BASH_SOURCE[0]}")/../configs/prometheus/prometheus.yml" 2>/dev/null) || interval=""
+                    "$REPO_ROOT/configs/prometheus/prometheus.yml" 2>/dev/null) || interval=""
                 [[ "$interval" =~ ^[0-9]+$ ]] || interval=15
                 sleep "$(wait_seconds "${PHASE10_SCRAPE_WAIT:-$interval}" "$interval" PHASE10_SCRAPE_WAIT)"
                 read_targets
@@ -318,12 +341,16 @@ echo ""
 echo "Alert rules:"
 echo ""
 
+if tool_missing curl jq; then
+    check_warn "Alert rules not checked: $NO_TOOL"
+else
 # || true: an unreachable Prometheus is a warning below, not the end of the script
 ALERTS=$(curl -s --max-time 10 http://localhost:9091/api/v1/rules | jq '.data.groups[].rules | length' | awk '{sum+=$1} END {print sum}') || true
 if [ -n "$ALERTS" ] && [ "$ALERTS" -gt 0 ]; then
     check_pass "Alert rules loaded: $ALERTS rules"
 else
     check_warn "No alert rules loaded (check alerts.yml)"
+fi
 fi
 
 echo ""
