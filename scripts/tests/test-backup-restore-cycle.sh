@@ -214,11 +214,12 @@ for signal in TERM INT KILL; do
     pid=$!
     partial=""
     for _ in $(seq 300); do     # until the archive has some content
-        partial=$(find "$WORK/stop-$signal" -name "$BIG_VOL.tar.gz.partial" -size +1000k)
+        partial=$(find "$WORK/stop-$signal" -name "$BIG_VOL.tar.gz*" -size +1000k)
         [ -z "$partial" ] && kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
     [ -n "$partial" ] || { cat "$WORK/stop-$signal.log" >&2; die "the backup never got half way"; }
+    [ "${partial%.partial}" != "$partial" ] || fail "$signal: the half archive has the final name"
     run=$(dirname "$partial")
     began=$SECONDS
     kill "-$signal" "$pid"
