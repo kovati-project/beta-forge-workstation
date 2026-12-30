@@ -117,4 +117,35 @@ describe('Assistant: a saved setting with a wrong type', () => {
       expect(pageText(view.container)).not.toMatch(AGAIN);
     });
   });
+
+  describe('that the saved config lacks', () => {
+    const openMissing = async (missingSettings, name, badSettings = {}) => {
+      const view = await renderPage('/loadout', { mock: { missingSettings, badSettings } });
+      await click(view.api, within(view.container).getByRole('button', { name: 'Configs' }));
+      if (name !== 'default') await change(view.api, field(view, 'Edit config'), name);
+      return view;
+    };
+
+    it('is called missing, not a value of the wrong type', async () => {
+      const view = await openMissing({ claude: ['base_url'] }, 'claude');
+      const text = pageText(view.container);
+      expect(text).toMatch(/This config is not used until it is fixed: a setting is missing from the saved config\./);
+      expect(text).not.toMatch(/wrong type/);
+      expect(text).toMatch(/The saved config has no base_url; enter base_url again and save/);
+      expect(text).toMatch(/While Base URL is missing, the stored key is not kept/);
+    });
+
+    it('is named apart from a value of the wrong type when there are both', async () => {
+      const view = await openMissing({ claude: ['base_url'] }, 'claude', { claude: ['timeout_s'] });
+      expect(pageText(view.container)).toMatch(/some saved settings are missing and some have a value of the wrong type/);
+    });
+
+    it('is repaired by a save, which sends the shown default', async () => {
+      const view = await openMissing({ claude: ['base_url'] }, 'claude');
+      await click(view.api, editor(view).getByRole('button', { name: 'Save' }));
+      const [body] = view.api.callsTo('/api/assistant/configs/claude', 'PUT').map((c) => c.body);
+      expect(body.base_url).toBe('https://api.anthropic.com');
+      expect(view.container.querySelector('.la-bad-settings')).toBeNull();
+    });
+  });
 });

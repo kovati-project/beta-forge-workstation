@@ -20,6 +20,22 @@ const REPLACEABLE_ANYWHERE = ['model', 'runs_on', 'timeout_s'];
 // Test does not keep the stored key: only a key entered in the form is used.
 const ENDPOINT_FIELDS = ['base_url', 'region', 'auth'];
 const FIELD_LABELS = { base_url: 'Base URL', region: 'Region', auth: 'Authentication' };
+const isMissing = (p) => p.kind === 'missing';
+
+// What is wrong with the saved settings, by kind: a value of the wrong type, or none at all.
+function problemSummary(problems) {
+  const missing = problems.filter(isMissing).length;
+  const invalid = problems.length - missing;
+  if (missing && invalid) return 'some saved settings are missing and some have a value of the wrong type';
+  if (missing) return missing > 1 ? 'some settings are missing from the saved config' : 'a setting is missing from the saved config';
+  return invalid > 1 ? 'some saved settings have a value of the wrong type' : 'a saved setting has a value of the wrong type';
+}
+
+const keyState = (problems) => {
+  const missing = problems.filter(isMissing).length;
+  if (!missing) return 'invalid';
+  return missing === problems.length ? 'missing' : 'invalid or missing';
+};
 const DEFAULT_URLS = { openai: 'http://vllm-4gpu:8000/v1', anthropic: 'https://api.anthropic.com' };
 
 function initialFields(cfg, provider) {
@@ -241,7 +257,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
       {problems.length > 0 && (
         <div className="la-bad-settings">
           <div className="la-muted la-action-warn">
-            This config is not used until it is fixed: a saved setting has a value of the wrong type.
+            This config is not used until it is fixed: {problemSummary(problems)}.
             The form shows the default in its place; saving stores that, or what you enter.
           </div>
           <ul className="la-muted la-action-warn">
@@ -249,7 +265,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
           </ul>
           {storedKey && (
             <div className="la-muted la-action-warn la-key-again">
-              While {keyProblems.map((p) => FIELD_LABELS[p.field]).join(' and ')} {keyProblems.length > 1 ? 'are' : 'is'} invalid,
+              While {keyProblems.map((p) => FIELD_LABELS[p.field]).join(' and ')} {keyProblems.length > 1 ? 'are' : 'is'} {keyState(keyProblems)},
               the stored key is not kept: saving removes it, and Test does not use it. Enter the key again to keep using one
               {provider === 'bedrock' ? ' (for a Bedrock API key, choose it under Authentication first)' : ''}.
             </div>

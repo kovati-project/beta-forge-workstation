@@ -103,7 +103,7 @@ BAD = [("base_url", 7, GOOD_URL),
 
 
 def _problem(a, field):
-    return {"field": field, "message": a.field_problem(field)}
+    return {"field": field, "kind": "invalid", "message": a.field_problem(field)}
 
 
 @pytest.mark.parametrize("field,bad,good", BAD, ids=[f for f, _, _ in BAD])
@@ -325,7 +325,8 @@ def test_a_missing_base_url_is_listed_and_the_stored_key_is_not_kept(lm, provide
     _write(lm, {"version": 2, "active": "default", "configs": {"default": cfg}})
     shown = lm.client.get("/api/assistant/config").json()
     assert shown["base_url"] == _default_url(lm, provider)
-    assert shown["problems"] == [{"field": "base_url", "message": a.missing_problem("base_url")}]
+    assert shown["problems"] == [{"field": "base_url", "kind": "missing",
+                                  "message": a.missing_problem("base_url")}]
     assert a._usable(cfg) is False
     r = lm.client.put("/api/assistant/config", json={"base_url": shown["base_url"]})
     assert r.status_code == 200, r.text
@@ -408,3 +409,119 @@ def test_a_save_with_a_slow_lookup_does_not_block_chat_or_health(lm, monkeypatch
     assert answered < slow / 2, answered
     assert max(gaps) < slow / 2, max(gaps)
     assert _stored(lm)["base_url"] == "http://slow-host:8000/v1"
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_missing_base_url_stays_missing_after_a_save_of_another_setting(lm, provider):
+    cfg = _openai(provider=provider)
+    cfg["base_ur1"] = cfg.pop("base_url")
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": cfg}})
+    r = lm.client.put("/api/assistant/config", json={"timeout_s": 60})
+    assert r.status_code == 200, r.text
+    assert [p["field"] for p in r.json()["problems"]] == ["base_url"]
+    assert "base_url" not in _stored(lm) and _stored(lm)["timeout_s"] == 60
+    assert lm.client.get("/api/assistant/config").json()["problems"][0]["kind"] == "missing"
+
+
+# ── what the lookup outside the lock must not change ─────────────────────────
+
+def _slow_resolver(a, monkeypatch, seconds, calls=None):
+    import time
+
+    def resolve(host, port):
+        if calls is not None:
+            calls.append(host)
+        time.sleep(seconds)
+        return []
+    monkeypatch.setattr(a, "_resolve", resolve)
+
+
+def test_an_activation_during_the_lookup_does_not_move_the_save(lm, monkeypatch):
+    """The save goes to the config that was active when it began."""
+    import threading
+    import time
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "d",
+                "configs": {"d": _openai(), "e": _openai(model="e-model", api_key="sk-fake-e")}})
+    _slow_resolver(a, monkeypatch, 1.0)
+    result = {}
+
+    def save():
+        result["r"] = lm.client.put("/api/assistant/config",
+                                    json={"base_url": "http://slow-host:8000/v1"})
+
+    t = threading.Thread(target=save)
+    t.start()
+    time.sleep(0.3)                     # the save is in its lookup now
+    assert lm.client.post("/api/assistant/configs/e/activate").status_code == 200
+    t.join(10)
+    assert result["r"].status_code == 200, result["r"].text
+    assert result["r"].json()["name"] == "d"
+    assert _stored(lm, "d")["base_url"] == "http://slow-host:8000/v1"
+    assert _stored(lm, "e") == _openai(model="e-model", api_key="sk-fake-e")
+
+
+def test_a_save_looks_the_address_up_once(lm, monkeypatch):
+    """Checked before the lock, and not again under it when it is the same."""
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _openai()}})
+    calls = []
+    _slow_resolver(a, monkeypatch, 0, calls)
+    r = lm.client.put("/api/assistant/config", json={"base_url": "http://slow-host:8000/v1"})
+    assert r.status_code == 200, r.text
+    assert calls == ["slow-host"]
+
+
+def test_chat_and_confirm_do_not_wait_for_the_store_lock_on_the_event_loop(lm, monkeypatch):
+    """While another thread holds the store lock, the loop keeps running."""
+    import asyncio
+    import threading
+    import time
+
+    a = lm.main.assistant_api
+    _write(lm, {"version": 2, "active": "default", "configs": {"default": _openai()}})
+
+    async def fake_chat(*args, **kwargs):
+        return {"reply": "ok", "actions": [], "proposals": [], "model": "m", "self": {}}
+
+    monkeypatch.setattr(a, "chat", fake_chat)
+    monkeypatch.setattr(a, "switch_refusal", lambda *args: "refused in this test")
+    pid = a.create_proposal("stop", None, "stop all")["id"]
+    held = 1.0
+    holding = threading.Event()
+
+    def hold_lock():
+        with a._store_lock:
+            holding.set()
+            time.sleep(held)
+
+    async def run():
+        gaps = []
+        done = asyncio.Event()
+
+        async def tick():
+            last = time.monotonic()
+            while not done.is_set():
+                await asyncio.sleep(0.02)
+                now = time.monotonic()
+                gaps.append(now - last)
+                last = now
+
+        transport = httpx.ASGITransport(app=lm.main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            holder = threading.Thread(target=hold_lock)
+            holder.start()
+            await asyncio.to_thread(holding.wait)
+            ticker = asyncio.create_task(tick())
+            chat, confirm = await asyncio.gather(
+                c.post("/api/assistant/chat", json={"messages": [{"role": "user", "content": "hi"}]}),
+                c.post("/api/assistant/confirm", json={"id": pid}))
+            done.set()
+            await ticker
+            await asyncio.to_thread(holder.join)
+        return gaps, chat, confirm
+
+    gaps, chat, confirm = asyncio.run(run())
+    assert chat.status_code == 200, chat.text
+    assert confirm.status_code == 409, confirm.text
+    assert max(gaps) < held / 2, max(gaps)

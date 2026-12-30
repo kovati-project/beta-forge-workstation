@@ -4,8 +4,8 @@
 // Like the backend, it never returns an API key: `api_key_set` and
 // `api_key_unusable` only. createMockApi's `unusableKeys` names configs whose
 // stored key cannot be sent; `badSettings` ({name: [field, ...]}) the settings of
-// a config that the file holds with a wrong type, reported in `problems` until a
-// save sets them.
+// a config that the file holds with a wrong type, and `missingSettings` (same
+// shape) those it lacks, reported in `problems` until a save sets them.
 
 import { isHosted } from '../../src/utils/assistantProviders.js';
 
@@ -29,7 +29,7 @@ const defaults = (provider) => ({
 const sendable = (key) => !/[^\x01-\x09\x0e-\x7f]|[ \t]$/.test(key);
 
 // What the real API holds after the first install plus two hosted configs.
-function init(unusableKeys, badSettings) {
+function init(unusableKeys, badSettings, missingSettings) {
   const st = {
     active: 'default',
     configs: {
@@ -40,28 +40,37 @@ function init(unusableKeys, badSettings) {
     },
   };
   for (const name of unusableKeys) st.configs[name].api_key = 'mock-unusable-k\u00e9y';
-  st.bad = Object.fromEntries(Object.entries(badSettings).map(([n, fields]) => [n, [...fields]]));
+  st.bad = {};
+  for (const [kind, settings] of [['invalid', badSettings], ['missing', missingSettings]]) {
+    for (const [n, fields] of Object.entries(settings)) {
+      st.bad[n] = [...(st.bad[n] ?? []), ...fields.map((field) => ({ field, kind }))];
+    }
+  }
   return st;
 }
 
-const store = (s) => (s.assistant ??= init(s.unusableKeys ?? [], s.badSettings ?? {}));
+const store = (s) => (s.assistant ??= init(s.unusableKeys ?? [], s.badSettings ?? {}, s.missingSettings ?? {}));
 
-// As api/assistant.py field_problem and NOT_USABLE.
-const problem = (field) => ({ field, message: `The saved ${field} is not valid, so it is not used; enter ${field} again and save` });
+// As api/assistant.py field_problem, missing_problem and NOT_USABLE.
+const problem = ({ field, kind }) => ({
+  field, kind,
+  message: kind === 'missing' ? `The saved config has no ${field}; enter ${field} again and save`
+    : `The saved ${field} is not valid, so it is not used; enter ${field} again and save`,
+});
 const NOT_USABLE = 'The assistant config has a setting that is not valid (see the assistant settings); fix it and save before using this config';
 
 const endpoint = (c) => (c.provider === 'bedrock' ? (c.region ? `bedrock-runtime.${c.region}.amazonaws.com` : '') : c.base_url);
 
 const publicConfig = (name, c, bad = []) => {
   const { api_key: key, ...rest } = c;
-  for (const f of bad) rest[f] = defaults(c.provider)[f];      // shown as its default, as the API does
+  for (const { field } of bad) rest[field] = defaults(c.provider)[field];      // shown as its default, as the API does
   return { name, ...rest, api_key_set: !!key && sendable(key), api_key_unusable: !sendable(key), hosted: isHosted(c.provider, c.base_url), endpoint: endpoint(c), problems: bad.map(problem) };
 };
 
 // The bad settings of `name` that a save or Test of `body` leaves bad.
-const stillBad = (st, name, body, cfg) => (st.bad[name] ?? []).filter((f) => !(f in body) && f in cfg);
+const stillBad = (st, name, body, cfg) => (st.bad[name] ?? []).filter(({ field }) => !(field in body) && field in cfg);
 const ENDPOINT_FIELDS = ['base_url', 'region', 'auth'];
-const badEndpoint = (st, name) => (st.bad[name] ?? []).some((f) => ENDPOINT_FIELDS.includes(f));
+const badEndpoint = (st, name) => (st.bad[name] ?? []).some(({ field }) => ENDPOINT_FIELDS.includes(field));
 
 function self(c) {
   if (isHosted(c.provider, c.base_url)) return { service: null, reason: `${c.provider} is a hosted provider, not a managed service` };

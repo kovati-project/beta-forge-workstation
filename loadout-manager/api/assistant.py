@@ -395,11 +395,12 @@ def _readable(cfg: Dict) -> Dict:
             out[field] = defaults.get(field, "")
         elif field != "api_key" and isinstance(value, str):
             out[field] = providers.well_formed(value)
-    out["problems"] = [{"field": f, "message": field_problem(f)} for f in bad]
+    out["problems"] = [{"field": f, "kind": "invalid", "message": field_problem(f)} for f in bad]
     for field in PROVIDER_FIELDS.get(cfg.get("provider", "openai"), ()):
         if field not in cfg:
             out[field] = defaults.get(field, "")
-            out["problems"].append({"field": field, "message": missing_problem(field)})
+            out["problems"].append({"field": field, "kind": "missing",
+                                    "message": missing_problem(field)})
     if cfg.get("api_key") and not _sendable_key(cfg["api_key"]):
         warn_occasionally(logger, "A saved assistant API key cannot be sent in an HTTP header "
                                   "and is ignored; enter the API key again")
@@ -431,6 +432,12 @@ def _keeping_stored(new: Dict, stored: Dict, update: Dict) -> Dict:
                 out[field] = value
         elif new.get(field) == shown[field]:
             out[field] = value
+    # A setting the key is bound to that the file lacks stays missing (and listed
+    # in `problems`) until the update sets it: the default shown is not written.
+    if new.get("provider") == stored.get("provider"):
+        for field in PROVIDER_FIELDS.get(stored.get("provider"), ()):
+            if field not in stored and field not in update:
+                out.pop(field, None)
     return out
 
 
@@ -818,12 +825,14 @@ def save_config(update: Dict, valid_services: List[str], path: Optional[Path] = 
     # taken: async routes read the store, and must not wait for a lookup. Then
     # read, merge and write under the lock, so that a save that ran in between
     # is not written over; the address is checked again only if it differs.
+    # The config is the one named, or the one active when the save began: an
+    # activation during the lookup does not move the save to another config.
     with _store_lock:
-        _store_to_change(path)          # first: an unusable config is not "no such config"
+        store = _store_to_change(path)  # first: an unusable config is not "no such config"
+        name = name or store["active"]
     checked = _merge(load_config(path, name), update, valid_services).get("base_url")
     with _store_lock:
         store = _store_to_change(path)
-        name = name or store["active"]
         if name not in store["configs"]:
             raise UnknownConfig(f"No saved config named '{name}'")
         stored = store["configs"][name]
