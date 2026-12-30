@@ -439,11 +439,13 @@ bash scripts/predeploy-check.sh
 If `deploy-ui.sh` fails or is interrupted, run that line again until it prints `Deploy complete`
 before the Loadout Manager image is built; `--docker-only` would build from what is left.
 
-`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs from later `main` in three ways:
+`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs from later `main` in three ways
+(the later one names `IMAGE` in its `--help`):
 
 - `unknown` in a database line means the password was not tested, and the exit code ignores it.
   For `postgres/langfuse` or `dify-db/dify` that is a **STOP**: do what the line says (a database
-  that is starting: run the check again once it is up). Later `main` prints `NOT-CHECKED` for a
+  that is starting: run the check again once it is up; a password with other characters: it
+  cannot be tested here, so ask before you go on). Later `main` prints `NOT-CHECKED` for a
   role that is used, and exits 1;
 - `unchanged` does not compare images: `up` also recreates a container whose image was rebuilt
   or pulled anew. Later `main` prints these as `IMAGE`, expected here for what you just built;
@@ -619,11 +621,9 @@ directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `in
 `mv` replaces it, and the running container would keep reading the old one.
 
 Do not press Ctrl-C: during Caddy's start the script carries on and ends `Setup Complete`. If
-you did, or it reports that Caddy failed, run it again. After a `cp:` error, free the space and
-run it again, and do not restart Caddy or the host until
-`cmp /data/caddy/Caddyfile configs/caddy/Caddyfile.security` prints nothing. A later run saves
-the cut file as the newest `.bak`: to go back, run
-`sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile`.
+you did, run it again. After a `cp:` error, free the space and run it again, and do not restart
+Caddy or the host until
+`sudo cmp /data/caddy/Caddyfile configs/caddy/Caddyfile.security` prints nothing.
 
 ```bash
 df -h /data                                                      # a full disk cuts the Caddyfile short
@@ -650,6 +650,14 @@ deploy; see "Authentik cannot save uploads or read custom templates" in the
 [troubleshooting runbook](../troubleshooting-runbook.md) later. **STOP** on `ERROR`, or if
 the script says Caddy was not started, failed to start or failed to reload.
 
+Only to go back to the old Caddyfile: use the copy from step 1, not the newest `.bak`, which is
+the cut file after a second run.
+
+```bash
+sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile && sudo cmp "$NBK/Caddyfile.live" /data/caddy/Caddyfile \
+  && docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
 The new file also sends response headers (#760) and adds `overseer.ai.local`, which answers
 `502` after sign-in while there is no overseer. Open the apps you use in a browser; if one
 breaks, see [Response headers](caddy-subpaths.md#response-headers).
@@ -662,7 +670,7 @@ docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING \
   LLM_MAX_INPUT_TOKENS LLM_MAX_OUTPUT_TOKENS
 sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
 docker port openhands
-docker ps -a --filter name=openhands --format '{{.Names}} {{.Status}}'   # Up, not Restarting
+docker ps -a --filter 'name=^openhands$' --format '{{.Names}} {{.Status}}'   # Up, not Restarting
 ```
 
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or

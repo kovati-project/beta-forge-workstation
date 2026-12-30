@@ -334,7 +334,7 @@ if [[ $stale == 1 ]]; then
     echo "  fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
 fi
 if [[ $untested == 1 ]]; then
-    echo "  a role that was not tested is no pass. A database that is still starting: run this again once it is up."
+    echo "  a role that was not tested is no pass: see the reason on its line. If its database is still starting, run this again once it is up."
 fi
 
 # shellcheck source=lib/first-owner.sh
