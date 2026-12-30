@@ -884,56 +884,108 @@ for state in STUB_RUNNING STUB_EXITED; do
 done
 
 echo "a Docker that does not answer"
-# hung VAR=val...: as run_hc with a 1 s limit per docker call; the outer limit only
-# keeps a script without one from holding the tests. Through a pipe, so that a subshell
-# that outlives the script is waited for too.
-hung() {
-    : > "$WORK/docker.log"
-    env PATH="$STUB:$PATH" STUB_DOCKER_LOG="$WORK/docker.log" DISABLED_SERVICES= DOCKER_CALL_TIMEOUT=1 \
-        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" STUB_RUNNING="$HUIHUI_RUN" \
-        STUB_STATUS_JSON="$HUIHUI_JSON" "$@" timeout 60 bash "$SCRIPT" 2>&1 | cat > "$WORK/out"
-    rc=${PIPESTATUS[0]}
+# The limit per docker call here. Every call that is meant to answer has to do so in
+# it, also on a busy machine; the runs go side by side, so it is waited for only once.
+LIMIT=5
+HUNG="$WORK/hung"
+mkdir -p "$HUNG"
+# start NAME VAR=val...: as run_hc with that limit, in the background. The outer limit
+# only keeps a script without one from holding the tests. Through a pipe, so that a
+# subshell that outlives the script is waited for too.
+start() {
+    local name=$1
+    shift
+    : > "$HUNG/$name.calls"
+    {
+        env PATH="$STUB:$PATH" STUB_DOCKER_LOG="$HUNG/$name.calls" DISABLED_SERVICES= \
+            DOCKER_CALL_TIMEOUT="$LIMIT" UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" \
+            STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" "$@" \
+            timeout 60 bash "$SCRIPT" 2>&1 | cat > "$HUNG/$name.out"
+        echo "${PIPESTATUS[0]}" > "$HUNG/$name.rc"
+    } &
+}
+# took NAME: the finished run the next checks are about
+took() {
+    cp "$HUNG/$1.out" "$WORK/out"
+    cp "$HUNG/$1.calls" "$WORK/docker.log"
+    rc=$(< "$HUNG/$1.rc")
 }
 # gave_up COMMAND: exit 1, said once, and nothing after it
 gave_up() {
-    [ "$rc" -eq 1 ] && said "✗.*Docker does not answer (no reply to 'docker $1' within 1s)" \
+    [ "$rc" -eq 1 ] && said "✗.*Docker does not answer (no reply to 'docker $1' within ${LIMIT}s)" \
         && [ "$(grep -c "does not answer" "$WORK/out")" = 1 ] && ! said "Summary:"
 }
 # last_call PATTERN: the call that hung was the last one made
 last_call() { grep -q -- "$1" <<<"$(tail -n 1 "$WORK/docker.log")"; }
-hung STUB_HANG=all
+start all STUB_HANG=all
+start compose STUB_HANG=compose
+start worker STUB_HANG_ON=authentik-worker
+start postgres STUB_HANG_ON=postgres
+start exec STUB_HANG=exec
+start n8n STUB_HANG_ON=n8n
+start apps STUB_HANG_ON="n8n open-webui"
+# nothing hangs in these two: a limit that no call of a busy machine reaches
+start rc137 STUB_EXEC_RC=137 DOCKER_CALL_TIMEOUT=30
+start psfail STUB_PS_FAIL=1 DOCKER_CALL_TIMEOUT=30
+wait
+took all
 check "hung: exit 1, says so" gave_up ps
 check "hung: Docker is asked once, not for every check" test "$(wc -l < "$WORK/docker.log")" = 1
 check "hung: the deployment lines came first" said "Deployment:"
 # a later call hangs: a direct one, one in $(...), one in $( $(...) ), one in <(...)
-hung STUB_HANG=compose
+took compose
 check "a redirected call hangs later: still said" gave_up compose
 check "...no call after it" last_call "^compose version"
-hung STUB_HANG_ON=authentik-worker
+took worker
 check "a call in \$(...) hangs: gives up" gave_up inspect
 check "...no call after it" last_call "^inspect .*authentik-worker"
-hung STUB_HANG_ON=postgres
+took postgres
 check "a call nested in a lib's \$(...) hangs: gives up" gave_up inspect
 check "...no call after it" last_call "^inspect .*postgres"
-hung STUB_HANG=exec
+took exec
 check "docker exec hangs: gives up" gave_up exec
 check "...no call after it" last_call "^exec "
-hung STUB_HANG_ON=n8n STUB_RUNNING="$HUIHUI_RUN"
+took n8n
 check "a call in a lib's <(...) hangs: gives up, said once" gave_up inspect
 check "...no call after it, the other apps are not asked" last_call "^inspect .*n8n"
-hung STUB_HANG_ON="n8n open-webui"
+took apps
 check "the subshell that gave up does not wait again" gave_up inspect
 check "...it asks for no other app" bash -c '! grep -q "^inspect .*open-webui" "$0"' "$WORK/docker.log"
-hung STUB_EXEC_RC=137
+took rc137
 check "137 at once from the command in docker exec: not a hang" \
     bash -c '[ "$1" -eq 1 ] && grep -q "Summary:" "$2" && ! grep -q "does not answer" "$2"' _ "$rc" "$WORK/out"
-hung STUB_PS_FAIL=1
+took psfail
 check "docker ps fails at once: not taken for a hang" \
     bash -c '[ "$1" -eq 0 ] && grep -q "Summary:" "$2" && ! grep -q "does not answer" "$2"' _ "$rc" "$WORK/out"
 limit() { env DOCKER_CALL_TIMEOUT="$1" bash -c 'source "$0" 2>/dev/null; echo "$DOCKER_LIMIT"' "$HERE/../lib/docker-limit.sh"; }
 check "the limit can be set" test "$(limit 7)" = 7
 check "0 is not \"no limit\"" test "$(limit 0)" = 30
 check "a word is not a limit" test "$(limit soon)" = 30
+# lib_call LIMIT CODE: one docker call through the library, after CODE, which defines a
+# stand-in `timeout` for how long the call takes and how it ends
+lib_call() {
+    DOCKER_CALL_TIMEOUT=$1 bash -c 'set -u; source "$0"
+        docker_gave_up() { echo "gave up"; }
+        eval "$1"
+        docker exec x true
+        echo "rc=$?"' "$HERE/../lib/docker-limit.sh" "$2" 2>&1
+}
+# A call of a few ms can span the turn of a second, so $SECONDS says nothing about how
+# long it took. Here it moves on by the whole limit during a call that returns at once.
+check "a quick 137 is not timed in whole seconds" \
+    test "$(lib_call 1 'timeout() { SECONDS=$((SECONDS + 1)); return 137; }')" = "rc=137"
+check "a 137 after a short while, under the limit: not a hang" \
+    test "$(lib_call 10 'timeout() { sleep 0.1; return 137; }')" = "rc=137"
+check "a little short of the limit, as after a step back of the clock: a hang" \
+    test "$(lib_call 1 'timeout() { sleep 0.7; return 124; }')" = "gave up"
+check "the time is read with a point or a comma" \
+    test "$(bash -c 'source "$0"
+        for t in 12.000345 12,000345; do docker_now "$t"; echo "$DOCKER_NOW"; done' \
+        "$HERE/../lib/docker-limit.sh")" = $'12000345\n12000345'
+# bash before 5.0 has no EPOCHREALTIME; unsetting it stands in for that
+old_bash='unset EPOCHREALTIME; timeout() { SECONDS=$((SECONDS + STEP)); return 137; }'
+check "no EPOCHREALTIME: a hang is still seen" test "$(lib_call 10 "STEP=10; $old_bash")" = "gave up"
+check "no EPOCHREALTIME: an early 137 is not one" test "$(lib_call 10 "STEP=0; $old_bash")" = "rc=137"
 
 # Ctrl-C while a docker call runs, on a terminal of its own.
 echo "Ctrl-C while docker is busy"
