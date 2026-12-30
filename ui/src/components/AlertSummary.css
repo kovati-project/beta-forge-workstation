@@ -43,6 +43,16 @@
   flex: none;
 }
 
+/* Phones and tablets: a link is at least 24 px high to hit (WCAG 2.2, 2.5.8),
+   as tokens.css gives the buttons. The text keeps its size. */
+@media (max-width: 1024px) {
+  .alert-summary-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 24px;
+  }
+}
+
 /* Phones: the alert names get their own lines instead of ending in "…". */
 @media (max-width: 600px) {
   .alert-summary {
