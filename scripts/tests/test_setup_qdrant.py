@@ -155,6 +155,14 @@ class SetupQdrant(unittest.TestCase):
                 self.assertEqual((rc, err), (0, ""), out)
                 self.assertIn("ok       code (5 points)", out)
 
+    def test_an_unnamed_vector_that_is_not_an_object_is_a_mismatch(self):
+        # {"": 768} is not a vector's config: said as such, not a traceback
+        self.sizes, self.params = dict.fromkeys(NAMES, 768), {"code": {"vectors": {"": 768}}}
+        rc, out, err = self.run_script()
+        self.assertEqual((rc, err), (1, ""), out)
+        self.assertIn("  MISMATCH code: named vectors (''), expected one unnamed vector", out)
+        self.assertIn("ok       security", out)
+
     def test_a_collection_another_run_created_meanwhile_is_not_a_failure(self):
         self.trouble["PUT /collections/code"] = "taken"
         rc, out, err = self.run_script()
@@ -292,6 +300,22 @@ class SetupQdrant(unittest.TestCase):
                 self.assertIn(reason, err)
                 self.assertIn(advice, err)
                 self.assertNotIn(check if advice == start else start, err)
+
+    def test_a_qdrant_answering_500_from_the_start_is_to_be_started_not_a_wrong_url(self):
+        # 500 is the lowest status of a Qdrant in trouble
+        self.trouble["GET /collections"] = 500
+        rc, _, err = self.run_script()
+        self.assertEqual(rc, 3)
+        self.assertIn("HTTP 500", err)
+        self.assertIn("Start it with:", err)
+        self.assertNotIn("check the URL", err)
+
+    def test_a_first_line_that_is_not_http_is_quoted_without_its_line_end(self):
+        self.trouble["GET /collections"] = "not http"
+        rc, _, err = self.run_script()
+        self.assertEqual(rc, 3)
+        self.assertNotIn("\r", err)
+        self.assertIn("after 0s: SSH-2.0-OpenSSH\n", err)
 
     def test_an_unusable_url_is_a_usage_error_without_waiting(self):
         for url in ("http://127.0.0.1:abc", "http://a b/", "http://[::1", "localhost:6333", ""):

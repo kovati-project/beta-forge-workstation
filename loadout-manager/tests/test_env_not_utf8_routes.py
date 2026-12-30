@@ -399,3 +399,51 @@ def test_a_job_that_finds_the_file_bad_ends_with_the_fixed_text(caplog):
     for leak in LEAKS:
         assert leak not in caplog.text
     assert "UnicodeDecodeError" not in caplog.text
+
+
+# ── one rotation when the file goes bad while it runs ───────────────────────
+
+@pytest.fixture
+def rotating(api, monkeypatch):
+    """docker/.env is readable when the rotation of WEBUI_SECRET_KEY starts, and
+    ``api.damage(before_check)`` makes a byte that is not UTF-8 appear just before
+    or just after the rotation's check of the file."""
+    from api import access
+    monkeypatch.setattr(access, "_env_file_values", lambda: {})
+    api.env_file.write_bytes(b"WEBUI_SECRET_KEY=webui-old\n")
+    real = api.secrets.check_env_values
+
+    def damage(before_check):
+        def check(path, keys):
+            if before_check:
+                path.write_bytes(b"# " + MARKER + b" \xff\n" + path.read_bytes())
+            real(path, keys)
+            if not before_check:
+                path.write_bytes(b"# " + MARKER + b" \xff\n" + path.read_bytes())
+        monkeypatch.setattr(api.secrets, "check_env_values", check)
+
+    api.damage = damage
+    return api
+
+
+def test_a_rotation_that_finds_the_file_bad_at_its_check_is_the_503(rotating, caplog):
+    rotating.damage(before_check=True)
+    with caplog.at_level(logging.DEBUG):
+        r = rotating.client.post("/api/secrets/WEBUI_SECRET_KEY/rotate")
+    assert r.status_code == 503, r.text[:300]
+    assert UNREADABLE in r.text
+    for leak in LEAKS:
+        assert leak not in r.text and leak not in caplog.text
+    assert b"WEBUI_SECRET_KEY=webui-old\n" in rotating.env_file.read_bytes()
+
+
+def test_a_rotation_whose_write_finds_the_file_bad_logs_only_the_error_type(rotating, caplog):
+    rotating.damage(before_check=False)
+    with caplog.at_level(logging.DEBUG):
+        r = rotating.client.post("/api/secrets/WEBUI_SECRET_KEY/rotate")
+    assert r.status_code >= 500, r.text[:300]
+    # neither the log line of the failed write nor the logged traceback quotes the file
+    assert "writing" in caplog.text and "failed: UnicodeDecodeError" in caplog.text
+    for leak in LEAKS:
+        assert leak not in r.text and leak not in caplog.text
+    assert b"WEBUI_SECRET_KEY=webui-old\n" in rotating.env_file.read_bytes()

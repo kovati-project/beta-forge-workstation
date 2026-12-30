@@ -376,3 +376,45 @@ def test_a_slow_database_inspect_is_waited_for_and_every_service_recreated(seede
     assert r.json()["status"] == "rotated", r.text
     assert [(s["service"], s["status"]) for s in r.json()["services"]] == [
         (svc, "recreated") for svc in INNER]
+
+
+def test_a_rotate_all_left_unapplied_names_each_service_its_own_database_password(seeded,
+                                                                                  monkeypatch):
+    """rotate-all with Docker hung: each service's result names only the database
+    passwords it uses, out of everything rotated; one that uses none (MinIO) says
+    it may still have the old value."""
+    monkeypatch.setattr(seeded.secrets, "QUERY_TIMEOUT", QUERY)
+    _hang(seeded, monkeypatch, _is_ps)
+    r = seeded.client.post("/api/secrets/rotate-all")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "partial"
+    assert {"DIFY_DB_PASSWORD", "LANGFUSE_DB_PASSWORD", "MINIO_ROOT_PASSWORD"} <= set(body["rotated"])
+    services = {s["service"]: s for s in body["services"]}
+    for s in services.values():
+        assert s["status"] == "error", s
+        assert "; once Docker answers, " in s["detail"], s
+    minio = services["minio"]["detail"]
+    assert "database password" not in minio
+    assert "Its container, if any, may still have the old value" in minio
+    dify, langfuse = services["dify-api"]["detail"], services["langfuse"]["detail"]
+    assert "DIFY_DB_PASSWORD" in dify and "LANGFUSE_DB_PASSWORD" not in dify
+    assert "LANGFUSE_DB_PASSWORD" in langfuse and "DIFY_DB_PASSWORD" not in langfuse
+    assert "has already been changed" in dify and "has already been changed" in langfuse
+
+
+def test_each_ps_asks_only_for_the_states_it_means(api):
+    """A save asks whether a consumer runs (running, restarting) and, for one that
+    does not, whether a stopped container is left (exited, created); a `ps` without
+    them would count a stopped container as running, and start it."""
+    api.env_file.write_text("WANDB_API_KEY=old\n")
+    _running(api, "axolotl")
+    r = api.client.patch("/api/config/WANDB_API_KEY", json={"value": "fake-new"})
+    assert r.status_code == 200, r.text
+
+    def states(argv):
+        return tuple(argv[i + 1] for i, a in enumerate(argv) if a == "--status")
+
+    asked = {(c[-1], states(c)) for c in api.exec.calls if _is_ps(c)}
+    assert asked == {("axolotl", ("running", "restarting")),
+                     ("unsloth", ("running", "restarting")), ("unsloth", ("exited", "created"))}
