@@ -134,3 +134,84 @@ def test_an_empty_schedule_that_lost_nothing_is_quiet(schedule, content, seen):
     schedule.path.write_text(content)
     schedule.main.load_schedule()
     assert _feed(schedule) == []
+
+
+def _bad_at(*bad, length=4):
+    """A list of `length` entries, unusable at the (1-based) positions in `bad`."""
+    return json.dumps([{"profile": "x"} if n in bad else _entry() for n in range(1, length + 1)])
+
+
+def _whys(schedule):
+    return [line.split("(", 1)[1].split("):")[0] for line in _feed(schedule)]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_changed_reason_is_reported(schedule, restart):
+    schedule.path.write_text(_bad_at(2, 4))
+    schedule.main.load_schedule()
+    schedule.path.write_text(_bad_at(3, length=3))
+    if restart:
+        _restart(schedule)
+    for _ in range(3):
+        assert schedule.client.get("/schedule").status_code == 503
+    assert _whys(schedule) == ["entry number 2 cannot be used", "entry number 3 cannot be used"]
+
+
+def test_alternating_reasons_do_not_fill_the_feed(schedule, monkeypatch):
+    import time
+    start, later = time.time(), [0]
+    monkeypatch.setattr(time, "time", lambda: start + later[0])
+
+    def passes(*positions):
+        for position in positions:
+            schedule.path.write_text(_bad_at(position))
+            schedule.main.load_schedule()
+
+    passes(2, 3, 2, 3, 2, 3)
+    assert len(_feed(schedule)) == 2
+    later[0] = 3700             # the older reason is news again, once
+    passes(2, 2, 3, 2, 3)
+    assert _whys(schedule)[2:] == ["entry number 2 cannot be used", "entry number 3 cannot be used"]
+
+
+def test_the_same_reason_is_not_repeated_after_hours(schedule, monkeypatch):
+    import time
+    schedule.path.write_text("[{")
+    schedule.main.load_schedule()
+    later = time.time() + 86400
+    monkeypatch.setattr(time, "time", lambda: later)
+    schedule.main.load_schedule()
+    assert len(_feed(schedule)) == 1
+
+
+def test_a_new_trouble_is_reported_within_the_hour(schedule):
+    for content in ("[{", "[]", "[{"):
+        schedule.path.write_text(content)
+        schedule.main.load_schedule()
+    assert len(_feed(schedule)) == 3
+
+
+@pytest.mark.parametrize("feed", ["unwritable", "full"])
+def test_passes_do_not_pile_up_entries(schedule, monkeypatch, tmp_path, feed):
+    from api import activity
+    if feed == "unwritable":
+        monkeypatch.setattr(activity, "ACTIVITY_LOG_PATH", tmp_path)    # a folder
+    schedule.path.write_text("[{")
+    schedule.main.load_schedule()
+    if feed == "full":
+        for n in range(activity.MAX_ENTRIES):
+            activity.log_event("loadout", f"other {n}")
+    for _ in range(5):
+        assert schedule.client.get("/schedule").status_code == 503
+    assert len(_feed(schedule)) == 1
+
+
+def test_a_damaged_file_that_is_then_emptied_gives_one_line(schedule):
+    schedule.path.with_name("schedule-checked.json").write_text(
+        '{"checked": 0, "entries": {"a": "x"}}')
+    schedule.path.write_text("[{")
+    schedule.main.load_schedule()
+    schedule.path.write_text("")
+    assert schedule.client.get("/schedule").status_code == 200
+    lines = _feed(schedule)[1:]
+    assert len(lines) == 1 and "is empty" in lines[0], lines

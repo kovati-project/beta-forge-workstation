@@ -2258,12 +2258,32 @@ def _is_schedule_entry(entry) -> bool:
 _SCHEDULE_UNUSABLE = "the switch schedule file cannot be used"
 
 
+def _schedule_lines() -> list:
+    """The Activity feed's entries about the schedule file, newest first. The
+    feed outlives restarts, so what is compared with it is not repeated by one."""
+    return [e for e in list(activity_log) if e["type"] == "loadout"
+            and e["detail"].startswith("the switch schedule file ")]
+
+
 def _schedule_trouble_reported() -> bool:
-    """Has the Activity feed been told the file is unusable, and not since that
-    it is usable again? The feed outlives restarts, so a restart loop adds nothing."""
-    last = next((e["detail"] for e in list(activity_log) if e["type"] == "loadout"
-                 and e["detail"].startswith("the switch schedule file ")), "")
-    return _schedule_unreadable or last.startswith(_SCHEDULE_UNUSABLE)
+    """Has the feed been told the file is unusable, and not since that it is
+    usable again?"""
+    lines = _schedule_lines()
+    return _schedule_unreadable or bool(lines) and lines[0]["detail"].startswith(_SCHEDULE_UNUSABLE)
+
+
+def _report_schedule_trouble(why: str) -> None:
+    """Tell the feed, unless its last line about this trouble says the same. A
+    reason already given within the hour is not repeated either: a failing disk
+    could otherwise alternate between two of them on every pass."""
+    text = (f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs until it is "
+            "fixed, and it is not changed")
+    for age, line in enumerate(_schedule_lines()):
+        if not line["detail"].startswith(_SCHEDULE_UNUSABLE):
+            break                       # an earlier trouble
+        if line["detail"] == text and (not age or time.time() - line["ts"] < 3600):
+            return
+    log_event("loadout", text)
 
 
 def load_schedule() -> None:
@@ -2290,9 +2310,7 @@ def load_schedule() -> None:
         return
     except (OSError, ValueError, RecursionError) as e:
         schedule = []
-        if not _schedule_trouble_reported():
-            log_event("loadout", f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs "
-                      "until it is fixed, and it is not changed")
+        _report_schedule_trouble(why)
         _schedule_unreadable = True
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
@@ -2328,13 +2346,13 @@ def load_schedule() -> None:
         except Exception as e:
             logger.warning(f"Could not persist schedule: {e}")
         _count_interrupted_runs(interrupted)
-    if _schedule_trouble_reported():
-        log_event("loadout", "the switch schedule file can be used again: "
-                  f"{len(loaded)} scheduled switch(es) loaded")
     # The app writes "[]" for no entries: an empty file was emptied by something else.
     if not raw.strip() and schedule_missed.entries_last_seen(SCHEDULE_PATH):
         log_event("loadout", "the switch schedule file is empty, although switches were "
                   "scheduled: none runs now; add them again or restore the file")
+    elif _schedule_trouble_reported():
+        log_event("loadout", "the switch schedule file can be used again: "
+                  f"{len(loaded)} scheduled switch(es) loaded")
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")

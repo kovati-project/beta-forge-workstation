@@ -728,7 +728,7 @@ second, which the Activity feed also reports
 (`/data/loadout-manager/schedule.json`), so **no scheduled switch runs**, not even
 the entries that are fine: with one of them missing, the wrong loadout could be left
 up. `GET /schedule` answers 503 and the file is not changed. The Activity feed says
-when this began and what is wrong
+what is wrong (the newest line counts)
 ([details](../security-api-access.md#a-schedule-file-that-cannot-be-used)).
 
 **Check:**
@@ -744,9 +744,28 @@ docker logs --since 1h loadout-manager 2>&1 | grep 'schedule file' | tail -5
   `profile` or `time` as text, has `days` that is not a list, or holds a value the
   app cannot send back. Correct or remove that entry.
 - `it is not a list of schedule entries`: the file is cut short, is not JSON, or
-  holds something else than a list. Repair it, or
-  [restore it from a backup](restore-new-machine.md).
+  holds something else than a list. Repair it, or take it from a backup (below).
 - `it cannot be read`: the host or the permissions. `ls -l`, `dmesg`, free space.
+
+Keep the damaged file before you change it:
+```bash
+sudo cp -p /data/loadout-manager/schedule.json /data/loadout-manager/schedule.json.damaged
+```
+
+To take only this file from a backup, pick a run from before the damage:
+```bash
+sudo ls /data/backups
+RUN=YYYYmmdd-HHMMSS      # one of the names listed
+sudo tar xzOf /data/backups/$RUN/loadout-manager.tar.gz ./schedule.json > ~/schedule.json
+jq . ~/schedule.json     # must show the entries you expect
+```
+Copy it into place only if it does. `cp` onto the existing file keeps its owner
+and mode:
+```bash
+sudo cp ~/schedule.json /data/loadout-manager/schedule.json
+rm ~/schedule.json
+```
+The entries are as they were at that run: remove any that you have deleted since.
 
 The file is read again about every 30 seconds, so a repaired one needs no restart:
 the Activity feed then says it can be used again, and the alert resolves. To start
