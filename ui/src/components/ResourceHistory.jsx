@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getGPUHistory, getSystemHistory } from '../utils/monitorAPI';
-import { RANGES } from '../utils/historyChart';
+import { RANGES, formatTime } from '../utils/historyChart';
 import { HistoryChart } from './HistoryChart';
 import { Unavailable } from './Unavailable';
 import { LiveStatus } from './LiveStatus';
@@ -8,6 +8,11 @@ import { useSeen } from '../hooks/useSeen';
 import './ResourceHistory.css';
 
 const REFRESH_MS = 60000;
+// A refresh that failed after a good one is tried again once this soon: a Prometheus
+// that restarts is back within seconds.
+const RETRY_MS = 10000;
+// How long graphs stay while the refreshes fail.
+const KEEP_MS = 10 * 60000;
 const GPU_CHARTS = [
   { key: 'utilization', title: 'GPU utilization', floor: 100 },
   { key: 'vram_used', title: 'VRAM used', floor: 0 },
@@ -25,6 +30,7 @@ const gpuLabel = (k) => `GPU ${k}`;
 const systemLabel = (k) => (k === 'host' ? 'Host' : k);
 
 const isDownData = (data) => !data || data.available === false;
+const hasFailedMetric = (data) => Object.values(data.metrics || {}).some((m) => m.error);
 
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
@@ -32,6 +38,8 @@ const isDownData = (data) => !data || data.available === false;
 // picking a range (`picked`) got, and stays so while the refreshes keep failing with
 // the same reason (another reason inside an alert would be read as a new alert).
 // `held`: that alert is not raised yet, so another reason does not matter.
+// `data` is the last good answer, kept for a while when a refresh fails (`down`,
+// `reason`), and null without one.
 function useHistory(load, range, picked, held = false) {
   const [result, setResult] = useState(null);
   const heldRef = useRef(held);
@@ -52,6 +60,8 @@ function useHistory(load, range, picked, held = false) {
     let cancelled = false;
     let sent = 0;
     let taken = 0;
+    let good = false;
+    let retry = null;
     const run = async () => {
       const request = ++sent;
       const data = await load(range);
@@ -61,11 +71,23 @@ function useHistory(load, range, picked, held = false) {
       const byPick = picked && taken === 0;
       taken = request;
       const down = isDownData(data);
+      const trouble = down || hasFailedMetric(data);
+      clearTimeout(retry);
+      if (trouble && good) retry = setTimeout(run, RETRY_MS);
+      good = !trouble;
+      const now = Date.now();
       const unraised = heldRef.current;
       setResult((prev) => {
         const still = prev?.range === range && prev.asked
-          && (unraised || prev.data?.reason === data?.reason);
-        return { range, data, asked: down && (byPick || still) };
+          && (unraised || prev.reason === data?.reason);
+        const kept = prev?.range === range && prev.data && now - prev.at < KEEP_MS;
+        return {
+          range,
+          down,
+          reason: down ? data?.reason : null,
+          asked: down && (byPick || still),
+          ...(down ? { data: kept ? prev.data : null, at: prev?.at } : { data, at: now }),
+        };
       });
     };
     run();
@@ -73,21 +95,19 @@ function useHistory(load, range, picked, held = false) {
     return () => {
       cancelled = true;
       clearInterval(id);
+      clearTimeout(retry);
     };
   }, [load, range, picked]);
 
   return result && result.range === range
-    ? { loading: false, data: result.data, asked: result.asked }
-    : { loading: true, data: null };
+    ? { loading: false, ...result }
+    : { loading: true, down: false, data: null };
 }
-
-const isDown = (state) => !state.loading && isDownData(state.data);
 
 // `waiting`: the group that would announce this failure has no answer yet.
 // `covered`: that group is down too, and announces it.
 function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeChanged, waiting, covered }) {
-  const { loading, data } = state;
-  const down = isDown(state);
+  const { loading, data, down } = state;
   const quiet = waiting || covered;
   // Once the other group has covered a failure, it is not an alert again: that
   // group coming back is found by a refresh, not asked for. A new pick (which
@@ -105,7 +125,7 @@ function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeC
       key={alert ? 'alert' : 'plain'}
       role={alert ? 'alert' : undefined}
       what={`${heading.toLowerCase()} history`}
-      reason={data?.reason}
+      reason={state.reason}
     />
   );
   return (
@@ -114,7 +134,12 @@ function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeC
       <LiveStatus>{polled && notice}</LiveStatus>
       {!polled && notice}
       {loading && <div className="rh-loading">Loading history...</div>}
-      {!loading && !down && (
+      {down && data && (
+        <div className="rh-note">
+          The graphs show the last answer, from {formatTime(data.end)}. The next try is within a minute.
+        </div>
+      )}
+      {data && (
         <div className="rh-grid">
           {charts.map((c) => (
             <HistoryChart
@@ -127,6 +152,7 @@ function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeC
               floor={floors?.[c.key] ?? c.floor}
               labelFor={labelFor}
               colorFor={colorFor}
+              old={down}
             />
           ))}
         </div>
@@ -181,7 +207,7 @@ export function ResourceHistory({ range, onRangeChange, vramTotal = 0 }) {
         labelFor={systemLabel}
         rangeChanged={rangeChanged}
         waiting={gpu.loading}
-        covered={isDown(gpu)}
+        covered={gpu.down}
       />
     </div>
   );

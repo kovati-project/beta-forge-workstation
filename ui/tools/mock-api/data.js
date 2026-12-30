@@ -308,7 +308,7 @@ export function gpuHistory(range = '1h', now = Date.now()) {
   const gpus = ['0', '1', '2', '3'];
   const mk = (fn) => series(range, now, fn, gpus);
   const base = mk(() => 0);
-  const metric = (label, unit, agg, fn, thresholds = []) => ({ label, unit, agg, thresholds, series: mk(fn).series });
+  const metric = (label, unit, agg, fn, thresholds = []) => ({ label, unit, agg, thresholds, series: mk(fn).series, not_shown: [], error: null });
   return {
     available: true, range, step: base.step, start: base.start, end: base.end,
     metrics: {
@@ -330,16 +330,16 @@ export function systemHistory(range = '1h', now = Date.now()) {
   return {
     available: true, range, step: base.step, start: base.start, end: base.end,
     metrics: {
-      cpu: { label: 'CPU', unit: '%', agg: 'avg', thresholds: [], series: mk(['host'], (k, i, n) => Math.max(1, wave(i, n, 30, 22))).series },
+      cpu: { label: 'CPU', unit: '%', agg: 'avg', thresholds: [], series: mk(['host'], (k, i, n) => Math.max(1, wave(i, n, 30, 22))).series, not_shown: [], error: null },
       ram: {
         label: 'RAM', unit: '%', agg: 'max',
         thresholds: [{ value: 90, label: 'SystemMemoryLow (under 10% available)', severity: 'warning' }],
-        series: mk(['host'], (k, i, n) => wave(i, n, 62, 8, 1)).series,
+        series: mk(['host'], (k, i, n) => wave(i, n, 62, 8, 1)).series, not_shown: [], error: null,
       },
       storage: {
         label: 'Storage', unit: '%', agg: 'max',
         thresholds: [{ value: 90, label: 'FilesystemCritical 90%', severity: 'critical' }],
-        series: mk(['/', '/data', '/var/lib/docker'], (k, i, n) => [41.2, 71 + (i / n) * 3, 55.5][k]).series,
+        series: mk(['/', '/data', '/var/lib/docker'], (k, i, n) => [41.2, 71 + (i / n) * 3, 55.5][k]).series, not_shown: [], error: null,
       },
     },
   };

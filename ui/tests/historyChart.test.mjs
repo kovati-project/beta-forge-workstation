@@ -3,6 +3,7 @@
 // The Monitor page's pure logic (#198): the remembered time range, the tab route,
 // and the geometry behind the SVG history charts.
 
+import process from 'node:process';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -142,6 +143,22 @@ test('times show HH:MM, with the date on windows that span days', () => {
   const ts = Date.UTC(2026, 10, 29, 13, 5) / 1000;
   assert.match(formatTime(ts), /^\d\d:\d\d$/);
   assert.match(formatTime(ts, true), /^\d\d-\d\d \d\d:\d\d$/);
+});
+
+test('the hour that comes twice in autumn has its UTC offset', () => {
+  const zone = process.env.TZ;
+  const at = (...utc) => formatTime(Date.UTC(...utc) / 1000);
+  try {
+    process.env.TZ = 'Europe/Berlin';       // back from 03:00 to 02:00 at 01:00 UTC
+    assert.deepEqual([[23, 59], [24, 30], [25, 30], [26, 0]].map(([h, m]) => at(2026, 9, 24, h, m)),
+      ['01:59', '02:30 UTC+2', '02:30 UTC+1', '03:00']);
+    assert.deepEqual([[0, 30], [1, 30]].map(([h, m]) => at(2026, 2, 29, h, m)), ['01:30', '03:30']);
+    process.env.TZ = 'America/St_Johns';    // back at 04:30 UTC
+    assert.deepEqual([at(2026, 10, 1, 4, 0), at(2026, 10, 1, 5, 0)], ['01:30 UTC-2:30', '01:30 UTC-3:30']);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
 
 test('nested monitor routes keep the Monitor title in the top bar', () => {

@@ -20,6 +20,7 @@ const M = { left: 40, right: 10, top: 8, bottom: 20 };
 const PLOT_W = W - M.left - M.right;
 const PLOT_H = H - M.top - M.bottom;
 const SERIES_CLASSES = 4;
+const STALE_STEPS = 2; // a point may be missing at the end: the newest scrape is not in yet
 const PAGE_POINTS = 10; // Page Up and Page Down
 
 // What a keyboard selection holds: the time and every series' value then. It is
@@ -36,15 +37,17 @@ const readingAt = (series, t, tolerance) => ({
 /**
  * Props
  *   title      chart heading
- *   metric     one entry of the history API's `metrics`: {unit, series, thresholds}
+ *   metric     one entry of the history API's `metrics`: {unit, series, thresholds,
+ *              error (its query failed), not_shown (keys left out)}
  *   start,end  window in unix seconds; step: seconds between points
  *   labelFor   (seriesKey) => legend text
  *   floor      minimum top of the Y axis (100 for percent, a card's VRAM)
+ *   old        the answer is not the newest: a refresh failed since
  *   colorFor   (seriesKey) => number picking the line colour; defaults to the
  *              position, so GPU charts pass the GPU index to keep a GPU's colour
  *              the same on every chart even when another GPU has no data
  */
-export function HistoryChart({ title, metric, start, end, step, labelFor, floor = 0, colorFor }) {
+export function HistoryChart({ title, metric, start, end, step, labelFor, floor = 0, colorFor, old = false }) {
   const [hoverT, setHoverT] = useState(null);
   // The keyboard's selection: null while the chart has no focus.
   const [picked, setPicked] = useState(null);
@@ -78,7 +81,9 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     return (
       <div className="hc">
         {header}
-        <div className="hc-empty" role="status">No data for this window</div>
+        <div className="hc-empty" role="status">
+          {metric?.error ? `Could not be read: ${metric.error}` : 'No data for this window'}
+        </div>
       </div>
     );
   }
@@ -151,12 +156,19 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     .map(([k, v]) => `${labelFor(k)} ${v !== null ? formatValue(v, unit) : 'no data'}`)
     .join(', ')}`;
 
+  // A series that stopped has no current value: the legend must not show its last
+  // one like the others'.
   const latest = (k) => {
-    const pts = series[k];
-    return pts.length ? pts[pts.length - 1][1] : null;
+    const point = series[k][series[k].length - 1];
+    if (!point) return { legend: '—', words: 'no data' };
+    const value = formatValue(point[1], unit);
+    const at = formatTime(point[0], withDate);
+    if (end - point[0] > step * STALE_STEPS) return { legend: `— (last ${at})`, words: `no data since ${at}` };
+    return { legend: value, words: old ? `${value} at ${at}` : `now ${value}` };
   };
 
-  const summary = `${title}: ${keys.map((k) => `${labelFor(k)} now ${formatValue(latest(k), unit)}`).join(', ')}`;
+  const summary = `${title}: ${keys.map((k) => `${labelFor(k)} ${latest(k).words}`).join(', ')}`;
+  const notShown = metric.not_shown || [];
 
   return (
     <div className="hc">
@@ -166,9 +178,12 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
           <span key={k} className="hc-legend-item">
             <span className={`hc-swatch hc-bg-s${colorOf(k, i)}`} />
             {labelFor(k)}
-            <span className="hc-legend-value">{formatValue(latest(k), unit)}</span>
+            <span className="hc-legend-value">{latest(k).legend}</span>
           </span>
         ))}
+        {notShown.length > 0 && (
+          <span>Not drawn: {notShown.map(labelFor).join(', ')} (at most {SERIES_CLASSES} lines)</span>
+        )}
       </div>
 
       <div className="hc-plot">
