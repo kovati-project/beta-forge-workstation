@@ -14,6 +14,8 @@
 # Phase numbers may be written with or without a leading zero (08 = 8).
 # Without a terminal, a failed phase stops the run unless --keep-going is given.
 # Phase 14 (systemd setup) calls sudo — run with a user that has sudo access.
+# A run that stops at a failed phase, or is interrupted, names the phases that did
+# not run and the command to go on.
 #
 # Exit: 0 every phase in the range ran (and passed --validate), 1 bad arguments or
 #       pre-flight, a phase failed or failed validation, or a phase was skipped or
@@ -75,7 +77,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)    DRY_RUN=true;    shift ;;
         --keep-going) KEEP_GOING=true; shift ;;
         --help|-h)
-            sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '3,25p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -179,15 +181,50 @@ if [[ "$DRY_RUN" == false ]]; then
     fi
 fi
 
+RUNNING=""      # the phase being worked on
+STOPPED_AT=""   # the failed phase the run stopped at
+
+# resume_hint <phase the run stopped at>: what did not run, and the command to go on.
+resume_hint() {
+    local entry n from=$1 rest=() cmd="bash scripts/deploy-all.sh"
+    # a phase that failed earlier and was passed over has to run again too
+    [[ ${#FAILED_PHASES[@]} -eq 0 ]] || from=${FAILED_PHASES[0]%% *}
+    for entry in "${PHASES[@]}"; do
+        n=${entry%%|*}
+        if (( n > $1 && n <= TO_PHASE )); then rest+=("$n"); fi
+    done
+    if (( from == TO_PHASE )); then
+        cmd+=" --phase $from"
+    else
+        cmd+=" --from $from"
+        (( TO_PHASE == 14 )) || cmd+=" --to $TO_PHASE"
+    fi
+    [[ "$VALIDATE" != true ]]   || cmd+=" --validate"
+    [[ "$KEEP_GOING" != true ]] || cmd+=" --keep-going"
+    [[ ${#rest[@]} -eq 0 ]] || echo "  Not run: phase ${rest[*]}"
+    echo "  To go on: $cmd"
+}
+
+# Also on Ctrl-C or a closed terminal: bash runs the EXIT trap before it dies of
+# the signal. No signal is trapped, so the exit status is what it was.
+# shellcheck disable=SC2329  # run by the EXIT trap
+on_exit() {
+    set +e
+    [[ "$DEPLOY_WARNINGS_FILE" == /dev/null ]] || rm -f "$DEPLOY_WARNINGS_FILE"
+    [[ -n "$RUNNING" ]] || return 0
+    echo "" >&2
+    err "Stopped during phase $RUNNING."
+    resume_hint "$RUNNING" >&2
+}
+
 # Phase scripts note here what they carried on from (lib/phase-warnings.sh).
 if [[ "$DRY_RUN" == false ]]; then
-    if DEPLOY_WARNINGS_FILE=$(mktemp); then
-        trap 'rm -f "$DEPLOY_WARNINGS_FILE"' EXIT
-    else
+    if ! DEPLOY_WARNINGS_FILE=$(mktemp); then
         warn "mktemp failed: the summary will not repeat the phases' warnings"
         DEPLOY_WARNINGS_FILE=/dev/null
     fi
     export DEPLOY_WARNINGS_FILE
+    trap on_exit EXIT
 fi
 
 note_phase_warnings() {
@@ -240,6 +277,7 @@ for entry in "${PHASES[@]}"; do
     fi
 
     # Execute deploy script
+    RUNNING=$num
     START=$(date +%s)
     : > "$DEPLOY_WARNINGS_FILE"
     if $SUDO_PREFIX bash "$REPO_ROOT/$script"; then
@@ -282,9 +320,10 @@ for entry in "${PHASES[@]}"; do
         else
             warn "No terminal to ask; stopping (use --keep-going to continue past failures)"
         fi
-        [[ "${CONTINUE,,}" != "y" ]] && break
+        [[ "${CONTINUE,,}" != "y" ]] && { STOPPED_AT=$num; break; }
     fi
 done
+RUNNING=""
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 echo ""
@@ -323,16 +362,22 @@ if [[ ${#NOT_VALIDATED[@]} -gt 0 ]]; then
 fi
 
 echo ""
-echo "Service URLs (if all phases deployed):"
-# url <phase> <line>: not for a phase this run skipped (its script is missing)
-url() { [[ " ${SKIPPED_PHASES[*]:-} " == *" $1 "* ]] || echo "  $2"; }
-url 5  "Open WebUI:     http://${WORKSTATION_HOST}:3000"
-url 10 "Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
-url 8  "n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
-url 13 "Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
-url 6  "Loadout Status: http://${WORKSTATION_HOST}:8800/status"
-service_disabled openhands || url 11 "OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"
-echo ""
+# No addresses after a failed phase: the list would read as if all of them were up.
+if [[ ${#FAILED_PHASES[@]} -eq 0 ]]; then
+    echo "Service URLs (if all phases deployed):"
+    # url <phase> <line>: not for a phase this run skipped (its script is missing)
+    url() { [[ " ${SKIPPED_PHASES[*]:-} " == *" $1 "* ]] || echo "  $2"; }
+    url 5  "Open WebUI:     http://${WORKSTATION_HOST}:3000"
+    url 10 "Grafana:        https://ai.local/grafana/ (port 3001 is loopback only)"
+    url 8  "n8n:            https://ai.local/n8n/ (port 5678 is loopback only)"
+    url 13 "Authentik:      http://${WORKSTATION_HOST}:9080/if/flow/initial-setup/"
+    url 6  "Loadout Status: http://${WORKSTATION_HOST}:8800/status"
+    service_disabled openhands || url 11 "OpenHands:      https://openhands.ai.local (port 3003 is loopback only)"
+    echo ""
+elif [[ -n "$STOPPED_AT" ]]; then
+    resume_hint "$STOPPED_AT"
+    echo ""
+fi
 echo "Run full health check:"
 echo "  bash scripts/healthcheck.sh"
 echo ""

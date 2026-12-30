@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Owners under /data for the setup-storage*.sh scripts, setup-phase08.sh and
 # pull-voice-models.sh (source it; it only defines functions). List parents first.
+# checkout_root_note is for update.sh and deploy-ui.sh, which refuse to run as root.
 #
 # run_owner
 #     Prints the UID:GID that folders are made for: the user of this run; for root,
@@ -18,6 +19,10 @@
 #     Names the DIRs that hold a file or folder of root, at any depth, and prints the
 #     command that gives it to UID:GID. It only reads, and follows no link. A DIR
 #     listed below another one is searched and named on its own, not as part of it.
+#
+# checkout_root_note DIR
+#     Says to run as the owner of the checkout DIR, and prints the command that gives
+#     that user what root owns in it (left by an earlier sudo run). It only reads.
 #
 # own_dirs and the printed command use -execdir: chown gets each name from inside
 # its folder. GNU find refuses that, and changes nothing, if its PATH has a
@@ -74,4 +79,18 @@ root_note() {
         echo "  sudo find ${found[*]} -user root -execdir chown -h $owner {} +"
         echo ""
     fi
+}
+
+checkout_root_note() {
+    local dir owner
+    dir=$(cd "$1" && pwd -P)   # find does not enter a starting point that is a link
+    # The owner of the folder, not who called sudo: that may be another administrator.
+    owner=$(stat -c %U "$dir" 2>/dev/null) || owner=""
+    [[ "$owner" != UNKNOWN ]] || owner=$(stat -c %u "$dir")   # an account without a name
+    [[ -n "$owner" && "$owner" != root ]] || owner=${SUDO_USER-}
+    [[ -n "$owner" && "$owner" != root ]] || owner=kasemo
+    echo "Run this as your own user ($owner), not as root and not with sudo."
+    echo "After an earlier run with sudo, files in the checkout can belong to root (git then"
+    echo "fails with \"Permission denied\"). This gives them back, and touches nothing else:"
+    printf '  sudo find %q -user root -execdir chown -h %q: {} +\n' "$dir" "$owner"
 }

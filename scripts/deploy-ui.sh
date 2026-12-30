@@ -7,6 +7,10 @@
 #   ./scripts/deploy-ui.sh --build-only # build UI only, skip docker
 #   ./scripts/deploy-ui.sh --docker-only # skip UI build, just rebuild + restart
 #
+# Run it as your own user, not as root or with sudo. Unless --build-only, it checks
+# the settings file (docker/.env) first; --docker-only also needs the UI build
+# (loadout-manager/static/index.html).
+#
 # The container is not restarted while the loadout-manager is switching loadouts or
 # doing other work a restart would cut off (an image update, a secret rotation, ...):
 # the script waits up to DEPLOY_UI_SWITCH_WAIT seconds (default 600, also used when
@@ -21,6 +25,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"      # output_has, loadout_wait_idle
 # shellcheck source=lib/wait-helpers.sh
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"       # wait_for_url (#291)
+# shellcheck source=lib/storage-owner.sh
+source "$REPO_ROOT/scripts/lib/storage-owner.sh"      # checkout_root_note
 export REPO_ROOT
 UI_DIR="$REPO_ROOT/ui"
 LM_DIR="$REPO_ROOT/loadout-manager"
@@ -40,7 +46,8 @@ for arg in "$@"; do
     --help|-h)
       echo "Usage: $0 [--build-only | --docker-only]"
       echo "  --build-only   Build React UI only (no docker rebuild)"
-      echo "  --docker-only  Skip UI build, just rebuild + restart container"
+      echo "  --docker-only  Skip UI build, just rebuild + restart container (needs the UI build)"
+      echo "Run as your own user, not root. Unless --build-only, docker/.env is checked first."
       exit 0
       ;;
     *)
@@ -54,6 +61,18 @@ done
 step() { echo ""; echo "── $* ──────────────────────────────────────────"; }
 ok()   { echo "  ✓ $*"; }
 fail() { echo "  ✗ $*" >&2; exit 1; }
+# What to say of the manager if the run ends before `up` has returned; else empty.
+NOT_UP=""
+left_down() {
+  set +e
+  [[ -n "$NOT_UP" ]] || return 0
+  echo "" >&2
+  echo "  ✗ $SERVICE_NAME $NOT_UP. Start it with:" >&2
+  printf '      docker compose -f %q up -d %s\n' "$COMPOSE_FILE" "$SERVICE_NAME" >&2
+}
+
+# As in phase 02. What a build as root leaves here, your own user cannot rebuild.
+[[ $EUID -ne 0 ]] || { checkout_root_note "$REPO_ROOT" >&2; exit 1; }
 
 echo "╔══════════════════════════════════════════════════╗"
 echo "║           Kovati  —  UI Deploy Script            ║"
@@ -82,10 +101,25 @@ if $BUILD_DOCKER; then
   # The container is not (re)created from a docker/.env that a failed write may have
   # cut short (env_file_complete: lib/env-file.sh, sourced by workstation-host.sh).
   env_file_complete "$REPO_ROOT/docker/.env" || exit 1
+  # Check the settings file first, as deploy-all.sh does.
+  [[ -f "$REPO_ROOT/docker/.env" ]] \
+    || fail "docker/.env not found. Put it back, or on a new host run: bash scripts/init-secrets.sh"
+  [[ -r "$REPO_ROOT/docker/.env" ]] || fail "docker/.env is not readable by $(id -un)"
+  # Without the build the image has no web page (a full run has just made it).
+  $BUILD_UI || [[ -s "$STATIC_DIR/index.html" ]] \
+    || fail "No UI build (loadout-manager/static/index.html is missing or empty): run bash scripts/deploy-ui.sh --build-only, then this again"
   command -v docker >/dev/null 2>&1 || fail "docker not found"
   docker compose version >/dev/null 2>&1 || fail "docker compose v2 not found"
   [[ -f "$COMPOSE_FILE" ]] || fail "Compose file not found: $COMPOSE_FILE"
   ok "docker $(docker --version | awk '{print $3}' | tr -d ',')"
+
+  # Stopped already, by a run that failed or by hand: a run that fails from here says so.
+  trap left_down EXIT
+  # Ctrl-C from here on, also one that docker or npm caught: see step 5.
+  trap 'trap - INT; kill -INT $$' INT
+  if running=$(docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null) && [[ -z "$running" ]]; then
+    NOT_UP="is not running"
+  fi
 
   loadout_idle_wait   # reads DEPLOY_UI_SWITCH_WAIT; before the build, so that a warning is seen early
 fi
@@ -153,15 +187,28 @@ if $BUILD_DOCKER; then
   loadout_wait_idle \
     || fail "$LOADOUT_IDLE_WHAT is still in progress after ${LOADOUT_IDLE_WAIT}s; not restarting $SERVICE_NAME (the image is built: rerun with --docker-only once it is done)"
 
-  # Bring down existing container (graceful)
+  # compose.loadout.yml joins the external ai-workstation network. Before the stop:
+  # a failure here leaves the running manager alone.
+  docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
+
+  # `up` leaves a container alone when neither its image nor its settings changed, so
+  # the stop is what makes this a restart (VERSION, for one, is a single mounted file).
+  # Until `up` has returned, every way out says that the manager is stopped. A signal
+  # still ends the script as that signal: a caller such as update.sh then stops too,
+  # also when docker caught the Ctrl-C and exited by itself.
+  for sig in HUP INT TERM; do
+    # shellcheck disable=SC2064  # the name of the signal, now
+    trap "trap - $sig; kill -$sig \$\$" "$sig"
+  done
   if output_has . docker compose -f "$COMPOSE_FILE" ps --quiet "$SERVICE_NAME" 2>/dev/null; then
+    NOT_UP="was stopped for the restart and may still be stopped"
     docker compose -f "$COMPOSE_FILE" stop "$SERVICE_NAME"
     ok "Stopped existing container"
   fi
 
-  # compose.loadout.yml joins the external ai-workstation network
-  docker network inspect ai-workstation &>/dev/null || docker network create ai-workstation
   docker compose -f "$COMPOSE_FILE" up -d "$SERVICE_NAME"
+  NOT_UP=""
+  trap - HUP INT TERM
   ok "Container started"
 
   # ── Step 6: Health check ─────────────────────────────────────────────────
