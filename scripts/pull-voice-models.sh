@@ -23,6 +23,10 @@ temporary folder (in TMPDIR, else /tmp; up to about 120 MB at a time), then put 
 place as Piper's user. Gives you the Whisper cache folder if root has it, says what
 root owns in the cache and prints the command that gives it to you.
 
+"You" is the user who runs it; started with sudo, the user who called sudo, and the
+Whisper download then runs as that user, with that user's HOME. Run it as root
+without sudo and the Whisper model is not downloaded: Whisper does that on first use.
+
 A Piper directory that is a link keeps its owner: uid 911 has to be able to write to
 the folder it leads to. Starting Piper once (bash scripts/deploy-phase12.sh) does
 that, or give the folder to uid 911.
@@ -89,7 +93,7 @@ as_piper() {    # as_piper COMMAND...: run it in the Piper folder, as Piper's us
     # setpriv by its full path, looked up before the cd; a fixed PATH for what it runs.
     # cd while still root: the folders above may be closed to Piper's user.
     sudo sh -c 'setpriv=$(command -v setpriv) || setpriv=
-        case $setpriv in /*) ;; *) echo "ERROR: no setpriv with an absolute path" >&2; exit 1 ;; esac
+        case $setpriv in /*) ;; *) echo "ERROR: no setpriv with an absolute path (util-linux has it)" >&2; exit 1 ;; esac
         cd -- "$1" && shift && PATH=/usr/bin:/bin && exec "$setpriv" "$@"' sh "$PIPER_DIR" \
         --reuid "$PIPER_UID" --regid "$PIPER_UID" --clear-groups "$@"
 }
@@ -114,26 +118,25 @@ voices_missing() {
 echo "=== Downloading Voice Models ==="
 echo ""
 
-sudo mkdir -p "$WHISPER_HUB" "$PIPER_DIR" /data/audio
-# A link keeps the owner of where it leads: stop here, not after the long download.
-if [ -L "$PIPER_DIR" ] && voices_missing; then
-    rc=0
-    piper_can_write || rc=$?
-    [ "$rc" != 3 ] || no_write_note
-    [ "$rc" = 0 ] || exit 1
+# sudo adds the caller's umask to its own: keep new directories traversable
+(umask 022 && sudo mkdir -p "$WHISPER_HUB" "$PIPER_DIR" /data/audio)
+# Voices are put in place as Piper's user: find out now whether that works, not
+# after the long download.
+if voices_missing; then
+    as_piper true || exit 1
+    # A link keeps the owner of where it leads
+    if [ -L "$PIPER_DIR" ]; then
+        rc=0
+        piper_can_write || rc=$?
+        [ "$rc" != 3 ] || no_write_note
+        [ "$rc" = 0 ] || exit 1
+    fi
 fi
-# The download below runs as the current user; the container runs as root and can
-# still read and write the cache. What it downloaded there is root's: it is named,
-# with the command that gives it to the user. As in the setup-storage scripts, the
-# user is the one who called sudo, and plain root is left alone. Without root,
-# SUDO_UID is whoever ran `sudo -u`, not the user of this run.
-owner_uid=$(id -u)
-owner_gid=$(id -g)
-if [ "$owner_uid" = 0 ]; then
-    owner_uid=${SUDO_UID:-0}
-    owner_gid=${SUDO_GID:-$owner_gid}
-fi
-owner="$owner_uid:$owner_gid"
+# The container can use a cache of any owner. What root owns in it is named, with
+# the command that gives it to the user: the one of this run, or the one who
+# called sudo. Plain root is left alone.
+owner=$(run_owner)
+owner_uid=${owner%:*}
 link_note() { echo "NOTE: a cache folder that is a link is left to you: $WHISPER_HUB"; }
 if [ "$owner_uid" != 0 ]; then
     if [ -L "$WHISPER_HUB" ]; then link_note; else own_dirs "$owner" "$WHISPER_HUB"; fi
@@ -143,18 +146,48 @@ echo ""
 
 # ========== WHISPER STT MODEL ==========
 # A venv when the system Python lacks it: pip3 into it fails on PEP 668 hosts (#291).
-# shellcheck source=lib/hf-hub.sh
-source "$REPO_ROOT/scripts/lib/hf-hub.sh"
-ensure_hf_hub || exit 1
-
-echo "Downloading Whisper model $WHISPER_MODEL into $WHISPER_HUB ..."
-rc=0
-HF_HUB_CACHE="$WHISPER_HUB" "$HF_PYTHON" - "$WHISPER_MODEL" <<'PY' || rc=$?
+whisper_fetch() {   # whisper_fetch HUB MODEL; 125: no huggingface_hub
+    ensure_hf_hub || exit 125
+    echo "Downloading Whisper model $2 into $1 ..."
+    HF_HUB_CACHE=$1 "$HF_PYTHON" - "$2" <<'PY'
 import sys
 from huggingface_hub import snapshot_download
 path = snapshot_download(repo_id=sys.argv[1])
 print(f"  cached at {path}")
 PY
+}
+
+as_caller() {   # as_caller COMMAND...: as the user who called sudo, with that HOME
+    local setpriv
+    setpriv=$(command -v setpriv) || setpriv=
+    case $setpriv in /*) ;; *) echo "ERROR: no setpriv with an absolute path (util-linux has it)" >&2; return 125 ;; esac
+    "$setpriv" --reuid "$owner_uid" --regid "${owner#*:}" --init-groups \
+        env HOME="$caller_home" USER="$caller_name" LOGNAME="$caller_name" "$@"
+}
+
+# Started with sudo, the download runs as the user who called it.
+whisper=yes
+caller_name="" caller_home=""
+if [ "$(id -u)" = 0 ]; then
+    entry=""
+    [ "$owner_uid" = 0 ] || entry=$(getent passwd "$owner_uid") || entry=""
+    IFS=: read -r caller_name _ _ _ _ caller_home _ <<< "$entry"
+    [ -n "$caller_home" ] || whisper=no
+fi
+rc=0
+if [ "$whisper" = no ]; then
+    echo "NOTE: not downloading the Whisper model as root. Whisper downloads it on first use;"
+    echo "      to have it now, run this script as your own user."
+elif [ -n "$caller_home" ]; then
+    # hf-hub.sh is read by that user's shell, so its venv is the one under that HOME
+    as_caller bash -c "set -euo pipefail; source \"\$1\"; $(declare -f whisper_fetch); whisper_fetch \"\$2\" \"\$3\"" \
+        bash "$REPO_ROOT/scripts/lib/hf-hub.sh" "$WHISPER_HUB" "$WHISPER_MODEL" || rc=$?
+else
+    # shellcheck source=lib/hf-hub.sh
+    source "$REPO_ROOT/scripts/lib/hf-hub.sh"
+    (whisper_fetch "$WHISPER_HUB" "$WHISPER_MODEL") || rc=$?
+fi
+[ "$rc" != 125 ] || exit 1
 if [ "$rc" -ne 0 ]; then
     # Once more, below the error: a traceback alone does not say what to do
     if [ "$owner_uid" = 0 ]; then :
@@ -170,7 +203,7 @@ if [ "$rc" -ne 0 ]; then
     fi
     exit "$rc"
 fi
-echo "✓ Whisper $WHISPER_MODEL cached (large-v3 is about 3 GB)"
+[ "$whisper" = no ] || echo "✓ Whisper $WHISPER_MODEL cached (large-v3 is about 3 GB)"
 echo ""
 
 # ========== PIPER TTS VOICES ==========
@@ -250,6 +283,10 @@ download_voice() {  # download_voice en_US-lessac-high
 echo "Downloading Piper voices into $PIPER_DIR ..."
 # the folder itself, so that Piper's user can write there
 sudo chown -h "$PIPER_UID:$PIPER_UID" "$PIPER_DIR"
+# A run ended by kill -9 leaves its part file. After a day it is no running copy's.
+# Only tidying: what cannot be removed stays.
+as_piper find . -maxdepth 1 -type f '(' -name '*.onnx.part.??????' -o -name '*.onnx.json.part.??????' ')' \
+    -mmin +1440 -delete 2> /dev/null || true
 for v in "${VOICES[@]}"; do
     download_voice "$v"
 done
@@ -257,7 +294,9 @@ done
 echo ""
 echo "=== Voice Models Ready ==="
 echo ""
-echo "  Whisper: $WHISPER_HUB (model $WHISPER_MODEL)"
+if [ "$whisper" = no ]; then echo "  Whisper: not downloaded (see above)"
+else echo "  Whisper: $WHISPER_HUB (model $WHISPER_MODEL)"
+fi
 echo "  Piper voices: $PIPER_DIR"
 echo ""
 echo "Next: bash scripts/deploy-phase12.sh"
