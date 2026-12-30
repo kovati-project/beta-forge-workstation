@@ -2,6 +2,7 @@
 import { apiError, errorDetail } from './apiErrors';
 import { fetchWithProgress } from './progress.js';
 import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
+import { withSaveLimit } from './saveLimit.js';
 
 export async function getSecrets() {
   return withReadLimit(async (signal) => {
@@ -217,15 +218,24 @@ export async function getConfig() {
   }
 }
 
-export async function updateConfig(key, value) {
-  try {
+// `affects`: the services the server recreates after writing the value (the
+// entry's `affects`). With none it only writes docker/.env, and the save has a
+// time limit (utils/saveLimit.js). A recreate is awaited by the server and can
+// take minutes (180 s for each service, api/secrets.py): no limit then, nor
+// when `affects` is not given.
+export async function updateConfig(key, value, { affects } = {}) {
+  const send = async (signal) => {
     const response = await fetch(`/api/config/${encodeURIComponent(key)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ value }),
+      signal,
     });
-    if (response.ok) return await response.json();
+    if (response.ok) return response.json();
     throw await apiError(response, `Failed to update config (HTTP ${response.status})`);
+  };
+  try {
+    return await (Array.isArray(affects) && affects.length === 0 ? withSaveLimit(send) : send());
   } catch (error) {
     console.error('Failed to update config:', error);
     throw error;

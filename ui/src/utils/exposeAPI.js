@@ -1,7 +1,7 @@
 // Expose API utilities
 import { apiError, formatDetail } from './apiErrors.js';
 import { NETWORK_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
-import { withSaveLimit } from './saveLimit.js';
+import { SAVE_TIMEOUT_MS, withSaveLimit } from './saveLimit.js';
 
 // GET /api/keys answers {keys: [...], count}. Resolves to that, or
 // { keys: [], error } when it could not be read. `signal` is the caller's deadline.
@@ -56,13 +56,19 @@ export async function revokeAPIKey(name) {
   }
 }
 
+// A test changes nothing: what one given up on says (utils/saveLimit.js).
+export const MCP_TEST_UNKNOWN = 'The test gave no result.';
+
 export async function testMCP(name) {
   try {
     // Backend route is POST /api/mcp/test with the server name as a query parameter.
-    const response = await fetch(`/api/mcp/test?name=${encodeURIComponent(name)}`, { method: 'POST' });
-    if (response.ok) return await response.json();
-    const body = await response.json().catch(() => null);
-    throw new Error(formatDetail(body?.detail) || 'Connection failed');
+    // The server gives the MCP server 5 s for each request: a short action.
+    return await withSaveLimit(async (signal) => {
+      const response = await fetch(`/api/mcp/test?name=${encodeURIComponent(name)}`, { method: 'POST', signal });
+      if (response.ok) return await response.json();
+      const body = await response.json().catch(() => null);
+      throw new Error(formatDetail(body?.detail) || 'Connection failed');
+    }, SAVE_TIMEOUT_MS, MCP_TEST_UNKNOWN);
   } catch (error) {
     console.error('MCP test failed:', error);
     throw error;

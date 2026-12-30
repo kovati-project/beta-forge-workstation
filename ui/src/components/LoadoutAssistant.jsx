@@ -5,7 +5,7 @@ import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
 import { RefreshButton } from './RefreshButton';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
-import { asSentence, busyText, errorNotice } from '../utils/apiErrors';
+import { asSentence, busyText, errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import { useDialogs } from '../hooks/useDialogs';
 import {
   activateAssistantConfig,
@@ -88,9 +88,15 @@ function Proposal({ proposal, onResolved }) {
       onResolved(true);
     } catch (e) {
       const busy = busyText(e);
-      setState({ phase: 'failed', message: e.message, busy });
+      // No answer: the switch or stop may have started. Not said to have failed,
+      // and what the page shows of the loadouts is read again.
+      const unknown = noAnswer(e);
+      const said = unknown ? errorNotice(`running "${proposal.summary}"`, e) : e.message;
+      setState({ phase: 'failed', message: said, busy });
       // The chat goes with the page: say it where the user is now.
-      notifyIfGone(`Assistant action failed (${proposal.summary}): ${busy || e.message}`, { kind: busy ? 'warning' : 'error' });
+      notifyIfGone(unknown ? said : `Assistant action failed (${proposal.summary}): ${busy || e.message}`,
+        { kind: busy ? 'warning' : noticeKind(e) });
+      if (unknown) onResolved(true);
     } finally {
       workingRef.current = false;
     }
@@ -169,8 +175,11 @@ export function LoadoutAssistant({ onChanged }) {
     try {
       setConfig(await activateAssistantConfig(name));
     } catch (e) {
-      setError(e.message);
-      notifyIfGone(errorNotice(`switching the assistant to config "${name}"`, e), { kind: 'error' });
+      const said = errorNotice(`switching the assistant to config "${name}"`, e);
+      setError(noAnswer(e) ? said : e.message);
+      notifyIfGone(said, { kind: noticeKind(e) });
+      // It may have been switched: the picker shows what the server has.
+      if (noAnswer(e)) getAssistantConfig().then(setConfig, () => {});
     }
   };
 

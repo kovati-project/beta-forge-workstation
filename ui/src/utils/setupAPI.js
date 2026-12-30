@@ -2,8 +2,9 @@
  * Setup Wizard API - First-boot configuration
  */
 
-import { apiError, errorDetail } from './apiErrors.js';
+import { apiError } from './apiErrors.js';
 import { withReadLimit } from './readLimit.js';
+import { withSaveLimit } from './saveLimit.js';
 
 // The wizard keeps its step, the steps it finished and what the steps returned in
 // sessionStorage so a reload resumes. All of it must be dropped when the wizard is
@@ -38,11 +39,15 @@ export function withoutSecrets(data) {
 // A non-2xx answer ({detail} from FastAPI) is an error, not data: the wizard
 // steps read fields such as `cpu.model` straight off the result.
 async function json(res, label) {
-  if (!res.ok) throw new Error(await errorDetail(res, `${label} failed (HTTP ${res.status})`));
+  if (!res.ok) throw await apiError(res, `${label} failed (HTTP ${res.status})`);
   return res.json();
 }
 
 // probeHardware and recommendProfile are POSTs that change nothing: reads, with a limit.
+// The short steps, which only write a file (secrets, network, finish, re-run),
+// have the limit of a save (utils/saveLimit.js): with no answer in time they
+// reject as `unanswered`. The long ones (the stack's images, the checks, starting
+// a loadout) have none here.
 export const setupAPI = {
   async probeHardware() {
     return withReadLimit(async (signal) => {
@@ -64,8 +69,10 @@ export const setupAPI = {
   },
 
   async generateSecrets() {
-    const res = await fetch('/api/setup/generate-secrets', { method: 'POST' });
-    return json(res, 'Secret generation');
+    return withSaveLimit(async (signal) => {
+      const res = await fetch('/api/setup/generate-secrets', { method: 'POST', signal });
+      return json(res, 'Secret generation');
+    });
   },
 
   // The saved network choice: {caddy_enabled}.
@@ -78,14 +85,17 @@ export const setupAPI = {
 
   // `enableCaddy` null: not sent, and the saved choice stays.
   async setupNetwork(enableCaddy) {
-    const res = await fetch('/api/setup/network', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enable_caddy: enableCaddy ?? undefined }),
+    return withSaveLimit(async (signal) => {
+      const res = await fetch('/api/setup/network', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enable_caddy: enableCaddy ?? undefined }),
+        signal,
+      });
+      // An error answers {detail}: say what the server said.
+      if (!res.ok) throw await apiError(res, `Network setup failed (HTTP ${res.status})`);
+      return res.json();
     });
-    // An error answers {detail}: say what the server said.
-    if (!res.ok) throw new Error(await errorDetail(res, `Network setup failed (HTTP ${res.status})`));
-    return res.json();
   },
 
   // `signal` aborts the stream when the step unmounts (Back, leaving the page).
@@ -98,8 +108,10 @@ export const setupAPI = {
   },
 
   async markComplete() {
-    const res = await fetch('/api/setup/complete', { method: 'POST' });
-    return json(res, 'Completing setup');
+    return withSaveLimit(async (signal) => {
+      const res = await fetch('/api/setup/complete', { method: 'POST', signal });
+      return json(res, 'Completing setup');
+    });
   },
 
   async getStatus() {
@@ -135,7 +147,9 @@ export const setupAPI = {
   },
 
   async deleteCompletionFlag() {
-    const res = await fetch('/api/setup/completion-flag', { method: 'DELETE' });
-    return json(res, 'Resetting setup');
+    return withSaveLimit(async (signal) => {
+      const res = await fetch('/api/setup/completion-flag', { method: 'DELETE', signal });
+      return json(res, 'Resetting setup');
+    });
   },
 };

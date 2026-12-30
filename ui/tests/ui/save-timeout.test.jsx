@@ -12,7 +12,7 @@ import { rollbackService, rotateSecret, updateAllServices, updateConfig } from '
 import { activateVllmModel, downloadVllmModel } from '../../src/utils/resourcesAPI.js';
 import { startTraining } from '../../src/utils/trainingAPI.js';
 import { operationsAPI } from '../../src/utils/operationsAPI.js';
-import { assistantChat, confirmAssistantAction } from '../../src/utils/loadoutAPI.js';
+import { assistantChat } from '../../src/utils/loadoutAPI.js';
 
 const ORIGINAL_FETCH = globalThis.fetch;
 afterEach(() => {
@@ -886,7 +886,8 @@ describe('Admin API keys', () => {
 describe('long actions', () => {
   it.each([
     ['rotating a secret', () => rotateSecret('LITELLM_MASTER_KEY')],
-    ['a config change that recreates services', () => updateConfig('HF_TOKEN', 'x')],
+    ['a config change that recreates services', () => updateConfig('HF_TOKEN', 'x', { affects: ['vllm-4gpu'] })],
+    ['a config change whose services are not known', () => updateConfig('HF_TOKEN', 'x')],
     ['an image update', () => updateAllServices()],
     ['a rollback', () => rollbackService('ollama')],
     ['a restart', () => operationsAPI.restartService('ollama')],
@@ -894,7 +895,6 @@ describe('long actions', () => {
     ['starting a download', () => downloadVllmModel('org/m', 'm')],
     ['starting training', () => startTraining({})],
     ['a chat with the assistant', () => assistantChat([])],
-    ['confirming a switch', () => confirmAssistantAction('1')],
   ])('does not cut off %s', async (_what, run) => {
     vi.useFakeTimers();
     let settled = false;

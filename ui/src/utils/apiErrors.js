@@ -73,16 +73,33 @@ export async function apiError(response, fallback) {
 // A message about one service, naming it unless the text already does.
 export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
 
+// fetch() rejects with a TypeError when no answer came (no connection, one cut
+// off). The page's own code throws TypeErrors too, for a bug ("x is undefined"),
+// and that is not a lost connection: only a TypeError from fetch itself is marked,
+// by the wrapper utils/http.js puts around window.fetch (withFailureMark).
+export function markFetchFailure(error) {
+  if (error instanceof TypeError) error.fetchFailed = true;
+  return error;
+}
+
+// `originalFetch` with its rejections marked (markFetchFailure). utils/http.js
+// puts it around window.fetch, before anything else is laid over it.
+export function withFailureMark(originalFetch) {
+  return function markedFetch(input, init) {
+    return originalFetch(input, init).catch((error) => { throw markFetchFailure(error); });
+  };
+}
+
 // Whether an action's request got no answer, so that the server may have done
-// it, or may still do it: fetch() rejected (a TypeError: no connection, or one
-// cut off), the request was aborted or timed out, a save or a long action was
-// given up on (`unanswered`: utils/saveLimit.js, utils/serviceActions.js,
-// utils/progress.js), or a gateway's 502/504 came without the API's error body
-// (Caddy's own, as readFailure() takes it). An HTTP error with the API's reason is
-// an answer.
+// it, or may still do it: fetch() rejected (markFetchFailure), the request was
+// aborted or timed out, a save or a long action was given up on (`unanswered`:
+// utils/saveLimit.js, utils/serviceActions.js, utils/progress.js), or a gateway's
+// 502/504 came without the API's error body (Caddy's own, as readFailure() takes
+// it). An HTTP error with the API's reason is an answer, and so is any other
+// error: one thrown by the page's own code says nothing about the server.
 export function noAnswer(error) {
   if (!error || typeof error !== 'object') return false;
-  if (error.unanswered || error instanceof TypeError) return true;
+  if (error.unanswered || (error.fetchFailed && error instanceof TypeError)) return true;
   if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
   return Boolean(error.noDetail) && (error.status === 502 || error.status === 504);
 }

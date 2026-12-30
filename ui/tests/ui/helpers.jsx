@@ -5,6 +5,7 @@ import { vi } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
 import { App } from '../../src/App';
 import { createMockApi } from '../../tools/mock-api/index.js';
+import { withFailureMark } from '../../src/utils/apiErrors.js';
 import { pendingLiveRegions } from './liveRegions';
 
 // What the app writes to console.error when a request of its own fails
@@ -59,8 +60,9 @@ export async function settle(api, { ticks = 4, limitMs = 5000, held = 0 } = {}) 
 // Render the app at `route` (e.g. '/monitor/alerts') with the backend in `mode`.
 // `mock` is more createMockApi options (activeProfile, role, disabledServices ...).
 export async function renderPage(route, { mode = 'normal', overrides, mock = {}, api = createMockApi({ mode, overrides, ...mock }), wait = true } = {}) {
-  window.fetch = api.fetch;
-  globalThis.fetch = api.fetch;
+  // As utils/http.js does for the real fetch: its rejections are marked as no answer.
+  window.fetch = withFailureMark((input, init) => api.fetch(input, init));
+  globalThis.fetch = window.fetch;
   window.location.hash = `#${route}`;
   const con = captureConsole();
   const view = render(<AppProvider><App /></AppProvider>);

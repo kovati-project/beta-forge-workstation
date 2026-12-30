@@ -7,18 +7,20 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 
-import { apiError, errorNotice, noAnswer, noticeKind } from '../src/utils/apiErrors.js';
+import { apiError, errorNotice, markFetchFailure, noAnswer, noticeKind, withFailureMark } from '../src/utils/apiErrors.js';
 import { runBackup } from '../src/utils/backupRun.js';
 import { CONNECTION_LOST, fetchWithProgress } from '../src/utils/progress.js';
 
 const json = (status, body) => new Response(body === undefined ? null : JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json' },
 });
+// What fetch() itself rejects with when no answer comes, as utils/http.js marks it.
+const lost = () => markFetchFailure(new TypeError('Failed to fetch'));
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
 test('no answer: a rejected fetch, an abort, a time-out, a request given up on, a gateway without a reason', async () => {
-  assert.equal(noAnswer(new TypeError('Failed to fetch')), true);
+  assert.equal(noAnswer(lost()), true);
   assert.equal(noAnswer(new DOMException('The operation was aborted.', 'AbortError')), true);
   assert.equal(noAnswer(new DOMException('signal timed out', 'TimeoutError')), true);
   assert.equal(noAnswer(Object.assign(new Error('No answer from the server after 60 seconds.'), { unanswered: true })), true);
@@ -36,7 +38,7 @@ test('an answer: an HTTP error with the API\'s reason, a 500 or 401 without one'
 });
 
 test('errorNotice: "not confirmed" with no answer, the server\'s reason otherwise', async () => {
-  assert.equal(errorNotice('stopping the services', new TypeError('Failed to fetch'), 'Failed to stop services'),
+  assert.equal(errorNotice('stopping the services', lost(), 'Failed to stop services'),
     'Not confirmed, stopping the services: no answer came (Failed to fetch). It may or may not have been done.');
   assert.equal(errorNotice('deleting x', new DOMException('The operation was aborted.', 'AbortError')),
     'Not confirmed, deleting x: no answer came (The operation was aborted). It may or may not have been done.');
@@ -52,7 +54,38 @@ test('errorNotice: "not confirmed" with no answer, the server\'s reason otherwis
     'Failed to stop services: compose failed');
   assert.equal(errorNotice('deleting user ana', refused), 'Error deleting user ana: compose failed');
   assert.equal(noticeKind(refused), 'error');
-  assert.equal(noticeKind(new TypeError('Failed to fetch')), 'warning');
+  assert.equal(noticeKind(lost()), 'warning');
+});
+
+// A TypeError thrown by the page's own code (a bug) is not a lost connection:
+// only fetch()'s own rejection, which utils/http.js marks, is no answer.
+test('a TypeError that did not come from fetch is an answer, not "not confirmed"', async () => {
+  const bug = new TypeError("Cannot read properties of undefined (reading 'name')");
+  assert.equal(noAnswer(bug), false);
+  assert.equal(noticeKind(bug), 'error');
+  assert.equal(errorNotice('deleting x', bug), "Error deleting x: Cannot read properties of undefined (reading 'name')");
+  // even with fetch's own words, an unmarked one: the mark decides, not the text
+  assert.equal(noAnswer(new TypeError('Failed to fetch')), false);
+  // a mark on something that is not a TypeError is not taken either
+  assert.equal(noAnswer(Object.assign(new Error('x'), { fetchFailed: true })), false);
+});
+
+test('withFailureMark marks what fetch rejects with, and nothing else', async () => {
+  const marked = withFailureMark(async () => { throw new TypeError('Failed to fetch'); });
+  await assert.rejects(marked('/x'), (e) => noAnswer(e) && e.message === 'Failed to fetch');
+  // an answer passes untouched, an HTTP error too
+  const answered = withFailureMark(async () => json(500, { detail: { message: 'boom' } }));
+  assert.equal((await answered('/x')).status, 500);
+  // an abort keeps its name and is no answer, as before
+  const aborted = withFailureMark(async () => { throw new DOMException('The operation was aborted.', 'AbortError'); });
+  await assert.rejects(aborted('/x'), (e) => e.name === 'AbortError' && noAnswer(e));
+  // the arguments reach fetch as given
+  let seen;
+  await withFailureMark(async (...args) => { seen = args; return json(200, {}); })('/y', { method: 'POST' });
+  assert.deepEqual(seen, ['/y', { method: 'POST' }]);
+  // a bug in what reads the answer afterwards is not marked
+  const read = withFailureMark(async () => json(200, {}));
+  await assert.rejects(read('/x').then((r) => r.missing.field), (e) => e instanceof TypeError && !noAnswer(e));
 });
 
 test('a progress stream cut off before its result is marked as not answered', async () => {
