@@ -8,6 +8,7 @@ import { useConfirmedStreamNews } from '../hooks/useStreamAnnouncement';
 import { LiveStatus } from './LiveStatus';
 import { stopTraining, exportCheckpoint } from '../utils/trainingAPI';
 import { errorNotice, noticeKind } from '../utils/apiErrors';
+import { unreadableGpus } from '../utils/gpus';
 import { currentEpoch, parseTrainingMetrics } from '../utils/trainingMetrics';
 import './LiveTrainingView.css';
 
@@ -117,6 +118,12 @@ export function LiveTrainingView({ mode, config, onStop }) {
               <span className="gpu-value">
                 {gpu.vram_used_gb.toFixed(1)}/{gpu.vram_total_gb} GiB
               </span>
+            </div>
+          ))}
+          {Object.entries(unreadableGpus(state.gpuTelemetry)).map(([index, error]) => (
+            <div key={index} className="gpu-bar-item">
+              <span className="gpu-label">GPU{index}</span>
+              <span className="gpu-value">no reading: {error}</span>
             </div>
           ))}
         </div>

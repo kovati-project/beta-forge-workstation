@@ -19,7 +19,7 @@ import copy
 import logging
 import os
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import pynvml
 
@@ -42,22 +42,26 @@ NOT_ANSWERING = "the NVIDIA driver does not answer"
 # Repeated polls must not flood the log with an identical failure every 3s.
 _GPU_ERROR_RELOG_SECS = 300
 _gpu_last_error: Optional[str] = None
-_gpu_last_error_logged = 0.0
+_gpu_logged: Dict[str, float] = {}          # error -> when it was last logged
 
 
-def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None) -> None:
-    """Log availability transitions; re-log a persisting failure only occasionally."""
-    global _gpu_last_error, _gpu_last_error_logged
+def _log_gpu_telemetry(error: Optional[str], exc: Optional[BaseException] = None,
+                       what: str = "unavailable") -> None:
+    """Log availability transitions; re-log a persisting failure only occasionally,
+    also one that takes turns with another."""
+    global _gpu_last_error
     if error is None:
         if _gpu_last_error is not None:
             logger.info(f"GPU telemetry recovered (was: {_gpu_last_error})")
             _gpu_last_error = None
         return
+    if _gpu_last_error is None:
+        _gpu_logged.clear()
+    _gpu_last_error = error
     now = time.monotonic()
-    if error != _gpu_last_error or now - _gpu_last_error_logged >= _GPU_ERROR_RELOG_SECS:
-        logger.error(f"GPU telemetry unavailable: {error}", exc_info=exc)
-        _gpu_last_error = error
-        _gpu_last_error_logged = now
+    if error not in _gpu_logged or now - _gpu_logged[error] >= _GPU_ERROR_RELOG_SECS:
+        logger.error(f"GPU telemetry {what}: {error}", exc_info=exc)
+        _gpu_logged[error] = now
 
 
 _optional_warned: Dict[str, float] = {}     # what -> when it was last warned about
@@ -86,21 +90,29 @@ _NVML_CAUSES = {
 }
 
 
+_CARD_GONE = (15, 16)       # lost, needs a reset
+
+
+def _cause(exc: Optional[BaseException]) -> str:
+    """/status and /health return this without credentials (#434): fixed words and
+    the error's class, never its text, which goes to the log with the traceback."""
+    if isinstance(exc, getattr(pynvml, "NVMLError", ())):
+        code = getattr(exc, "value", None)
+        number = "" if code is None else f", NVML code {code}"
+        return (f"{_NVML_CAUSES.get(code, 'NVIDIA driver error')} "
+                f"({type(exc).__name__}{number}); see the loadout-manager log")
+    return f"{type(exc).__name__} (see the loadout-manager log)"
+
+
 def _gpu_unavailable(stage: str, exc: Optional[BaseException] = None,
                      message: Optional[str] = None) -> Dict:
-    if message is None:
-        # /status and /health return this without credentials (#434): fixed words
-        # and the error's class, never its text, which is in the traceback logged below.
-        if isinstance(exc, getattr(pynvml, "NVMLError", ())):
-            code = getattr(exc, "value", None)
-            number = "" if code is None else f", NVML code {code}"
-            message = (f"{_NVML_CAUSES.get(code, 'NVIDIA driver error')} "
-                       f"({type(exc).__name__}{number}); see the loadout-manager log")
-        else:
-            message = f"{type(exc).__name__} (see the loadout-manager log)"
-    error = f"{stage}: {message}"[:300]
+    error = f"{stage}: {message or _cause(exc)}"[:300]
     _log_gpu_telemetry(error, exc)
-    return {"available": False, "gpus": [], "error": error}
+    return _unavailable(error)
+
+
+def _unavailable(error: str) -> Dict:
+    return {"available": False, "gpus": [], "error": error, "unreadable": []}
 
 
 def _not_answering() -> Dict:
@@ -120,11 +132,14 @@ def read_gpu_telemetry() -> Dict:
 def _read_nvml() -> Dict:
     """Read raw per-GPU metrics from NVML.
 
-    Returns {"available": bool, "gpus": [...], "error": str | None}. When NVML
-    cannot be initialised, enumerated or queried, `available` is False, `gpus`
-    is [] and `error` says why. Zero visible devices is also reported as
-    unavailable: on this workstation it means the container cannot see the GPUs.
-    `power_w` is None when the power sensor is unsupported (unknown, not 0 W).
+    Returns {"available": bool, "gpus": [...], "error": str | None, "unreadable":
+    [{"index", "error"}]}. When NVML cannot be initialised or enumerated, or no GPU
+    can be read, `available` is False, `gpus` is [] and `error` says why. Zero
+    visible devices is also reported as unavailable: on this workstation it means
+    the container cannot see the GPUs. A GPU that cannot be read while others can
+    is in `unreadable` with the reason, and not in `gpus`.
+    `utilization_pct`, `temp_c` and `power_w` are None when the card does not
+    report them (unknown, not 0).
     `power_limit_w` is the card's power limit (nvidia-smi power.limit), None
     when the driver reports none.
     `name` is the model NVML reports ("NVIDIA RTX A5500"), None when it cannot be
@@ -135,6 +150,7 @@ def _read_nvml() -> Dict:
     are kept because the UI and API clients read them. Label them GiB when
     showing them. `vram_*_bytes` are the unrounded byte counts.
     """
+    began = time.monotonic()
     try:
         pynvml.nvmlInit()
     except Exception as e:
@@ -147,52 +163,18 @@ def _read_nvml() -> Dict:
             return _gpu_unavailable(
                 stage, message="NVML initialised but reports 0 GPU devices "
                                "(check NVIDIA_VISIBLE_DEVICES and the device reservation)")
-        gpus = []
+        gpus, unreadable, first = [], [], None
         for i in range(count):
-            stage = f"query GPU {i}"
-            handle = pynvml.nvmlDeviceGetHandleByIndex(i)
-            mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-            temp = pynvml.nvmlDeviceGetTemperature(handle, pynvml.NVML_TEMPERATURE_GPU)
             try:
-                power_w = round(pynvml.nvmlDeviceGetPowerUsage(handle) / 1000, 1)
+                gpus.append(_read_gpu(i))
             except Exception as e:
-                _warn_occasionally(f"Power of GPU {i} is unknown", e)
-                power_w = None
-            try:
-                limit_mw = pynvml.nvmlDeviceGetPowerManagementLimit(handle)
-                power_limit_w = round(limit_mw / 1000, 1) if limit_mw > 0 else None
-            except Exception as e:
-                _warn_occasionally(f"Power limit of GPU {i} is unknown", e)
-                power_limit_w = None
-            try:
-                _pci = pynvml.nvmlDeviceGetPciInfo(handle)
-                bus_id = _pci.busId.decode() if isinstance(_pci.busId, bytes) else _pci.busId
-            except Exception as e:
-                _warn_occasionally(f"PCI bus id of GPU {i} is unknown", e)
-                bus_id = None
-            try:
-                name = pynvml.nvmlDeviceGetName(handle)
-                if isinstance(name, bytes):  # nvidia-ml-py < 12 returned bytes
-                    name = name.decode("utf-8", errors="ignore")
-            except Exception as e:
-                _warn_occasionally(f"Name of GPU {i} is unknown", e)
-                name = None
-            gpus.append({
-                "index": i,
-                "name": name,
-                "vram_used_gb": round(mem.used / 1024**3, 1),
-                "vram_total_gb": round(mem.total / 1024**3, 1),
-                "vram_free_gb": round(mem.free / 1024**3, 1),
-                # unrounded, for GET /metrics (Prometheus wants base units)
-                "vram_used_bytes": int(mem.used),
-                "vram_total_bytes": int(mem.total),
-                "utilization_pct": util.gpu,
-                "temp_c": temp,
-                "power_w": power_w,
-                "power_limit_w": power_limit_w,
-                "bus_id": bus_id,
-            })
+                unreadable.append({"index": i, "error": _cause(e)})
+                if first is None:
+                    first = e               # logged below, with its traceback
+                else:
+                    _warn_occasionally(f"GPU {i} cannot be read", e)
+        if not gpus:
+            return _gpu_unavailable(f"query GPU {unreadable[0]['index']}", first)
     except Exception as e:
         return _gpu_unavailable(stage, e)
     finally:
@@ -201,8 +183,58 @@ def _read_nvml() -> Dict:
         except Exception as e:
             _warn_occasionally("nvmlShutdown failed", e)
 
-    _log_gpu_telemetry(None)
-    return {"available": True, "gpus": gpus, "error": None}
+    if unreadable:
+        _log_gpu_telemetry("; ".join(f"GPU {u['index']}: {u['error']}" for u in unreadable),
+                           first, what="incomplete")
+    elif not (_gpu_last_error == f"NVML: {NOT_ANSWERING}" and time.monotonic() - began >= POLL_LIMIT):
+        # A driver this slow answers no poll in time: it has not recovered, and
+        # saying so would alternate with the error in the log.
+        _log_gpu_telemetry(None)
+    return {"available": True, "gpus": gpus, "error": None, "unreadable": unreadable}
+
+
+def _optional(what: str, i: int, read: Callable[[], Any]) -> Any:
+    """What `read` returns, None (unknown) when it fails: one sensor that a card
+    does not have must not hide the card. Raises when the answer is that the card
+    itself is gone: its memory may have been read a moment before."""
+    try:
+        return read()
+    except Exception as e:
+        if getattr(e, "value", None) in _CARD_GONE:
+            raise
+        _warn_occasionally(f"{what} of GPU {i} is unknown", e)
+        return None
+
+
+def _text(value: Any) -> Any:
+    return value.decode("utf-8", errors="ignore") if isinstance(value, bytes) else value
+
+
+def _read_gpu(i: int) -> Dict:
+    """One entry of `gpus`. Raises when the card or its memory cannot be read:
+    without the memory there is nothing to show or to decide with."""
+    handle = pynvml.nvmlDeviceGetHandleByIndex(i)
+    mem = pynvml.nvmlDeviceGetMemoryInfo(handle)
+    limit_mw = _optional("Power limit", i, lambda: pynvml.nvmlDeviceGetPowerManagementLimit(handle))
+    return {
+        "index": i,
+        # nvidia-ml-py < 12 returned bytes for the name and the bus id
+        "name": _optional("Name", i, lambda: _text(pynvml.nvmlDeviceGetName(handle))),
+        "vram_used_gb": round(mem.used / 1024**3, 1),
+        "vram_total_gb": round(mem.total / 1024**3, 1),
+        "vram_free_gb": round(mem.free / 1024**3, 1),
+        # unrounded, for GET /metrics (Prometheus wants base units)
+        "vram_used_bytes": int(mem.used),
+        "vram_total_bytes": int(mem.total),
+        "utilization_pct": _optional(
+            "Utilization", i, lambda: pynvml.nvmlDeviceGetUtilizationRates(handle).gpu),
+        "temp_c": _optional("Temperature", i, lambda: pynvml.nvmlDeviceGetTemperature(
+            handle, pynvml.NVML_TEMPERATURE_GPU)),
+        "power_w": _optional(
+            "Power", i, lambda: round(pynvml.nvmlDeviceGetPowerUsage(handle) / 1000, 1)),
+        "power_limit_w": round(limit_mw / 1000, 1) if limit_mw and limit_mw > 0 else None,
+        "bus_id": _optional("PCI bus id", i, lambda: _text(pynvml.nvmlDeviceGetPciInfo(handle).busId)),
+    }
 
 
 def _telemetry_ttl() -> float:
@@ -256,7 +288,7 @@ def cached_gpu_telemetry(limit: Optional[float] = None) -> Dict:
             return telemetry
         if limit < POLL_LIMIT and e.stuck_for < POLL_LIMIT:
             # too early to blame the driver, and nothing to log
-            return {"available": False, "gpus": [], "error": "NVML: no reading yet"}
+            return _unavailable("NVML: no reading yet")
         return _not_answering()
 
 

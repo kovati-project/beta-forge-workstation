@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useApp } from '../context/useApp';
-import { bridgedGpus, loadGpuCount, saveGpuCount } from '../utils/gpus';
+import { bridgedGpus, loadGpuCount, saveGpuCount, unreadableGpus } from '../utils/gpus';
 import { GpuCard } from './GpuCard';
 import { Unavailable } from './Unavailable';
 import './GpuStatusRow.css';
@@ -16,6 +16,7 @@ export function GpuStatusRow() {
 
   if (hasGpus) {
     const bridged = bridgedGpus(state.knownGpus, state.gpuBridges);
+    const unreadable = unreadableGpus(telemetry);
     const byIndex = new Map(state.gpus.map((gpu) => [gpu.index, gpu]));
     return (
       <div className="gpu-status-row">
@@ -29,7 +30,7 @@ export function GpuStatusRow() {
             key={i}
             gpu={null}
             index={i}
-            telemetryError="No reading: this GPU was reported earlier and is not reported now."
+            telemetryError={unreadable[i] || 'No reading: this GPU was reported earlier and is not reported now.'}
             announce
             activeProfile={null}
           />

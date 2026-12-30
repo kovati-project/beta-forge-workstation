@@ -22,6 +22,9 @@ function tempVariant(t) {
   return 'green';
 }
 
+// A GPU that was read has its memory; a card may still lack a sensor.
+const hasReading = (g) => typeof g?.vram_used_gb === 'number';
+
 const powerLimit = (g) => (g.power_limit_w > 0 ? g.power_limit_w : null);
 
 // GPUVRAMCritical fires below 1 GiB free.
@@ -74,7 +77,7 @@ function GpuRows({ gpu, known }) {
   const indices = mergeGpuIndices(known, reported);
   // One figure for the note when every card has the same limit, else each cell says its own.
   const limits = indices.map((i) => gpu[`GPU${i}`])
-    .filter((g) => g && g.temp !== null && g.temp !== undefined)
+    .filter(hasReading)
     .map(powerLimit);
   const commonLimit = limits.every((l) => l === limits[0]) ? limits[0] ?? null : null;
   let powerNote = 'no power bar (no power limit reported)';
@@ -85,18 +88,18 @@ function GpuRows({ gpu, known }) {
       {indices.map((i) => {
         const g = gpu[`GPU${i}`];
         if (!g) return <EmptyGpuRow key={i} index={i} note="no reading: reported earlier, not now" />;
-        if (g.temp === null || g.temp === undefined) return <EmptyGpuRow key={i} index={i} note="no reading" />;
+        if (!hasReading(g)) return <EmptyGpuRow key={i} index={i} note={g.error ? `no reading: ${g.error}` : 'no reading'} />;
         const vramPct = g.vram_total_gb ? (g.vram_used_gb / g.vram_total_gb) * 100 : 0;
         const limit = powerLimit(g);
         const powerPct = limit !== null && typeof g.power_w === 'number' ? (g.power_w / limit) * 100 : null;
         return (
           <div key={i} className="hs-gpu">
             <div className="hs-gpu-name">GPU {i}</div>
-            <Cell label="Temp" pct={g.temp} variant={tempVariant(g.temp)}>{g.temp}°C</Cell>
+            <Cell label="Temp" pct={g.temp ?? null} variant={tempVariant(g.temp)}>{g.temp ?? '—'}°C</Cell>
             <Cell label="Power" pct={powerPct} variant="cyan">
               {g.power_w ?? '—'}{commonLimit === null && limit !== null && ` / ${limit}`} W
             </Cell>
-            <Cell label="Util" pct={g.utilization ?? 0} variant="cyan">{g.utilization ?? '—'}%</Cell>
+            <Cell label="Util" pct={g.utilization ?? null} variant="cyan">{g.utilization ?? '—'}%</Cell>
             <Cell label="VRAM" pct={vramPct} variant={vramVariant(g.vram_used_gb, g.vram_total_gb)}>
               {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GiB
             </Cell>

@@ -88,7 +88,7 @@ export function status({ now = Date.now() } = {}) {
     state_not_saved: null,
     state_not_read: null,
     system_mode: 'workstation',
-    gpu_telemetry: { available: true, error: null },
+    gpu_telemetry: { available: true, error: null, unreadable: [] },
     gpus: GPU_ROWS.map((g, i) => ({
       index: i,
       name: 'NVIDIA RTX A5500',
@@ -118,7 +118,7 @@ export function statusNoTelemetry() {
     last_error: null,
     last_error_at: null,
     system_mode: 'workstation',
-    gpu_telemetry: { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log' },
+    gpu_telemetry: { available: false, error: 'nvmlInit: the NVIDIA driver and library versions do not match (NVMLError_LibRmVersionMismatch, NVML code 18); see the loadout-manager log', unreadable: [] },
     gpus: [],
   };
 }

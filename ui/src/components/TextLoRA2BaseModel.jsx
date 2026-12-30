@@ -2,6 +2,7 @@ import { Btn } from './Btn';
 import { FieldProblem } from './FieldProblem';
 import { useApp } from '../context/useApp';
 import { BASE_MODELS_TEXT, TRAINING_PROFILES, VRAM_ESTIMATES } from '../utils/trainingConfig';
+import { unreadableGpus } from '../utils/gpus';
 import './TextLoRA2BaseModel.css';
 
 // The memory of the GPUs the training loadout takes, as /status reports it:
@@ -12,6 +13,10 @@ function useTrainingGpuMemory() {
   if (state.statusError || state.gpuTelemetry?.available === false) {
     return { reason: 'GPU status could not be read' };
   }
+  // The memory of the others would be too low a total, and block a model that fits.
+  const unread = Object.keys(unreadableGpus(state.gpuTelemetry)).map(Number)
+    .filter((i) => TRAINING_PROFILES.text.gpus.includes(i));
+  if (unread.length) return { reason: `GPU ${unread.join(', ')} cannot be read` };
   const gpus = state.gpus.filter((g) => TRAINING_PROFILES.text.gpus.includes(g.index) && g.vram_total_gb > 0);
   if (!gpus.length) {
     return { reason: state.gpuTelemetry ? 'this host reports none of these GPUs' : 'GPU status not read yet' };

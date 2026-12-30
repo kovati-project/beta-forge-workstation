@@ -79,7 +79,7 @@ def test_valid_values_are_used(main_module):
 ])
 def test_gpu_slots_without_telemetry(api, monkeypatch, text, slots):
     from api import metrics
-    monkeypatch.setattr(metrics, "_read_gpus", lambda: ({}, "no NVML"))
+    monkeypatch.setattr(metrics, "_read_gpus", lambda: ({}, "no NVML", {}))
     if text is None:
         monkeypatch.delenv("LOADOUT_GPU_SLOTS", raising=False)
     else:

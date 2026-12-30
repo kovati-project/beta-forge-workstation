@@ -424,8 +424,11 @@ async def run_diagnostics():
         gpus = telemetry["gpus"]
         total = sum(g["vram_total_gb"] for g in gpus)
         used = sum(g["vram_used_gb"] for g in gpus)
-        checks.append(_check("GPU Memory", "pass",
-                             f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"))
+        found = f"{len(gpus)} GPU(s) visible, {total:.1f} GiB VRAM total, {used:.1f} GiB in use"
+        bad = "; ".join(f"GPU {u['index']} cannot be read: {u['error']}"
+                        for u in telemetry["unreadable"])
+        checks.append(_check("GPU Memory", "fail" if bad else "pass",
+                             f"{bad}. {found}" if bad else found))
     else:
         checks.append(_check("GPU Memory", "fail", f"GPU telemetry unavailable: {telemetry['error']}"))
 

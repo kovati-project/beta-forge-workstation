@@ -37,17 +37,23 @@ function gpuTiles(gpu, known) {
       return (
         <Tile key={i} title={`GPU ${i}`} tone="warn">
           <div className="mt-big">no reading</div>
-          {!g && <div className="mt-sub">reported earlier, not now</div>}
+          {(!g || g.error) && <div className="mt-sub">{g ? g.error : 'reported earlier, not now'}</div>}
         </Tile>
       );
     }
     return (
       <Tile key={i} title={`GPU ${i}`} tone={g.active ? 'active' : 'neutral'}>
-        <div className="mt-big">{g.utilization}%</div>
-        <div className="mt-sub">{g.active ? 'active' : 'idle'} · {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GiB</div>
+        <div className="mt-big">{g.utilization ?? '—'}%</div>
+        <div className="mt-sub">{doing(g)} · {g.vram_used_gb.toFixed(1)} / {g.vram_total_gb} GiB</div>
       </Tile>
     );
   });
+}
+
+// Little memory in use does not say that a card is idle when its load is unknown.
+function doing(g) {
+  if (g.active) return 'active';
+  return typeof g.utilization === 'number' ? 'idle' : 'load unknown';
 }
 
 function systemTile(system) {

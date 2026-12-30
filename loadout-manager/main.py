@@ -754,12 +754,14 @@ def get_gpu_telemetry(cached: bool = False, limit: Optional[float] = None) -> Di
     up to `limit` seconds for the driver. The activation gates use the default, a
     fresh read."""
     telemetry = cached_gpu_telemetry(limit) if cached else read_gpu_telemetry()
-    _annotate_gpus(telemetry["gpus"])
+    _annotate_gpus(telemetry["gpus"] + telemetry["unreadable"])
     return telemetry
 
 
 def _telemetry_summary(telemetry: Dict) -> Dict:
-    return {"available": telemetry["available"], "error": telemetry["error"]}
+    return {"available": telemetry["available"], "error": telemetry["error"],
+            "unreadable": [{k: u[k] for k in ("index", "error", "nvlink_bridge")}
+                           for u in telemetry["unreadable"]]}
 
 
 def get_gpu_info() -> List[Dict]:
@@ -1300,7 +1302,8 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    not because the hardware is idle. `gpu_telemetry.unreadable` lists the GPUs
+    ({index, error, nvlink_bridge}) that could not be read while others were. Each GPU's `vram_used_gb`,
     `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
     names, as is each profile's `vram_required_gb`.
 
@@ -1630,6 +1633,7 @@ class _AssistantOps:
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],
+            "gpus_without_reading": [u["index"] for u in telemetry["unreadable"]],
         }
 
     def _outbound(self, text: Optional[str]) -> Optional[str]:
