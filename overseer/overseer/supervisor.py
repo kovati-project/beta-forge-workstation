@@ -2,13 +2,20 @@
 returns one structured decision per review."""
 
 import json
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
 
-from anthropic import AnthropicBedrockMantle, BetaFallbackState, BetaRefusalFallbackMiddleware
+import httpx2  # the SDK's HTTP library
+from anthropic import (APIConnectionError, APIStatusError, AsyncAnthropicBedrockMantle, BetaFallbackState,
+                       BetaRefusalFallbackMiddleware, Middleware)
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .digest import redact
+
+# Seconds one review may take in all: the SDK's own retries, the fallback model and an
+# answer that trickles in. Its own timeout only bounds the wait for the next byte.
+REVIEW_TIMEOUT = 600
 
 Action = Literal["continue", "steer", "stop", "done", "escalate"]
 
@@ -122,7 +129,46 @@ def render_review(r: ReviewInput) -> str:
 
 
 class SupervisorError(RuntimeError):
-    pass
+    """A review that gave no decision. Raised as such: the model answered, but the
+    answer cannot be used."""
+
+    def __init__(self, message: str, free: bool = False):
+        super().__init__(message)
+        self.free = free  # certainly no model did any work for it
+
+
+class ModelUnreachable(SupervisorError):
+    """A failure that passes by itself: no connection, a timeout, 429, 5xx."""
+
+
+class ModelRefused(SupervisorError):
+    """The request is refused (another 4xx), or there is nothing to sign it with."""
+
+
+class _Sent:
+    sent = False    # a request left, or tried to
+    worked = False  # a model may have done work for one of them
+
+
+_sent: ContextVar[_Sent] = ContextVar("overseer_sent")
+
+
+class _Attempts(Middleware):
+    """The innermost middleware, so it sees every HTTP request of one call, retries and
+    the fallback model included."""
+
+    async def handle_async(self, request, call_next):
+        seen = _sent.get()
+        try:
+            response = await call_next(request)
+        except APIConnectionError as e:
+            seen.sent = True
+            never = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
+            seen.worked = seen.worked or not isinstance(e.__cause__, never)
+            raise
+        seen.sent = True
+        seen.worked = seen.worked or response.http_response.is_success
+        return response
 
 
 class Supervisor:
@@ -130,20 +176,45 @@ class Supervisor:
                  profile: str | None = None):
         # Bedrock has no server-side `fallbacks`; this middleware retries a
         # refused request on the fallback model inside the same call.
-        self._client = AnthropicBedrockMantle(
+        self._client = AsyncAnthropicBedrockMantle(
             aws_region=region,
             aws_profile=profile,
-            middleware=[BetaRefusalFallbackMiddleware([{"model": fallback_model}])],
+            middleware=[BetaRefusalFallbackMiddleware([{"model": fallback_model}]), _Attempts()],
         )
         self.model = model
         self.effort = effort
 
-    def review(self, review: ReviewInput, state: BetaFallbackState) -> tuple[Decision, dict]:
-        """Blocking call; run it in a worker thread. `state` is per task, so a
-        task that fell back once stays on the fallback model."""
+    async def _create(self, **request):
+        """One Messages request; a failure is raised as what it means for the run."""
+        sent = _Sent()
+        token = _sent.set(sent)
+        try:
+            return await self._client.beta.messages.create(model=self.model, **request)
+        except APIStatusError as e:
+            code = e.status_code
+            kind = ModelUnreachable if code in (408, 409, 429) or code >= 500 else ModelRefused
+            raise kind(f"{type(e).__name__}: {e}", free=not sent.worked) from e
+        except APIConnectionError as e:
+            why = e.__cause__ or e
+            said = ": ".join(x for x in (type(e).__name__, type(why).__name__, str(why)) if x)
+            raise ModelUnreachable(said, free=not sent.worked) from e
+        except Exception as e:
+            if sent.sent:
+                raise
+            # nothing was sent: the request could not be signed
+            raise ModelRefused(f"{type(e).__name__}: {e}", free=True) from e
+        finally:
+            _sent.reset(token)
+
+    async def probe(self) -> None:
+        """A very small request: raises unless the model can be asked."""
+        await self._create(max_tokens=16, messages=[{"role": "user", "content": "Reply with the word ok."}])
+
+    async def review(self, review: ReviewInput, state: BetaFallbackState) -> tuple[Decision, dict]:
+        """`state` is per task, so a task that fell back once stays on the fallback model.
+        Cancelling the call closes its connection."""
         with state:
-            response = self._client.beta.messages.create(
-                model=self.model,
+            response = await self._create(
                 max_tokens=16000,
                 system=[{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
                 messages=[{"role": "user", "content": render_review(review)}],

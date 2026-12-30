@@ -44,6 +44,18 @@ A command longer than 100,000 characters is flagged and not checked in full.
 | `OVERSEER_POLL_SECONDS` | 15 | How often events are fetched |
 | `OVERSEER_MAX_REVIEWS` | 40 | Reviews per task, in either mode |
 | `OVERSEER_MAX_ESCALATIONS` | 1 | Cloud restarts per task (Bedrock mode only) |
+| `OVERSEER_MAX_UNREVIEWED_MINUTES` | 15 | Bedrock mode: without a successful review for this long, the agent is paused |
+| `OVERSEER_MAX_PAUSE_MINUTES` | 45 | Bedrock mode: paused for this long, the task is stopped |
+
+`OVERSEER_MAX_REVIEWS` counts every request that may have cost something. It goes up
+before the request is made, so one a restart cuts off counts too, and an unusable
+answer, a timeout or a dropped connection counts. It goes back down only when the model
+certainly did no work: an error status, or no connection. One review counts once: the
+second model asked when the first one declines, and the client's own quick retries, are
+not counted separately.
+
+Time a task spends paused, or queued while the reviewing model is away, does not count
+against `OVERSEER_MAX_RUNTIME_MINUTES`.
 
 To change one, set it in `docker/.env` and run `bash scripts/deploy-phase11.sh`.
 
@@ -188,7 +200,7 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 | `GET /tasks`, `GET /tasks/{id}` | list; one task with every decision and the report |
 | `GET /tasks/{id}/digest?wait=N` | activity since the last decision; `wait` (≤ 300 s) blocks until a review is due or the run ends |
 | `POST /tasks/{id}/decision` | `{"action": continue\|steer\|stop\|done, "reason", "message"?, "notes"?, "cursor"}`; `steer` needs `message`, all but `stop` need the digest's `cursor`; 409 if it is out of date |
-| `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle |
+| `POST /tasks/{id}/message` | `{"text"}` to the agent outside the review cycle; 409 while the task is paused |
 | `POST /tasks/{id}/stop` | stop the run |
 
 ## Operating notes
@@ -281,6 +293,17 @@ Off until you have an AWS account for it. Switching on:
    ```
    Rerun `deploy-phase11.sh`; the doctor now also runs a test review on
    Bedrock.
+
+   Before you rely on it, try the pause with your OpenHands: it is taken from the 0.59
+   source and has not been tried against a real one. Start a conversation in the OpenHands
+   UI with a task of several steps and note its ID, then on the host:
+   ```bash
+   docker exec openhands-overseer python -c 'import asyncio, sys
+   from overseer.openhands import OpenHands
+   asyncio.run(OpenHands("http://openhands:3000").pause(sys.argv[1]))' <conversation-id>
+   ```
+   The agent has to report `paused` once the step it is in is done, and do nothing more.
+   Then send it a message in the UI: it has to go on, with its files as they were.
 4. **Turn on escalation** after testing the model ID it will use:
    ```bash
    docker exec openhands-overseer python -m overseer doctor bedrock/anthropic.claude-opus-5-5
@@ -316,9 +339,48 @@ Cost: each review is one Opus 5.5 call with a cached system prompt, a few
 thousand input tokens and a short structured answer; `OVERSEER_MAX_REVIEWS`
 bounds it per task. Escalated runs are billed by Bedrock like any
 OpenHands use, and only time, steers and reviews bound them. **There is no spending
-limit in the overseer:** set an AWS budget alert for this IAM user. If the
-supervisor fails three reviews in a row (credentials, quota, outage), the task
-ends as `failed`.
+limit in the overseer:** set an AWS budget alert for this IAM user. Asking whether the
+model is back, before a queued task starts, is one very small request per try and is not
+counted.
+
+### When the reviewing model fails
+
+A review runs beside the watching: the runtime limit, new events, `stop` and your own
+decisions do not wait for it. A decision you post while one is out applies at once, and
+the answer to that review is discarded. A review ends after 10 minutes at the latest, so
+one that hangs counts as failed only then.
+
+| What fails | The running task | The next queued task |
+|---|---|---|
+| Passes by itself: 408, 409, 429, 5xx, no connection, a timeout | goes on for at most `OVERSEER_MAX_UNREVIEWED_MINUTES` (15), then is paused; the review is tried again after 1, 2, 4, 8, then every 10 minutes | waits |
+| Refused: another 4xx, missing credentials | fails after 3 tries | waits |
+| An answer that cannot be used | fails after 3 tries | starts |
+
+- **When the agent is paused:** 15 minutes after the first review that failed since one
+  worked, or at once when it has run a flagged command that no review has covered and the
+  last try failed. An agent that is idle anyway is not paused in OpenHands, but the task
+  is, with the same limits.
+- **What a pause cannot do:** the step the agent is in is still finished, so one more
+  command can run, and a program already running in the sandbox goes on.
+- **It is checked:** if the agent has not reported that it paused after 3 minutes (and two
+  polls), its conversation is stopped. The wait covers a long step of the local model,
+  which OpenHands finishes before it handles the pause.
+- **Going on:** the tries continue. The first review that works covers everything since
+  the last one, and only its decision lets the agent go on (the overseer sends it a
+  message: setting its state back to running does not). Your own decision does the same.
+  `say` answers 409 meanwhile, because a message would wake the agent unreviewed; send
+  it as a `steer` decision. Don't write to the conversation in the OpenHands UI either:
+  the overseer pauses the agent again.
+- **After `OVERSEER_MAX_PAUSE_MINUTES`** (45) the task is stopped, with a report of what it
+  changed. Keep it below 60: OpenHands closes the sandbox of an agent that has been idle
+  for an hour. If it has closed the conversation before (an OpenHands restart), the task
+  is stopped too.
+- **A restart of the overseer** keeps the pause and when it began.
+- **Queued tasks** stay `queued`: before one starts, a very small request to the model has
+  to succeed, at the same intervals. `stop` ends one that waits.
+- `/health` lists under `problems` that the model cannot be reached or refuses, that a
+  task is paused and that queued tasks wait, and `healthcheck.sh` warns. `show <id>`
+  lists `review_failed`, `paused` and `resumed`.
 
 ### How escalation works, and its one sharp edge
 

@@ -308,6 +308,9 @@ check_overseer() {
         elif grep -Eq '"openhands": ?false' <<<"$body"; then
             echo -e "  ${YELLOW}⚠${NC} The overseer cannot reach OpenHands: no task can start until it can"
             WARNINGS=$(( WARNINGS + 1 ))
+        elif grep -Eq '"problems": ?\[[^]]*reviewing model' <<<"$body"; then
+            echo -e "  ${YELLOW}⚠${NC} The overseer's reviewing model does not answer or refuses: tasks are paused or wait (docker logs openhands-overseer)"
+            WARNINGS=$(( WARNINGS + 1 ))
         elif grep -Eq '"problems": ?\["' <<<"$body"; then
             echo -e "  ${YELLOW}⚠${NC} The overseer cannot start new tasks: it is still cleaning up after an earlier one (docker logs openhands-overseer)"
             WARNINGS=$(( WARNINGS + 1 ))

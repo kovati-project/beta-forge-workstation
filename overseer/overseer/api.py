@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .digest import redact
-from .runner import Overseer, StaleDecision
+from .runner import Overseer, StaleDecision, TaskPaused
 
 HEALTH_TIMEOUT = 3.0  # seconds for the OpenHands check; the Docker healthcheck gives /health 5
 
@@ -87,7 +87,8 @@ def create_app(build_overseer) -> FastAPI:
                             status_code=503)
 
     @app.exception_handler(StaleDecision)
-    async def stale_decision(request: Request, exc: StaleDecision):
+    @app.exception_handler(TaskPaused)
+    async def conflict(request: Request, exc: Exception):
         return JSONResponse({"detail": str(exc)}, status_code=409)
 
     @app.middleware("http")

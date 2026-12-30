@@ -57,7 +57,7 @@ def doctor(escalation_model: str | None = None) -> int:
     from anthropic import BetaFallbackState
 
     from .openhands import OpenHands
-    from .supervisor import ReviewInput, Supervisor
+    from .supervisor import REVIEW_TIMEOUT, ReviewInput, Supervisor
 
     cfg = Config.from_env()
     if escalation_model:
@@ -99,12 +99,12 @@ def doctor(escalation_model: str | None = None) -> int:
         sup = Supervisor(cfg.aws_region, cfg.supervisor_model, cfg.supervisor_fallback_model,
                          cfg.supervisor_effort)
         t0 = time.time()
-        d, usage = sup.review(ReviewInput(
+        d, usage = asyncio.run(asyncio.wait_for(sup.review(ReviewInput(
             task="Create hello.py that prints hello.", elapsed_minutes=2, agent_state="finished",
             notes="", log='[#5] EDIT create /workspace/hello.py\n[#6]   -> ok (+1/-0 lines)\n'
                           '[#7] RUN: python hello.py\n[#8]   -> exit 0: hello\n[#9] FINISH: done',
             changed_files=["A hello.py"], steers_used=0, steers_left=8, escalated=False,
-            escalation_available=False, risky=[], error_streak=0), BetaFallbackState())
+            escalation_available=False, risky=[], error_streak=0), BetaFallbackState()), REVIEW_TIMEOUT))
         report("Supervisor (Bedrock)", d.action == "done",
                f"{usage['model']} answered '{d.action}' in {time.time() - t0:.1f}s "
                f"({usage['input_tokens']} in / {usage['output_tokens']} out)")

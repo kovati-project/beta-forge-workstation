@@ -74,8 +74,8 @@ def after(obj, name, then, nth=1):
 def after_review(sup, then):
     real, done = sup.review, []
 
-    def review(r, s):
-        out = real(r, s)
+    async def review(r, s):
+        out = await real(r, s)
         if not done:
             done.append(then())
         return out
@@ -806,11 +806,11 @@ async def test_a_healthy_database_leaves_the_timing_as_it_was(harness):
                                 scripts=[[WORK, ASK, [], RESUME, FINISH2]])
     review, seen = sup.review, []
 
-    def slow(r, s):
+    async def slow(r, s):
         run = next(iter(ov.runs.values()))
         seen.append((clock.t, run.retry_after, run.last_review, run.grace_until))
         clock.t += 100  # the review takes this long
-        return review(r, s)
+        return await review(r, s)
 
     sup.review = slow
     _, t = await run_task(ov, TASK)

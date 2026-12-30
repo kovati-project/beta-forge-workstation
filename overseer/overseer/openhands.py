@@ -170,6 +170,13 @@ class OpenHands:
     async def stop(self, cid: str) -> None:
         await self._send(f"/api/conversations/{cid}/stop")
 
+    async def pause(self, cid: str) -> None:
+        """The agent takes no further step once the one it is in is done; the conversation
+        and its files stay. A message makes it go on (setting the state back to running
+        does not, in 0.59)."""
+        await self._send(f"/api/conversations/{cid}/events",
+                         json={"action": "change_agent_state", "args": {"agent_state": "paused"}})
+
     async def git_changes(self, cid: str) -> list[dict]:
         try:
             return await self._json("GET", f"/api/conversations/{cid}/git/changes", _changes)

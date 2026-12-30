@@ -664,6 +664,10 @@ run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_J
     STUB_OVERSEER_BODY='{"ok":true,"openhands":true,"problems":["the overseer'"'"'s database cannot be written"],"active_tasks":1}'
 rc=$?
 check "overseer database unwritable: a warning naming it, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "database cannot be read or written" "$2" && ! grep -q "cannot start new tasks" "$2"' _ "$rc" "$WORK/out"
+run_hc STUB_RUNNING="$HUIHUI_RUN openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON" \
+    STUB_OVERSEER_BODY='{"ok":true,"openhands":true,"problems":["the reviewing model cannot be reached","a task is paused until the reviewing model answers"],"active_tasks":2}'
+rc=$?
+check "overseer's model away: a warning naming it, exit 0" bash -c '[ "$1" -eq 0 ] && grep -q "reviewing model does not answer" "$2" && ! grep -q "cannot start new tasks" "$2"' _ "$rc" "$WORK/out"
 
 SECRET_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 printf 'OVERSEER_API_TOKEN=%s\n' "$SECRET_TOKEN" > "$R/docker/.env"
