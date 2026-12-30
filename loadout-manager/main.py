@@ -39,6 +39,7 @@ from api import custom_loadouts
 from api import activation_gates
 from api import switch_steps
 from api import switch_outcome
+from api import switch_recovery
 from api import assistant as assistant_api
 from api import version as version_api
 from api import errors as api_errors
@@ -62,6 +63,8 @@ from api.activity import log_event
 secrets_api.bind_host(sys.modules[__name__])
 # The stable LLM address (#290, api/llm_proxy.py) reads the active loadout from here.
 llm_proxy.bind_host(sys.modules[__name__])
+# A switch or Stop that a restart cut off (api/switch_recovery.py) corrects the record here.
+switch_recovery.bind_host(sys.modules[__name__])
 
 app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 
@@ -234,6 +237,10 @@ state = {
     # the host opted out of it (DISABLED_SERVICES, api/optional_services.py).
     # A record of that start: what is reported is skipped_now().
     "skipped_services": [],
+    # The mark of a switch or Stop under way, and what a start corrected after one
+    # that a restart cut off (api/switch_recovery.py).
+    "switch_in_progress": None,
+    "switch_interrupted": None,
     # Why the last switch or stop did not complete, or None. Not persisted:
     # it describes this process's last attempt, not the stack's state. /status
     # returns it without credentials, so it holds fixed text only (#434, _SEE_LOG).
@@ -287,6 +294,10 @@ _PERSISTED_KEYS = {
     "skipped_services": lambda v: isinstance(v, list) and all(
         isinstance(e, dict) and "service" in e and all(map(_is_text, (*e, *e.values())))
         for e in v),
+    "switch_in_progress": lambda v: v is None
+    or switch_recovery.usable_mark(v, _is_text, _is_timestamp),
+    "switch_interrupted": lambda v: v is None
+    or switch_recovery.usable_interrupted(v, _is_text, _is_timestamp),
 }
 
 
@@ -450,7 +461,7 @@ def skipped_now(running: Optional[set], record: Optional[List[Dict]] = None) -> 
             for e in skipped]
 
 
-def reconcile_state() -> None:
+def reconcile_state(running: Optional[set] = None) -> None:
     """Adopt a profile whose services are already running.
 
     A stack started by hand with docker compose (or one that kept running
@@ -470,12 +481,14 @@ def reconcile_state() -> None:
     (inference-4gpu over inference-4gpu-large, which is vllm-4gpu alone); two
     candidates that don't nest are ambiguous and nothing is adopted. A
     recorded profile is never overridden. Read-only towards docker: nothing
-    is started or stopped.
+    is started or stopped. `running`: the running containers, asked for when
+    not given.
     """
     _retry_state_read()     # a record that could not be read comes first
-    if state["active_profile"] or state["switching"]:
-        return
-    running = _running_containers()
+    if state["active_profile"] or state["switching"] or state["switch_in_progress"]:
+        return          # api/switch_recovery.py decides about a mark first
+    if running is None:
+        running = _running_containers()
     if running is None:
         return
     try:
@@ -800,6 +813,8 @@ def _release_rotation() -> None:
 
 
 def _busy_detail() -> str:
+    if switch_recovery.checking() and not (state["switching"] or state["rotating"] or _maintenance):
+        return switch_recovery.REFUSAL
     if state["rotating"]:
         return "A secret rotation is in progress"
     if _maintenance and not state["switching"]:
@@ -962,6 +977,7 @@ def _record_running(profile_name: str, profile: Dict, skipped: List[Dict]) -> No
     state["active_profile"] = profile_name
     state["running_services"] = list(profile.get("services") or [])
     state["skipped_services"] = skipped
+    state["switch_in_progress"] = None      # this save records the result
     save_state()
 
 
@@ -989,6 +1005,8 @@ async def _roll_back(outgoing: Optional[str], outgoing_profile: Optional[Dict],
         plan = switch_steps._start_plan(outgoing, outgoing_profile)
         compose_env = _profile_compose_env(outgoing, outgoing_profile)
         await asyncio.sleep(3)  # Allow GPU memory from the failed start to release
+        switch_recovery.now_holds(outgoing)
+        save_state()
         await _start_profile(outgoing, outgoing_profile, plan, compose_env, rolling_back=True)
     except switch_steps._StartFailed as e:
         if e.running:
@@ -1021,8 +1039,12 @@ async def do_switch(profile_name: str):
     state["phase"] = None
     await broadcast_state()
     # The profile to go back to if the new one cannot start. A profile with
-    # nothing running (idle, or nothing recorded) has nothing to restore.
-    outgoing = state["active_profile"] if state["running_services"] else None
+    # nothing running (idle, or nothing recorded) has nothing to restore. With a
+    # mark that was never decided, it is the one that may have containers.
+    left = state["switch_in_progress"]
+    outgoing = (left["holds"] if left
+                else state["active_profile"] if state["running_services"] else None)
+    marked = False      # whether this switch has saved its own mark
     try:
         try:
             profiles = load_profiles()
@@ -1095,6 +1117,8 @@ async def do_switch(profile_name: str):
         switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         switch_outcome.stop_watch()     # its containers go down now
+        switch_recovery.begin(profile_name)
+        marked = True
         failures = await switch_steps.stop_all_services()
         if failures:
             raise switch_steps._SwitchAborted(
@@ -1108,6 +1132,7 @@ async def do_switch(profile_name: str):
         state["active_profile"] = None
         state["running_services"] = []
         state["skipped_services"] = []
+        switch_recovery.now_holds(profile_name)
         save_state()
         await asyncio.sleep(3)  # Allow GPU memory to release
 
@@ -1130,6 +1155,7 @@ async def do_switch(profile_name: str):
 
         _record_running(profile_name, profile, skipped)
         state["last_switched"] = time.time()
+        state["switch_interrupted"] = None
         _set_last_error(None)
         save_state()
         switch_outcome.switched(profile_name, profile, skipped)
@@ -1142,6 +1168,9 @@ async def do_switch(profile_name: str):
         said = str(e).replace(f"; {_SEE_LOG}", "").replace(f" ({_SEE_LOG})", "")
         _set_last_error(f"{said}; {_SEE_LOG}")
         switch_outcome.switch_failed(profile_name, state["last_error"])
+        if marked and state["switch_in_progress"]:
+            state["switch_in_progress"] = None
+            save_state()
     except Exception as e:
         logger.exception("Profile switch failed")
         state["active_profile"] = None
@@ -1151,6 +1180,8 @@ async def do_switch(profile_name: str):
                         f"{state['phase'] or 'preparation'} "
                         f"({switch_steps._error_kind(e)}); {_SEE_LOG}")
         switch_outcome.switch_failed(profile_name, state["last_error"])
+        if marked:
+            state["switch_in_progress"] = None
         save_state()
     finally:
         state["switching"] = False
@@ -1288,6 +1319,9 @@ def get_status():
         "skipped_services": skipped_now(running, now["skipped_services"]),
         "last_error": now["last_error"],
         "last_error_at": now["last_error_at"],
+        # A switch or Stop that a restart cut off, until the next successful switch
+        # or a Stop, else null (api/switch_recovery.py).
+        "switch_interrupted": now["switch_interrupted"],
         "health": switch_outcome.status_health(now["active_profile"]),
         # busy, restart_stops: what else a restart of the manager would cut off.
         **restart_busy.fields(now["rotating"], _maintenance),
@@ -1321,7 +1355,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
         if why:
             raise HTTPException(409, f"Loadout '{profile_name}' cannot be activated: {why}")
         raise HTTPException(404, f"Profile '{profile_name}' not found")
-    if state["switching"] or state["rotating"] or _maintenance:
+    if state["switching"] or state["rotating"] or _maintenance or switch_recovery.checking():
         raise api_errors.busy(_busy_detail())
 
     pending = switch_steps._env_pending_refusal(profiles[profile_name])
@@ -1340,7 +1374,7 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     # the slot with no await in between. What took the slot during that read is
     # the reason to give, not a gate that sees the loadout it is stopping.
     telemetry = await _read_gpu_telemetry(profiles[profile_name])
-    if state["switching"] or state["rotating"] or _maintenance:
+    if state["switching"] or state["rotating"] or _maintenance or switch_recovery.checking():
         raise api_errors.busy(_busy_detail())
     reason = validate_activation(profile_name, profiles, telemetry)
     if reason:
@@ -1393,6 +1427,7 @@ def _claim_stop(keep_resume: bool = False) -> None:
         raise api_errors.busy(_busy_detail().replace("already ", ""))
     if not keep_resume:
         state["last_stopped"] = time.time()
+        state["switch_interrupted"] = None
         save_state()
     _set_last_error(None)
     state["phase"] = "stopping"
@@ -1406,6 +1441,8 @@ async def do_stop() -> None:
     was_active = state["active_profile"]
     try:
         switch_outcome.stop_watch()
+        switch_recovery.begin(None)
+        was_active = state["active_profile"]
         failures = await switch_steps.stop_all_services()
         if failures:
             # Something may still be running: do not claim otherwise.
@@ -1415,11 +1452,14 @@ async def do_stop() -> None:
             state["running_services"] = []
             state["skipped_services"] = []
             _set_last_error(None)
-            save_state()
+        state["switch_in_progress"] = None
+        save_state()
         switch_outcome.stopped(was_active, state["last_error"])
     except Exception as e:
         logger.exception("Stop failed")
         _set_last_error(f"Stop failed: {switch_steps._error_kind(e)}; {_SEE_LOG}")
+        state["switch_in_progress"] = None
+        save_state()
         switch_outcome.stopped(was_active, state["last_error"])
     finally:
         state["switching"] = False
@@ -1607,7 +1647,7 @@ class _AssistantOps:
             why = custom_loadouts.unusable().get(name)
             raise assistant_api.ToolRefused(f"'{name}' cannot be activated: {why}" if why
                                             else f"No loadout named '{name}'")
-        if state["switching"] or state["rotating"] or _maintenance:
+        if state["switching"] or state["rotating"] or _maintenance or switch_recovery.checking():
             raise assistant_api.ToolRefused(_busy_detail())
         # Same gates as confirming will run; refusing now saves the user a click.
         reason = validate_activation(name, profiles, await _read_gpu_telemetry(profiles[name]))
@@ -1888,6 +1928,10 @@ def render_metrics() -> str:
     metric("loadout_manager_up", "1 while the loadout-manager API is serving.", [({}, 1)])
     metric("loadout_switching", "1 while a profile switch is in progress.",
            [({}, 1 if state["switching"] else 0)])
+    metric("loadout_switch_interrupted",
+           "1 from a restart that cut a switch or Stop off until the next successful "
+           "switch or a Stop, else 0.",
+           [({}, 1 if state["switch_interrupted"] else 0)])
     active = state["active_profile"]
     metric("loadout_active_profile_info",
            "The active loadout profile (no series when none is active).",
@@ -2281,8 +2325,10 @@ def _skip_busy_entry(entry: Dict) -> None:
     why = ("another loadout switch or a Stop is in progress" if state["switching"]
            else _busy_detail())
     logger.warning(f"Schedule {entry['id']}: skipping {entry.get('profile')}: {why}")
-    _record_not_started(entry, f"refused: {why}",
-                        "another switch, a Stop or other work on the services was in progress")
+    said = "another switch, a Stop or other work on the services was in progress"
+    if why == switch_recovery.REFUSAL:
+        said = "an interrupted switch was still being checked"
+    _record_not_started(entry, f"refused: {why}", said)
 
 
 async def _run_due_entry(entry: Dict) -> None:
@@ -2297,7 +2343,7 @@ async def _run_due_entry(entry: Dict) -> None:
     telemetry = await _read_gpu_telemetry(profiles[profile])
     # Before the gates: during a Stop they would refuse because of a loadout
     # that is on its way out.
-    if state["switching"] or state["rotating"] or _maintenance:
+    if state["switching"] or state["rotating"] or _maintenance or switch_recovery.checking():
         _skip_busy_entry(entry)
         return
     reason = validate_activation(profile, profiles, telemetry)
@@ -2329,6 +2375,7 @@ async def scheduler_loop() -> None:
             _retry_state_read()
             if _state_not_saved:        # until it works, and never on a poll
                 save_state()
+            await switch_recovery.check()
             readable = _schedule_readable()     # `schedule` is empty until a read succeeds
             now = _schedule_now()
             if readable:    # reports runs missed since the last pass or process
@@ -2440,6 +2487,7 @@ async def _save_wireguard_key():
 @app.on_event("startup")
 async def _start_scheduler():
     global _scheduler_task
+    await switch_recovery.at_start()    # what a switch cut off by a restart left
     await asyncio.to_thread(reconcile_state)
     load_schedule()
     _scheduler_task = asyncio.create_task(scheduler_loop())

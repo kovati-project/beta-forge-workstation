@@ -40,6 +40,7 @@ from . import receiver_mask  # noqa: E402
 from . import yaml_load  # noqa: E402
 from . import operations as operations_api  # noqa: E402  (ALERTMANAGER_CONFIG)
 from . import runtime  # noqa: E402  (list_inspected, shared_client)
+from . import switch_recovery  # noqa: E402
 
 router = APIRouter()
 
@@ -353,6 +354,10 @@ def _gpu_gate(name: str, action: str):
                 detail=f"{name}: its definition in the compose files cannot be read, so whether "
                        f"it uses GPUs cannot be told; see the loadout-manager log")
         return None
+
+    # After a restart cut a switch off, what is recorded is not yet what runs.
+    if action != "stopping" and switch_recovery.checking():
+        raise busy(switch_recovery.REFUSAL)
 
     active = lm.state["active_profile"]
     members = set(((profiles.get(active) or {}).get("services")) or []) if active else set()

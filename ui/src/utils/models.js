@@ -57,7 +57,7 @@ export function cancelQuestion({ repo_id: repo, local_name: name, new_folder: ne
   let message;
   if (newFolder === true) {
     message = `What is downloaded into the folder ${name} is kept, finished files included.${soFar} `
-      + `The unfinished model is listed under ${GO_ON} A cancel before anything is downloaded keeps no folder.`;
+      + `The unfinished model is listed under ${GO_ON} A cancel before anything is downloaded keeps no folder, unless something else was put into it.`;
   } else if (newFolder === false) {
     message = `The folder ${name} was there before this download. It is kept, with what this download has `
       + `written into it.${soFar} ${KEPT_FILES} Once files are being downloaded into the folder, it is listed `

@@ -132,7 +132,7 @@ describe('Resources > Models: Cancel asks first and says what is kept', () => {
     await t.ask();
     expect(message()).toBe('What is downloaded into the folder qwen3-8b is kept, finished files included. '
       + `Downloaded so far: 768.0 MiB. The unfinished model is listed under ${GO_ON} `
-      + 'A cancel before anything is downloaded keeps no folder.');
+      + 'A cancel before anything is downloaded keeps no folder, unless something else was put into it.');
     // Enter on the button that has the focus keeps the download.
     expect(document.activeElement).toBe(within(openDialog()).getByRole('button', { name: 'Keep downloading' }));
     await answer(t.api, 'Keep downloading');
@@ -321,6 +321,11 @@ describe('Resources > Models: what a cancelled download says it left', () => {
     ['a folder that was there', { new_folder: false, unfinished: true, kept_bytes: 2048 * MiB },
       `${CANCELLED}. The folder qwen3-8b (2.0 GiB) is kept as an unfinished model. ${REPLACED} `
       + `It is listed under ${GO_ON}`],
+    ['a new folder kept for files put into it', {
+      unfinished: true, kept_bytes: 0, folder_note: 'The folder qwen3-8b is kept: it holds files that this download did not write',
+    },
+      `${CANCELLED}. The folder qwen3-8b (0 B) is kept as an unfinished model. The folder qwen3-8b is kept: `
+      + `it holds files that this download did not write. It is listed under ${GO_ON}`],
     ['a folder that could not be sized', { unfinished: true, kept_bytes: null },
       `${CANCELLED}. The folder qwen3-8b is kept as an unfinished model. It is listed under ${GO_ON}`],
     ['nothing downloaded', { unfinished: false, kept_bytes: null },

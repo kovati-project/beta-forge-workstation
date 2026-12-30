@@ -83,6 +83,7 @@ export function status({ now = Date.now() } = {}) {
     last_error: null,
     last_error_at: null,
     health: null,
+    switch_interrupted: null,
     env_write_pending: null,
     state_not_saved: null,
     state_not_read: null,

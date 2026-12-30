@@ -50,7 +50,9 @@ function cancelledText(s) {
   if (s.unfinished === true) {
     const size = s.kept_bytes != null ? ` (${formatBytes(s.kept_bytes)})` : '';
     const older = s.new_folder === false ? ` ${KEPT_FILES}` : '';
-    return `${cancelled}. The folder ${s.local_name}${size} is kept as an unfinished model.${older} `
+    // Why a folder this download made is kept though nothing was downloaded.
+    const note = s.folder_note ? ` ${s.folder_note}.` : '';
+    return `${cancelled}. The folder ${s.local_name}${size} is kept as an unfinished model.${older}${note} `
       + `It is listed under ${GO_ON}`;
   }
   if (s.unfinished === false) {
