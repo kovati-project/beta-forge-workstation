@@ -15,7 +15,7 @@ except ImportError:
 
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE (docker/.env, written by the Settings page)
-from .envfile import read_env
+from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .log_limit import warn_env_unreadable
 
@@ -73,11 +73,15 @@ def _langfuse_auth():
     docker/.env is read on every call, so keys saved through the Settings page
     (PATCH /api/config/{key}) take effect without recreating the container. A key
     present in the file wins, even when empty (clearing it in Settings disables
-    traces); a key absent from it falls back to the start-up environment."""
+    traces); a key absent from it falls back to the start-up environment.
+    While the file cannot be read: the start-up keys, else EnvUnreadableError
+    (a 503 that says so, not "not configured")."""
     try:
         file_env = read_env(secrets_api.ENV_FILE)
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
+        if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+            raise EnvUnreadableError() from None
         file_env = {}
     public = _clean(file_env["LANGFUSE_PUBLIC_KEY"]) if "LANGFUSE_PUBLIC_KEY" in file_env \
         else LANGFUSE_PUBLIC_KEY

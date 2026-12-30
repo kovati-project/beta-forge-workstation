@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/useApp';
+import { asSentence } from '../utils/apiErrors';
 
 // The service list as the app's /api/services poll last saw it, for a panel
 // that shows the status of some services (Expose). Reading it from the app
@@ -37,7 +38,7 @@ export function useSharedServices() {
     loading: !servicesLoaded && !servicesError,
     error: servicesLoaded ? null : servicesError,
     staleReason: servicesLoaded && servicesError
-      ? `${servicesError}. Showing the last list received.`
+      ? `${asSentence(servicesError)} Showing the last list received.`
       : null,
     refresh,
     refreshing,

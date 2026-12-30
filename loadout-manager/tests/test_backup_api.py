@@ -415,7 +415,7 @@ async def test_a_run_that_docker_never_starts_ends_and_frees_the_next(api, monke
     gate, stopped = await _start_slow(api, monkeypatch)
     await asyncio.wait_for(api.backup._job_task, 10)
     job = (await api.backup.get_backup_job())["job"]
-    assert job["status"] == "fail" and job["result"].startswith("✗ Docker did not start the backup within")
+    assert job["status"] == "fail" and job["result"].startswith("✗ No sign of life from the backup within")
     assert "may still start by itself" in job["result"]
     assert len(stopped) == 1 and not api.backup._run_lock.locked()
     await api.backup.run_backup_now()           # not refused

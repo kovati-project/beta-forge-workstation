@@ -1053,8 +1053,57 @@ rm -r "$DATA/big"
 sleep 1; stamp
 BACKUP_SH="$REPO/scripts/backup.sh" STUB_VOLUMES="$ALL_VOLUMES" run_backup all
 check "exits 1" [ "$RC" -eq 1 ]
-check "says where it leads" grep -q "checkpoints is a symlink to $DATA/big/runs, which is not there" <<<"$OUT"
+check "says where it leads" grep -q "checkpoints is a symlink to $DATA/big/runs, which is not there or not readable" <<<"$OUT"
 check "manifest FAILED lists both" [ "$(manifest_failed | grep -cxE 'lora-adapters|recent-checkpoints')" -eq 2 ]
+
+echo "backup.sh: a service folder behind a link to nowhere is a failure, and no old run is removed"
+new_env
+OLD="$ROOT/20200101-000000"
+make_old "$OLD"
+mkdir -p "$DATA/openhands-disk/state" "$DATA/minio-disk"
+ln -s "$DATA/minio-disk" "$DATA/minio"
+ln -s "$DATA/openhands-disk" "$DATA/openhands"      # the folder above the source
+ln -s "$DATA/gone" "$DATA/documents"                # no mode archives this one
+stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "links that work: exits 0" [ "$RC" -eq 0 ]
+check "links that work: both are archived" [ -f "$RUN/minio.tar.gz" -a -f "$RUN/openhands-state.tar.gz" ]
+check "links that work: the old run is removed" [ ! -e "$OLD" ]
+check "a broken link that no mode archives is listed" \
+    grep -q "^SKIPPED documents: .*$DATA/documents is a symlink to $DATA/gone, which is not there" "$RUN/MANIFEST.txt"
+make_old "$OLD"
+rm -r "$DATA/openhands-disk" "$DATA/minio-disk"
+sleep 1; stamp
+STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "exits 1" [ "$RC" -eq 1 ]
+check "manifest FAILED lists both" [ "$(manifest_failed | grep -cxE 'minio|openhands-state')" -eq 2 ]
+check "neither is called absent" bash -c '! grep -qE "^SKIPPED (minio|openhands-state):" "$1"' _ "$RUN/MANIFEST.txt"
+check "names the link above the source" \
+    grep -q "openhands-state: $DATA/openhands is a symlink to $DATA/openhands-disk, which" <<<"$OUT"
+check "the old run is kept" [ -d "$OLD" ]
+sleep 1; stamp
+DATA="$DATA/" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
+check "DATA_ROOT with a / at the end: also both" [ "$(manifest_failed | grep -cxE 'minio|openhands-state')" -eq 2 ]
+rm "$DATA/minio" "$DATA/openhands"
+ln -s "$DATA/nowhere" "$DATA/datasets"
+sleep 1; stamp
+STUB_VOLUMES="$ALL_VOLUMES" BACKUP_INCLUDE_DATASETS=true run_backup all
+check "datasets behind a broken link: a failure" [ "$(manifest_failed | grep -cx datasets)" -eq 1 ]
+check "and the old run is kept" [ -d "$OLD" ]
+rm "$DATA/datasets"
+make_repo
+mv "$REPO/docker/.env" "$DATA/env-elsewhere"
+ln -s "$DATA/env-elsewhere" "$REPO/docker/.env"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "docker/.env behind a link that works is copied" grep -q s3cret "$RUN/docker-env"
+make_old "$OLD"
+rm "$DATA/env-elsewhere"
+sleep 1; stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "docker/.env behind a broken link: a failure" [ "$(manifest_failed)" = docker-env ]
+check "the manifest says why there is no copy" grep -q "docker-env FAILED, it is behind a link" "$RUN/MANIFEST.txt"
+check "and the old run is kept" [ -d "$OLD" ]
 
 echo "backup.sh: absent optional sources are SKIPPED"
 new_env

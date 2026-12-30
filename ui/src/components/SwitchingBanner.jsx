@@ -2,6 +2,7 @@ import { useApp } from '../context/useApp';
 import { Unavailable } from './Unavailable';
 import { switchPhaseText } from '../utils/switchPhase';
 import './SwitchingBanner.css';
+import { asSentence } from '../utils/apiErrors';
 
 export function SwitchingBanner() {
   const { state } = useApp();
@@ -23,7 +24,7 @@ export function SwitchingBanner() {
         </div>
 
         {state.statusError && (
-          <Unavailable what="switch progress" reason={`${state.statusError}. This is the last status received.`} />
+          <Unavailable what="switch progress" reason={`${asSentence(state.statusError)} This is the last status received.`} />
         )}
 
         <div className="switching-progress">

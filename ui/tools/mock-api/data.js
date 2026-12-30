@@ -82,6 +82,7 @@ export function status({ now = Date.now() } = {}) {
     skipped_services: [],
     last_error: null,
     last_error_at: null,
+    health: null,
     env_write_pending: null,
     state_not_saved: null,
     state_not_read: null,

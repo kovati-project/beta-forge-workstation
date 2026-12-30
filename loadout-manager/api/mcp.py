@@ -26,6 +26,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .envfile import read_env
+from .errors import env_unreadable
 from .json_depth import TOO_DEEP, too_deep, well_formed
 from .log_limit import warn_env_unreadable
 
@@ -79,6 +80,8 @@ def _auth_token(name: str) -> Tuple[str, str]:
     own = MCP_SERVERS[name]["token_env"]
     try:
         env = read_env(ENV_FILE)
+    except UnicodeError as e:   # a damaged file: the 503 of every route that reads it
+        raise env_unreadable(ENV_FILE, e) from None
     except OSError as e:
         warn_env_unreadable(e)
         env = {}
