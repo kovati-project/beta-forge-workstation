@@ -4,6 +4,7 @@ import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
@@ -99,7 +100,8 @@ export function ConfigSection({ isAppliance }) {
     setError(null);
     setBusy(null);
     try {
-      await updateConfig(key, draft, { affects: entry.affects || [] });
+      // An entry without `affects` may recreate services: not limited (updateConfig).
+      await updateConfig(key, draft, { affects: entry.affects });
       setSaved(key);
       // Not the "Saved" of a row saved since.
       setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
@@ -253,6 +255,9 @@ export function ConfigSection({ isAppliance }) {
                           >
                             {isSaving ? 'Saving...' : 'Save'}
                           </BusyButton>
+                          {/* A save that recreates services (or may: no `affects`) waits for
+                              them, minutes: not limited, so it says when it is slow. */}
+                          <NoAnswerYet waiting={isSaving && !(Array.isArray(entry.affects) && entry.affects.length === 0)} />
                           <button
                             className="cancel-btn"
                             onClick={closeEditor}

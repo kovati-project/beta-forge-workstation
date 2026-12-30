@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Btn } from './Btn';
+import { NoAnswerYet } from './NoAnswerYet';
 import { Tag } from './Tag';
 import { useApp } from '../context/useApp';
 import { mergeGpuIndices } from '../utils/gpus';
@@ -95,7 +96,8 @@ function VramCheck({ profile, gpuMap, hostGpus }) {
 
 // `canEdit` false: the profile may be out of date, and the editor would save its old values back.
 // `busy`: this loadout is the one being switched to. `deleting`: its DELETE is running.
-export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false, deleting = false }) {
+// `asking`: its /activate request has no answer yet.
+export function ProfileCard({ profile, isActive, isIncompatible, onActivate, canEdit = true, onEdit, onDelete, switching, busy = false, deleting = false, asking = false }) {
   const { state } = useApp();
   const off = isActive || isIncompatible || switching;
   // Set by its own switch, cleared when focus leaves: the button must keep the focus
@@ -165,6 +167,7 @@ export function ProfileCard({ profile, isActive, isIncompatible, onActivate, can
       >
         {isActive ? '✓ Active' : 'Activate'}
       </Btn>
+      <NoAnswerYet waiting={asking} />
 
       {profile.custom && (
         <div className="profile-custom-actions">

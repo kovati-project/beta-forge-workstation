@@ -208,6 +208,13 @@ body {
   text-align: center;
 }
 
+/* A long action with no answer yet (NoAnswerYet): it is still waited for. */
+.no-answer-yet {
+  margin: 4px 0;
+  color: var(--amber);
+  font-size: var(--fs-xs);
+}
+
 .warning-banner {
   background-color: var(--amber-a10);
   border: 1px solid var(--amber);

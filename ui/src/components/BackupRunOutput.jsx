@@ -1,5 +1,6 @@
 import { useRunOnScreen } from '../hooks/useBackupRun';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import './BackupRunOutput.css';
 
 // The log and result of a backup run started with useBackupRun: the log streams in
@@ -26,6 +27,8 @@ export function BackupRunOutput({ running, lines, notice }) {
     <div className={shown ? 'backup-run' : 'live-empty'} data-testid={shown ? 'backup-run' : undefined}>
       <LiveStatus className={bannerClass}>{failed ? null : result}</LiveStatus>
       {failed && <div className={bannerClass} role="alert">{result}</div>}
+      {/* the run's stream before its first line */}
+      <NoAnswerYet waiting={running && lines.length === 0} />
       {running ? log : lines.length > 0 && (
         <details className="backup-run-details">
           <summary>Log ({lines.length} lines)</summary>

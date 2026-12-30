@@ -7,6 +7,7 @@ import { BusyButton } from './BusyButton';
 import { Unavailable } from './Unavailable';
 import { RefreshButton } from './RefreshButton';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import { useDialogs } from '../hooks/useDialogs';
 import { useSharedServices } from '../hooks/useSharedServices';
 import { useInFlight } from '../hooks/useInFlight';
@@ -221,12 +222,14 @@ export function MCPServersSection() {
             const optedOut = svc?.disabled_reason;
             const reasonId = optedOut ? `${server.name}-opted-out` : undefined;
             const testResult = testResults[server.name];
+            // its start or stop, sent (after the question to stop)
+            const pending = state.pendingServices[server.name];
             const connStr = getConnectionString(server);
 
             return (
               <div key={server.name} className="mcp-card">
                 <div className="card-header">
-                  <DotStatus status={state.pendingServices[server.name] || (isOn ? svc.status : 'stopped')} />
+                  <DotStatus status={pending || (isOn ? svc.status : 'stopped')} />
                   <span className="card-name">{server.name}</span>
                   <span className="card-port">:{server.port}</span>
                 </div>
@@ -266,7 +269,7 @@ export function MCPServersSection() {
                   <BusyButton
                     className={`toggle-btn ${isOn ? 'active' : ''}`}
                     onClick={() => handleToggle(server.name, isOn ? 'running' : 'stopped')}
-                    busy={toggles.isBusy(server.name) || Boolean(state.pendingServices[server.name])}
+                    busy={toggles.isBusy(server.name) || Boolean(pending)}
                     disabled={Boolean(optedOut && !isOn)}
                     title={isOn ? 'Stop' : optedOut || 'Start'}
                     aria-label={`${server.name} running`}
@@ -275,7 +278,12 @@ export function MCPServersSection() {
                   >
                     {isOn ? '●' : '○'}
                   </BusyButton>
+                  {/* the button is only a dot: the action is said in words */}
+                  {pending && (
+                    <span className="card-busy">{pending === 'stopping' ? 'Stopping…' : 'Starting…'}</span>
+                  )}
                 </div>
+                <NoAnswerYet waiting={pending && toggles.isBusy(server.name)} />
               </div>
             );
           })}

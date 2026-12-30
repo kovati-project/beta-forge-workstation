@@ -17,6 +17,7 @@ import { busyText, errorNotice, noAnswer, noticeKind } from '../../utils/apiErro
 import { getServiceUrl } from '../../utils/serviceRegistry';
 import { LiveStatus } from '../LiveStatus';
 import { BusyButton } from '../BusyButton';
+import { NoAnswerYet } from '../NoAnswerYet';
 
 // The wizard is outside the Shell, so the handoff has its own /status poll (#399);
 // the one in pages/Setup.jsx only feeds the docker/.env banner.
@@ -24,6 +25,7 @@ function LoadoutHandoff({ profile }) {
   const [status, setStatus] = useState(null);
   const [statusError, setStatusError] = useState(null);
   const [starting, setStarting] = useState(false);
+  const [sending, setSending] = useState(false);   // the /activate request, without an answer yet
   const [startError, setStartError] = useState(null);
   const startingRef = useRef(false);   // two clicks in one tick both see old state
   const heading = useRef(null);
@@ -62,7 +64,9 @@ function LoadoutHandoff({ profile }) {
           message: [...warnings.map((w) => `⚠ ${w}.`), stops].filter(Boolean).join('\n\n'),
           confirmLabel: warnings.length > 0 ? 'Switch anyway' : 'Switch',
         }))) return;
+        setSending(true);
         await setupAPI.activateProfile(profile);
+        setSending(false);
       }
       await refresh();
     } catch (err) {
@@ -77,6 +81,7 @@ function LoadoutHandoff({ profile }) {
     } finally {
       startingRef.current = false;
       setStarting(false);
+      setSending(false);
     }
   };
 
@@ -125,6 +130,7 @@ function LoadoutHandoff({ profile }) {
           {starting ? 'Starting…' : `Start ${profile}`}
         </BusyButton>
       )}
+      <NoAnswerYet waiting={sending} />
       <div id="handoff-start-reason">
         <LiveStatus className="step-busy">{whyNot || (canStart ? startError?.busy : null)}</LiveStatus>
       </div>

@@ -23,6 +23,7 @@ import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { PageHeader } from './PageHeader';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import { TabList, TabPanel } from './TabList';
 import './OperationsPanel.css';
 
@@ -461,6 +462,7 @@ export function OperationsPanel() {
           {imageUpdate.running && imageUpdate.log.length > 0 && (
             <p className="restart-progress">{imageUpdate.log[imageUpdate.log.length - 1]}</p>
           )}
+          <NoAnswerYet waiting={imageUpdate.running && !imageUpdate.log?.length} />
         </div>
 
         <div className="maintenance-card">
