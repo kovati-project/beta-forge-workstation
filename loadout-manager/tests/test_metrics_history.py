@@ -203,6 +203,15 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
 
 
+def test_series_beyond_the_limit_are_named(prom):
+    prom.gpus = ["0", "1", "2", "3", "4", "10"]
+    metrics = prom.client.get("/api/metrics/gpu/history").json()["metrics"]
+    assert {tuple(m["not_shown"]) for m in metrics.values()} == {("4", "10")}
+    prom.gpus = ["0", "1", "2", "3"]
+    metrics = prom.client.get("/api/metrics/gpu/history").json()["metrics"]
+    assert all(m["not_shown"] == [] for m in metrics.values())
+
+
 def test_gpu_label_with_a_trailing_newline_is_not_an_index():
     # MAX_SERIES would hide an extra series in a response, so check the label filter.
     from api import metrics_history as history_mod
@@ -247,6 +256,53 @@ def test_partial_data_is_available_with_empty_series_for_the_gap(prom):
     assert len(body["metrics"]["power"]["series"]) == 4
 
 
+def _fail_only(prom, needle, how):
+    """`how(request)` answers the queries that contain `needle`."""
+    real = prom.handler
+
+    async def handler(request):
+        if needle in str(request.url):
+            answer = how(request)
+            return await answer if hasattr(answer, "__await__") else answer
+        return real(request)
+    prom.handler = handler
+
+
+def _raise(error):
+    raise error
+
+
+async def _hang(_request):
+    import asyncio
+    await asyncio.sleep(5)
+
+
+@pytest.mark.parametrize("how,reason", [
+    (lambda r: httpx.Response(422, json={"status": "error", "errorType": "execution"}),
+     "Prometheus query failed (execution)"),
+    (lambda r: httpx.Response(503, text="<html>"), "Prometheus returned HTTP 503"),
+    (lambda r: _raise(httpx.ConnectError("prom.internal")), "Prometheus is unreachable (ConnectError)"),
+    (lambda r: _raise(RuntimeError("prom.internal")), "Prometheus query failed (RuntimeError)"),
+    (_hang, "Prometheus timed out"),
+])
+def test_one_failed_query_leaves_the_other_graphs(prom, monkeypatch, how, reason):
+    monkeypatch.setattr(prom.module, "REQUEST_TIMEOUT_S", 1.0)
+    _fail_only(prom, "GPU_TEMP", how)
+    r = prom.client.get("/api/metrics/gpu/history")
+    assert r.status_code == 200, r.text
+    metrics = r.json()["metrics"]
+    assert metrics["temperature"]["error"] == reason and metrics["temperature"]["series"] == {}
+    assert [t["value"] for t in metrics["temperature"]["thresholds"]] == [83, 90]
+    for name in ("utilization", "vram_used", "power"):
+        assert metrics[name]["error"] is None and len(metrics[name]["series"]) == 4, name
+
+
+def test_a_failed_query_with_nothing_else_to_show_gives_its_reason(prom):
+    prom.empty = {"DCGM_FI_DEV_FB_USED", "GPU_UTIL", "POWER_USAGE"}
+    _fail_only(prom, "GPU_TEMP", lambda r: httpx.Response(500, text="x"))
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus returned HTTP 500"
+
+
 def test_a_gpu_that_is_missing_stays_missing(prom):
     prom.gpus = ["0", "3"]
     series = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["power"]["series"]
@@ -271,6 +327,13 @@ def test_prometheus_unreachable(prom, path):
     prom.fail = httpx.ConnectError("name resolution failed")
     r = prom.client.get(path + "?range=4h")
     assert "unreachable" in _unavailable(r)
+
+
+def test_no_http_client_is_a_503(prom, monkeypatch):
+    def broken(**_kwargs):
+        raise ValueError("bad proxy address")
+    monkeypatch.setattr(httpx, "AsyncClient", broken)
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus query failed (ValueError)"
 
 
 def test_prometheus_timeout(prom):
