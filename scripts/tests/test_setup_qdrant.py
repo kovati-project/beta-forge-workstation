@@ -97,6 +97,12 @@ class SetupQdrant(unittest.TestCase):
             rc = setup_qdrant.main(["--url", self.url, "--wait", "0", *args])
         return rc, out.getvalue(), err.getvalue()
 
+    def assert_another_server(self, err):
+        self.assertIn("was not Qdrant's", err)
+        self.assertIn("check the URL", err)
+        self.assertNotIn("stopped answering", err)
+        self.assertNotIn("docker logs", err)
+
     def test_creates_what_is_missing(self):
         self.sizes["code"] = 768
         rc, out, err = self.run_script()
@@ -264,6 +270,7 @@ class SetupQdrant(unittest.TestCase):
                 rc, out, err = self.run_script()
                 self.assertEqual(rc, 3, out)
                 self.assertIn("doesn't look like Qdrant", err)
+                self.assert_another_server(err)
                 self.assertNotIn(" code", out)
                 self.assertNotIn("OK", out)
 
@@ -283,7 +290,7 @@ class SetupQdrant(unittest.TestCase):
                 ("drop", "closed connection", start), ("cut", "IncompleteRead", start),
                 (503, "HTTP 503", start), (b"<html>", "not JSON", check),
                 (b"", "not a JSON object", check), (b"[1]", "not a JSON object", check),
-                (404, "HTTP 404", check), (401, "HTTP 401", check), ("not http", "SSH-2.0", check)):
+                (404, "HTTP 404", check), ("not http", "SSH-2.0", check)):
             with self.subTest(trouble):
                 self.trouble["GET /collections"] = trouble
                 rc, _, err = self.run_script()
@@ -292,6 +299,21 @@ class SetupQdrant(unittest.TestCase):
                 self.assertIn(reason, err)
                 self.assertIn(advice, err)
                 self.assertNotIn(check if advice == start else start, err)
+
+    def test_no_access_from_the_start_is_status_3_and_names_the_api_key(self):
+        for status in (401, 403):
+            for args in ((), ("--check",)):
+                with self.subTest(status=status, args=args):
+                    self.trouble["GET /collections"] = status
+                    self.calls = []
+                    rc, _, err = self.run_script(*args)
+                    self.assertEqual(rc, 3)
+                    self.assertIn(f"no access to Qdrant at {self.url}: HTTP {status}", err)
+                    self.assertIn("it wants an API key", err)
+                    self.assertIn("If it is another server, check the URL", err)
+                    self.assertNotIn("not reachable", err)
+                    self.assertNotIn("Start it with", err)
+                    self.assertEqual(set(self.calls), {"GET /collections"})
 
     def test_an_unusable_url_is_a_usage_error_without_waiting(self):
         for url in ("http://127.0.0.1:abc", "http://a b/", "http://[::1", "localhost:6333", ""):
@@ -309,14 +331,19 @@ class SetupQdrant(unittest.TestCase):
 
     def test_going_away_on_the_way_is_status_3(self):
         for call in ("GET /collections/code", "PUT /collections/code"):
-            for trouble in ("drop", "cut", b"<html>", b"", b"[1]"):
+            for trouble in ("drop", "cut", b"<html>", b"", b"[1]", "not http"):
                 with self.subTest(call=call, trouble=trouble):
                     self.sizes, self.calls = {}, []
                     self.trouble = {call: trouble}
                     rc, out, err = self.run_script()
                     self.assertEqual(rc, 3)
                     self.assertIn("created  documents", out)
-                    self.assertIn("stopped answering", err)
+                    if trouble in ("drop", "cut"):
+                        self.assertIn("stopped answering", err)
+                        self.assertIn("docker logs qdrant", err)
+                        self.assertNotIn("check the URL", err)
+                    else:
+                        self.assert_another_server(err)
                     self.assertNotIn("OK", out)
                     self.assertEqual(self.calls[-1], call)      # and stops there
 
