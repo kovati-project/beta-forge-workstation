@@ -515,6 +515,14 @@ db deploy-phase09.sh STUB_HAVE=postgres
 check "phase09, only qdrant missing: postgres is kept"      has_up storage '-d --no-recreate --no-deps postgres'
 check "...qdrant is created"                                has_up storage '-d --no-recreate qdrant'
 
+# a collection that does not match stays so however often the setup is run
+echo 'raise SystemExit(1)' > "$REPO/scripts/setup-qdrant.py"
+db deploy-phase09.sh
+check "phase09, collection setup fails: exits 1"            rc_is 1
+check "...and points at what was reported"                  says 'fix what is reported above, then run this phase again'
+check "...not at running the setup again as it is"          lacks 're-run: python3 scripts/setup-qdrant.py'
+: > "$REPO/scripts/setup-qdrant.py"
+
 db deploy-phase09.sh DISABLED_SERVICES=langfuse
 check "phase09, langfuse opted out: exits 0"                rc_is 0
 check "...it is not started"                                log_lacks 'compose .* up .*langfuse'
