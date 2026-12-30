@@ -1,7 +1,8 @@
 #!/bin/bash
 [ -n "${BASH_VERSION:-}" ] || { echo "ERROR: this script needs bash - run: bash $0" >&2; exit 1; }
 # Phase 11 validation: Verify code generation stack deployment
-# Checks: OpenHands, vLLM (Qwen3.8-27B + embeddings), configuration
+# Checks: OpenHands, vLLM (Qwen3.8-27B + embeddings), the active chat model,
+# configuration
 
 set -eu
 
@@ -10,19 +11,30 @@ usage() {
 Usage: bash scripts/validate-phase11.sh [-h|--help]
 
 Checks Phase 11: the coding model (vllm-4gpu) and the embeddings (vllm-embed),
-OpenHands, the OpenHands overseer when docker/.env has OVERSEER_API_TOKEN, the
-compose and editor config files and the directories. Changes nothing.
-When the server lists qwen3.8-27b, it is sent one completion request: no answer
-in 60 s, an HTTP error or an answer that is not a completion is a failed check,
-a completion without the expected "return" (an empty one too) a warning.
+the active loadout's chat model, OpenHands, the OpenHands overseer when
+docker/.env has OVERSEER_API_TOKEN, the compose and editor config files and the
+directories. Changes nothing.
 vllm-4gpu and vllm-embed are checked when the active loadout has them; also when
-the Loadout Manager does not say what should run (vllm-4gpu then not while pair A
-runs). During a loadout switch the check fails: run it again.
+the Loadout Manager does not say what should run (vllm-4gpu then not while
+another chat model runs). During a loadout switch the check fails: run it again.
+
+Completions: when vllm-4gpu lists qwen3.8-27b, it is sent one request. The
+active loadout's chat model is sent one through the stable address (model
+kovati-chat, docs/runbooks/stable-llm-endpoint.md), from inside the
+loadout-manager container, with LLM_PROXY_API_KEY from docker/.env when set.
+No answer in 60 s, an HTTP error or an answer that is not a completion is a
+failed check, a completion without the expected "return" (an empty one too) a
+warning. It also fails when the model is not ready, when the stable address
+cannot be asked (key refused, no container), and when the Loadout Manager does
+not answer and no chat model was checked directly, or a chat server other than
+vllm-4gpu runs outside any loadout. Not asked: a loadout without a chat model, or one on
+vllm-4gpu after that server failed.
 
 Environment:
   DISABLED_SERVICES  with openhands in it, the overseer is not checked, nor is
-                     OpenHands unless its container is running (default: the
-                     value in docker/.env)
+                     OpenHands unless its container is running. A vLLM chat
+                     server in it is still asked while it runs, through the
+                     stable address (default: the value in docker/.env)
 
 Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
 check failed, 2 a bad argument.
@@ -70,14 +82,20 @@ LOADOUT_RC=0
 loadout_read_scope || LOADOUT_RC=$?
 CHECK_4GPU=0
 CHECK_EMBED=0
+OTHER_CHAT=""   # a chat server that runs while nothing says what should
 if (( LOADOUT_RC == 2 )); then
     check_fail "vLLM not checked: a loadout switch is in progress, run this again"
 else
     (( LOADOUT_RC == 0 )) || echo "-  $LOADOUT_WHY: checking vllm-4gpu and vllm-embed"
+    # Every other vLLM chat server takes GPUs that vllm-4gpu needs all of.
+    if (( LOADOUT_RC == 1 )) && ! container_running vllm-4gpu; then
+        OTHER_CHAT=$(docker ps --format '{{.Names}}' 2>/dev/null \
+            | grep '^vllm-' | grep -vx -e vllm-4gpu -e vllm-embed | head -n 1)
+    fi
     if (( LOADOUT_RC == 0 )) && ! loadout_expects vllm-4gpu; then
         echo "-  vllm-4gpu not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
-    elif (( LOADOUT_RC == 1 )) && container_running vllm-pair-a && ! container_running vllm-4gpu; then
-        echo "-  vllm-4gpu not checked: vLLM pair A is using its GPUs"
+    elif [[ -n "$OTHER_CHAT" ]]; then
+        echo "-  vllm-4gpu not checked: $OTHER_CHAT is using its GPUs"
     else
         CHECK_4GPU=1
     fi
@@ -167,46 +185,175 @@ for dir in /data/openhands /data/code-cache; do
     fi
 done
 
-# 8. Fill-in-the-middle completion (Continue tab autocomplete path). The name is
-# the one compose serves and the editor configs ask for. Not asked when check 1
-# did not find it listed: that has failed already, and a request would report the
-# same fault again.
+# 8. One small completion from vllm-4gpu itself, and one from the active loadout's
+# chat model through the stable address. Both answers are read the same way.
+
+# read_completion: ASK_RC (curl's exit status) and ASK_OUT (the answer, then a
+# line with the HTTP code and, from the stable address, the server that answered)
+# -> ASK_CODE, ASK_UPSTREAM, ASK_ANSWER, ASK_KIND and ASK_FAULT.
+read_completion() {
+    local last=${ASK_OUT##*$'\n'}
+    ASK_CODE=${last%% *}
+    ASK_UPSTREAM=""
+    [[ "$last" != *" "* ]] || ASK_UPSTREAM=${last#* }
+    [[ "$ASK_UPSTREAM" =~ ^[a-z0-9-]+$ ]] || ASK_UPSTREAM=""
+    ASK_ANSWER=${ASK_OUT%$'\n'*}
+    # "return" or "other" for a completion (an empty text is one: the model may
+    # end at once), empty for anything else. The answer must be read as JSON: an
+    # error page can contain "return" too.
+    ASK_KIND=$(jq -r '.choices[0].text | strings
+        | if contains("return") then "return" else "other" end' <<< "$ASK_ANSWER" 2>/dev/null) || ASK_KIND=""
+    ASK_FAULT=""
+    if (( ASK_RC == 28 )); then
+        ASK_FAULT="no answer within 60 s"
+    elif (( ASK_RC != 0 )); then
+        ASK_FAULT="the request failed or the answer broke off (curl exit $ASK_RC, HTTP $ASK_CODE)"
+    elif [[ "$ASK_CODE" != 200 ]]; then
+        ASK_FAULT="HTTP $ASK_CODE"
+    elif [[ -z "$ASK_ANSWER" ]]; then
+        ASK_FAULT="an empty answer (HTTP 200)"
+    fi
+}
+
+# completion_verdict <what works> <request> <what to try> <next step>: the check for
+# the answer read_completion took apart. COMPLETED=1 when the server completed.
+completion_verdict() {
+    COMPLETED=0
+    if [[ -z "$ASK_FAULT" ]] && ! command -v jq > /dev/null; then
+        check_fail "$2 not checked: jq is not installed (sudo apt install jq)"
+    elif [[ -z "$ASK_FAULT" && "$ASK_KIND" == return ]]; then
+        check_pass "$1"
+        COMPLETED=1
+    elif [[ -z "$ASK_FAULT" && "$ASK_KIND" == other ]]; then
+        # The server works; what a model writes is not for this script to judge,
+        # and the large and pair slots can hold other ones.
+        check_warn "$1, but without the expected \"return\": $3"
+        COMPLETED=1
+    else
+        check_fail "$2 failed: ${ASK_FAULT:-the answer is not a completion (no text in choices[0])} (check: $4)"
+    fi
+}
+
+# Fill-in-the-middle (Continue tab autocomplete path). The name is the one compose
+# serves and the editor configs ask for. Not asked when check 1 did not find it
+# listed: that has failed already, and a request would report the same fault again.
+COMPLETED=0
 if (( CHECK_4GPU && ! CODER_LISTED )); then
     echo "-  vllm-4gpu completion not tried: qwen3.8-27b is not listed on :8002 (check: docker logs --tail 50 vllm-4gpu)"
 elif (( CHECK_4GPU )); then
     FIM_BODY='{"model": "qwen3.8-27b", "prompt": "<|fim_prefix|>def add(a, b):\n    <|fim_suffix|>\n<|fim_middle|>", "max_tokens": 16, "temperature": 0}'
     # No -f: the HTTP code is read from the last line, after the answer.
-    FIM_RC=0
+    ASK_RC=0
     # The group's 2>/dev/null hides bash's own warning about a NUL byte in the answer.
-    { FIM_OUT=$(curl -s --max-time 60 -w '\n%{http_code}' -X POST http://localhost:8002/v1/completions \
-        -H "Content-Type: application/json" -d "$FIM_BODY") || FIM_RC=$?; } 2>/dev/null
-    FIM_CODE=${FIM_OUT##*$'\n'}
-    FIM_ANSWER=${FIM_OUT%$'\n'*}
-    # "return" or "other" for a completion (an empty text is one: the model may
-    # end at once), empty for anything else. The answer must be read as JSON: an
-    # error page can contain "return" too.
-    FIM_KIND=$(jq -r '.choices[0].text | strings
-        | if contains("return") then "return" else "other" end' <<< "$FIM_ANSWER" 2>/dev/null) || FIM_KIND=""
-    FIM_FAULT=""
-    if (( FIM_RC == 28 )); then
-        FIM_FAULT="no answer within 60 s"
-    elif (( FIM_RC != 0 )); then
-        FIM_FAULT="the request failed or the answer broke off (curl exit $FIM_RC, HTTP $FIM_CODE)"
-    elif [[ "$FIM_CODE" != 200 ]]; then
-        FIM_FAULT="HTTP $FIM_CODE"
-    elif [[ -z "$FIM_ANSWER" ]]; then
-        FIM_FAULT="an empty answer (HTTP 200)"
-    fi
-    if [[ -z "$FIM_FAULT" ]] && ! command -v jq > /dev/null; then
-        check_fail "vllm-4gpu completion not checked: jq is not installed (sudo apt install jq)"
-    elif [[ -z "$FIM_FAULT" && "$FIM_KIND" == return ]]; then
-        check_pass "vllm-4gpu completes fill-in-the-middle requests"
-    elif [[ -z "$FIM_FAULT" && "$FIM_KIND" == other ]]; then
-        # The server works; what a model writes is not for this script to judge,
-        # and the large slot can hold another one.
-        check_warn "vllm-4gpu completes fill-in-the-middle requests, but without the expected \"return\": try tab autocomplete"
+    { ASK_OUT=$(curl -s --max-time 60 -w '\n%{http_code}' -X POST http://localhost:8002/v1/completions \
+        -H "Content-Type: application/json" -d "$FIM_BODY") || ASK_RC=$?; } 2>/dev/null
+    read_completion
+    completion_verdict "vllm-4gpu completes fill-in-the-middle requests" \
+        "vllm-4gpu fill-in-the-middle completion" "try tab autocomplete" "docker logs --tail 50 vllm-4gpu"
+fi
+
+# The stable address (#290) is what OpenHands, n8n, Dify and, behind Caddy, the
+# editors use. It sends kovati-chat to the first vLLM service of the loadout
+# besides the embedder (api/llm_proxy.py).
+CHAT_EXPECTED=""
+if (( LOADOUT_RC == 0 )); then
+    CHAT_EXPECTED=$(sed -n 's/^loadout_service_expected{.*service="\(vllm-[^"]*\)".*/\1/p' <<< "$LOADOUT_METRICS" \
+        | grep -vx vllm-embed | head -n 1)
+fi
+# A chat server in DISABLED_SERVICES is not among the expected ones, but while it
+# runs the stable address can still go to it.
+DISABLED_CHAT=""
+for name in $(docker ps --format '{{.Names}}' 2>/dev/null | grep '^vllm-' | grep -vx vllm-embed); do
+    if service_disabled "$name"; then DISABLED_CHAT=$name; fi
+done
+if (( LOADOUT_RC == 2 )); then
+    :   # said above
+elif ! grep -q '^loadout_switching ' <<< "$LOADOUT_METRICS"; then
+    MANAGER_DOWN="the Loadout Manager did not answer, so the stable address is down too (check: docker logs --tail 50 loadout-manager)"
+    if (( CHECK_4GPU )); then
+        check_warn "kovati-chat not asked: $MANAGER_DOWN"
     else
-        check_fail "vllm-4gpu fill-in-the-middle completion failed: ${FIM_FAULT:-the answer is not a completion (no text in choices[0])} (check: docker logs --tail 50 vllm-4gpu)"
+        check_fail "Chat model not checked: $MANAGER_DOWN"
+    fi
+elif [[ -z "$LOADOUT_PROFILE" ]]; then
+    if [[ -n "$OTHER_CHAT" ]]; then
+        check_fail "Chat model not checked: $OTHER_CHAT runs, but no loadout is active, so the stable address has no model (activate a loadout in the Loadout Manager, or run: docker stop $OTHER_CHAT)"
+    else
+        echo "-  kovati-chat not asked: no loadout is active, so it has no model"
+    fi
+elif (( LOADOUT_RC == 0 )) && [[ -z "$CHAT_EXPECTED$DISABLED_CHAT" ]]; then
+    echo "-  kovati-chat not asked: the active loadout '$LOADOUT_PROFILE' has no chat model"
+elif (( CHECK_4GPU && ! COMPLETED )) && [[ "${CHAT_EXPECTED:-vllm-4gpu}" == vllm-4gpu ]]; then
+    echo "-  kovati-chat not asked: it goes to vllm-4gpu, which has failed above"
+elif (( ! DOCKER_ANSWERS )); then
+    check_fail "kovati-chat not checked: cannot query docker (run: docker ps)"
+elif ! container_running loadout-manager; then
+    check_fail "kovati-chat not checked: the loadout-manager container is not running (check: docker ps -a)"
+else
+    # Port 8801 is not published: the request is made in the manager's container.
+    # The key goes to curl as a config line on stdin (-K -), never on a command
+    # line, where `ps` would show it (as healthcheck.sh does).
+    LLM_KEY=$(env_file_value "$REPO_ROOT/docker/.env" LLM_PROXY_API_KEY 2>/dev/null) || LLM_KEY=""
+    AUTH_CFG=""
+    if [[ -n "$LLM_KEY" ]]; then
+        AUTH_CFG=${LLM_KEY//\\/\\\\}
+        AUTH_CFG=${AUTH_CFG//\"/\\\"}
+        AUTH_CFG="header = \"Authorization: Bearer $AUTH_CFG\""
+    fi
+    CHAT_BODY='{"model": "kovati-chat", "prompt": "def add(a, b):\n    ", "max_tokens": 16, "temperature": 0}'
+    # A hung Docker must not hold the script. This call needs more than curl's 60 s,
+    # so not the 30 s of lib/docker-limit.sh. --foreground: docker stays in the
+    # script's process group, so Ctrl-C ends it at once.
+    CHAT_EXEC_LIMIT=75
+    ASK_RC=0
+    began=$SECONDS
+    { ASK_OUT=$(printf '%s\n' "$AUTH_CFG" | timeout --foreground -k 5 "$CHAT_EXEC_LIMIT" \
+        docker exec -i loadout-manager curl -s --max-time 60 --noproxy '*' -K - \
+        -w '\n%{http_code} %header{x-kovati-upstream}' -X POST http://127.0.0.1:8801/v1/completions \
+        -H "Content-Type: application/json" -d "$CHAT_BODY") || ASK_RC=$?; } 2>/dev/null
+    read_completion
+    # The proxy's own errors say which of its cases this is.
+    ERROR_CODE=$(jq -r '.error.code | strings' <<< "$ASK_ANSWER" 2>/dev/null) || ERROR_CODE=""
+    NAMED=$ASK_UPSTREAM   # the server the answer is about, if known
+    # Without the proxy's header (no answer, its own errors) and with a switched-off
+    # server running beside the expected one, it is not known which was asked.
+    [[ -n "$NAMED" || ( -n "$CHAT_EXPECTED" && -n "$DISABLED_CHAT" ) ]] \
+        || NAMED=${CHAT_EXPECTED:-$DISABLED_CHAT}
+    LOGS="docker logs --tail 50 ${NAMED:-loadout-manager}"
+    (( ASK_RC != 7 )) || LOGS="docker logs --tail 50 loadout-manager"   # nothing listens
+    # 124 and 137 can also come from inside the container: only after the limit.
+    if (( (ASK_RC == 124 || ASK_RC == 137) && SECONDS - began >= CHAT_EXEC_LIMIT - 1 )); then
+        check_fail "kovati-chat not checked: Docker gave no answer in $CHAT_EXEC_LIMIT s (run: docker ps)"
+    elif [[ ! "$ASK_CODE" =~ ^[0-9]{3}$ ]]; then
+        if [[ "$(docker inspect -f '{{.State.Status}}' loadout-manager 2>/dev/null)" == restarting ]]; then
+            check_fail "kovati-chat not checked: the loadout-manager container is restarting (check: docker logs --tail 50 loadout-manager)"
+        else
+            check_fail "kovati-chat not checked: curl could not be run in the loadout-manager container (exit $ASK_RC; run: docker exec loadout-manager sh -c 'command -v curl')"
+        fi
+    elif [[ "$ASK_CODE" == 401 || "$ASK_CODE" == 403 ]]; then
+        KEY_HINT="loadout-manager may read LLM_PROXY_API_KEY in docker/.env differently (use a key without \$ or \\), or still have an older one (recreate it: docker compose -f docker/compose.loadout.yml up -d --no-build --force-recreate loadout-manager)"
+        [[ ! -f "$REPO_ROOT/docker/.env" || -r "$REPO_ROOT/docker/.env" ]] \
+            || KEY_HINT="docker/.env is not readable by $(id -un), so no key was sent"
+        check_fail "kovati-chat not checked: the stable address refused the request for want of its key (HTTP $ASK_CODE; $KEY_HINT)"
+    elif [[ "$ERROR_CODE" == access_settings_unavailable ]]; then
+        check_fail "kovati-chat not checked: loadout-manager cannot read docker/.env (HTTP $ASK_CODE; check: docker logs --tail 50 loadout-manager)"
+    elif [[ "$ERROR_CODE" == loadout_switching ]]; then
+        check_fail "kovati-chat not checked: a loadout switch is in progress, run this again"
+    elif [[ "$ERROR_CODE" == no_active_model && -z "$CHAT_EXPECTED" && -n "$OTHER_CHAT" ]]; then
+        check_fail "Chat model not checked: $OTHER_CHAT runs, but the stable address serves no chat model for loadout '$LOADOUT_PROFILE' (activate a loadout in the Loadout Manager, or run: docker stop $OTHER_CHAT)"
+    elif [[ "$ERROR_CODE" == no_active_model && -z "$CHAT_EXPECTED" ]]; then
+        check_warn "Chat model not checked: the stable address serves no chat model for loadout '$LOADOUT_PROFILE'"
+    elif [[ "$ERROR_CODE" == no_active_model ]]; then
+        check_fail "kovati-chat has no model, although loadout '$LOADOUT_PROFILE' has $CHAT_EXPECTED (HTTP $ASK_CODE no_active_model; check: docker ps -a, $LOGS)"
+    elif [[ "$ERROR_CODE" == model_not_ready ]]; then
+        check_fail "kovati-chat: ${NAMED:-the model server} is not answering (HTTP $ASK_CODE model_not_ready). A model takes minutes to load after a switch: run this again later (check: $LOGS)"
+    elif [[ -n "$CHAT_EXPECTED" && -n "$ASK_UPSTREAM" && "$ASK_UPSTREAM" != "$CHAT_EXPECTED" ]] \
+            && ! service_disabled "$ASK_UPSTREAM"; then
+        check_fail "kovati-chat went to $ASK_UPSTREAM, not to $CHAT_EXPECTED, the chat server of loadout '$LOADOUT_PROFILE' (check: docker ps -a, docker logs --tail 50 $CHAT_EXPECTED)"
+    else
+        VIA="the stable address${NAMED:+ ($NAMED)}"
+        completion_verdict "kovati-chat completes through $VIA" \
+            "kovati-chat completion through $VIA" "try a chat request" "$LOGS"
     fi
 fi
 
