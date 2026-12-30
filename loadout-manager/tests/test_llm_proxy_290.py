@@ -240,6 +240,59 @@ def test_503_while_vllm_is_still_loading_the_model(proxy):
     _assert_openai_error(_chat(proxy, model="no-such"), 503, "model_not_ready")
 
 
+def _503s(proxy):
+    """{kind: the 503 answer} for every 503 the proxy itself gives on a chat request."""
+    out = {}
+
+    def ask(kind, model="kovati-chat"):
+        llm_proxy._models_cache.clear()
+        r = _chat(proxy, model=model)
+        assert r.status_code == 503, (kind, r.text)
+        out[kind] = r
+
+    state = dict(proxy.host.state)
+    proxy.host.state["switching"] = True
+    ask("switching")
+    proxy.host.state.update(state, active_profile=None, running_services=[])
+    ask("no loadout")
+    proxy.host.state.update(state, active_profile="training-lora-text", running_services=["axolotl"])
+    ask("no chat model")
+    proxy.host.state.update(state)
+    proxy.vllm.down.add("vllm-4gpu")
+    ask("primary loading")
+    proxy.vllm.down = {"vllm-embed"}
+    ask("named model, a server loading", model="no-such")
+    proxy.vllm.down = set()
+    proxy.vllm.raise_on_send = httpx.ConnectError("refused")
+    ask("server not listening")
+    return out
+
+
+def test_only_the_503s_that_waiting_ends_have_retry_after(proxy):
+    """openai-python and the tools on it honour Retry-After (up to 60 s) on each of
+    their retries: a 503 that needs a person must not have it, or the caller waits
+    a minute for an error it could have had at once (llm-proxy-run L2)."""
+    seen = {kind: (r.json()["error"]["code"], r.headers.get("retry-after"),
+                   r.headers.get("x-should-retry"))
+            for kind, r in _503s(proxy).items()}
+    assert seen == {
+        "switching": ("loadout_switching", "30", None),
+        "no loadout": ("no_active_model", None, "false"),
+        "no chat model": ("no_active_model", None, "false"),
+        "primary loading": ("model_not_ready", "30", None),
+        "named model, a server loading": ("model_not_ready", "30", None),
+        "server not listening": ("model_not_ready", "30", None),
+    }
+
+
+@pytest.mark.parametrize("path", ["/v1/models", "/v1/models/kovati-chat"])
+def test_no_retry_after_for_the_model_list_without_a_loadout(proxy, path):
+    proxy.host.state.update(active_profile=None, running_services=[])
+    r = proxy.client.get(path)
+    _assert_openai_error(r, 503, "no_active_model")
+    assert "retry-after" not in r.headers and r.headers["x-should-retry"] == "false"
+
+
 def test_the_proxy_never_starts_anything(proxy):
     """GPU rule: with nothing active it answers 503 and touches no Docker or
     loadout code (the stand-in host has no such methods to call)."""
