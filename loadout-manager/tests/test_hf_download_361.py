@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import threading
 import types
 from pathlib import Path
@@ -2170,12 +2171,19 @@ def test_a_cancel_ends_the_worker_s_listing_at_once(dl, monkeypatch, stand_in):
 def test_a_cancel_ends_a_transfer_stalled_mid_file_at_once(tmp_path, stand_in):
     stand_in(stall_after=300)
     cancel, seen = threading.Event(), []
+    before = set(threading.enumerate())
     with hf_download.client(None) as http:
         t = _in_thread(lambda: hf_download.fetch_file(http, REPO, _remote()[1], tmp_path,
                                                       cancel, seen.append))
         _wait_for(lambda: seen and seen[-1] == 300)
         cancel.set()
         assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+        # The request's own thread is not left blocked on the socket either: the
+        # socket is shut down. (Windows does not end a blocked read that way;
+        # the manager runs on Linux.)
+        if sys.platform != "win32":
+            _wait_for(lambda: not [x for x in threading.enumerate()
+                                   if x.name == "hf-request" and x not in before], 2)
     assert (tmp_path / "model.safetensors.incomplete").read_bytes() == WEIGHTS[:300]
     assert not (tmp_path / "model.safetensors").exists()
 
@@ -2257,13 +2265,20 @@ def test_a_network_error_after_a_cancel_is_a_cancel(tmp_path):
 
 # F7: a refused or failed listing is a refusal, before the start
 
-@pytest.mark.parametrize("code,status,says", [
-    (401, 404, "refused access (HTTP 401)"),
-    (404, 404, f"Hugging Face has no repo {REPO} (HTTP 404); check the name"),
-    (429, 503, "too many requests (HTTP 429); wait a few minutes"),
-    (500, 502, f"could not list the files of {REPO} (HTTP 500); try again later"),
+@pytest.fixture
+def no_retry_wait(monkeypatch):
+    monkeypatch.setattr(hf_download, "LIST_RETRY_DELAYS", (0.0, 0.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize("code,status,says,tries", [
+    (401, 404, "refused access (HTTP 401)", 1),
+    (403, 404, "refused access (HTTP 403)", 1),
+    (404, 404, f"Hugging Face has no repo {REPO} (HTTP 404); check the name", 1),
+    (429, 503, "too many requests (HTTP 429); wait a few minutes", 5),
+    (500, 502, f"could not list the files of {REPO} (HTTP 500); try again later", 5),
 ])
-def test_a_refused_listing_refuses_the_start(dl, monkeypatch, code, status, says):
+def test_a_refused_listing_refuses_the_start(dl, monkeypatch, no_retry_wait,
+                                             code, status, says, tries):
     asked = []
     monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
     _list_hub(monkeypatch, lambda request: asked.append(request) or httpx.Response(code))
@@ -2272,9 +2287,91 @@ def test_a_refused_listing_refuses_the_start(dl, monkeypatch, code, status, says
     assert says in r.json()["detail"]["message"]
     assert "could not be determined" not in r.text
     assert dl.started == [] and _status(dl) == {} and list(dl.vllm.iterdir()) == []
-    assert len(asked) == 1                                  # the Hub is asked once
+    # 429 and 5xx are asked again a few times; nothing else, and no second listing.
+    assert len(asked) == tries
     assert "refused" in dl.activity.activity_log[0]["detail"]
     assert dl.models._starting is None
+
+
+def _fails_then_lists(answers):
+    """A tree listing that answers ``answers`` in turn (a status, or an
+    exception to raise), then the repo's files."""
+    asked = []
+
+    def tree(request):
+        asked.append(request)
+        if len(asked) <= len(answers):
+            answer = answers[len(asked) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return httpx.Response(200, json=_tree_json(_entries_of(FILES)))
+    return tree, asked
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(502), httpx.Response(429), httpx.Response(503),
+    httpx.RemoteProtocolError("dropped"), httpx.ConnectError("no route"),
+], ids=["502", "429", "503", "dropped", "no-connection"])
+def test_one_failed_listing_is_asked_again_and_the_download_starts(dl, monkeypatch,
+                                                                   no_retry_wait, answer):
+    tree, asked = _fails_then_lists([answer])
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    _list_hub(monkeypatch, tree)
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [] and len(asked) == 2
+    dl.started[-1]()
+    assert _status(dl)["status"] == "done", _status(dl)
+
+
+def test_retry_after_is_honoured_within_the_time_limit(monkeypatch):
+    import time
+    tree, asked = _fails_then_lists([httpx.Response(429, headers={"Retry-After": "1"})])
+    _list_hub(monkeypatch, tree)
+    started = time.monotonic()
+    assert len(hf_download.list_files(REPO, None)) == len(FILES)
+    assert len(asked) == 2 and time.monotonic() - started >= 0.9
+
+
+def test_a_retry_after_beyond_the_time_limit_is_not_waited_for(monkeypatch):
+    import time
+    tree, asked = _fails_then_lists([httpx.Response(429, headers={"Retry-After": "120"})])
+    _list_hub(monkeypatch, tree)
+    started = time.monotonic()
+    with pytest.raises(hf_download.ListingFailed) as e:
+        hf_download.list_files(REPO, None, timeout=30)
+    assert e.value.status_code == 429 and len(asked) == 1
+    assert time.monotonic() - started < 2
+
+
+def test_a_cancel_ends_the_wait_between_tries(monkeypatch):
+    tree, asked = _fails_then_lists([httpx.Response(500)])
+    _list_hub(monkeypatch, tree)
+    cancel = threading.Event()
+    t = _in_thread(lambda: hf_download.list_files(REPO, None, cancel=cancel, timeout=60))
+    _wait_for(lambda: asked)
+    cancel.set()
+    assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+    assert len(asked) == 1
+
+
+def test_a_dropped_connection_in_the_worker_s_listing_is_asked_again(dl, monkeypatch,
+                                                                    no_retry_wait):
+    tree, asked = _fails_then_lists([httpx.RemoteProtocolError("dropped")])
+    calls = []
+
+    def listing(repo_id, token, **kw):
+        calls.append(kw)
+        if len(calls) == 1:                 # the start: no answer in time
+            raise hf_download.HubUnreachable("no answer")
+        return dl.real_list_files(repo_id, token, **kw)
+    monkeypatch.setattr(hf_download, "list_files", listing)
+    _list_hub(monkeypatch, tree)
+    assert _post(dl).status_code == 200
+    dl.started[-1]()
+    assert _status(dl)["status"] == "done", _status(dl)
+    assert len(asked) == 2
 
 
 def test_an_unreadable_listing_refuses_the_start(dl, monkeypatch):
@@ -2285,14 +2382,19 @@ def test_an_unreadable_listing_refuses_the_start(dl, monkeypatch):
     assert dl.started == []
 
 
-def test_a_listing_that_cannot_reach_the_hub_still_starts_unchecked(dl, monkeypatch):
+def test_a_listing_that_cannot_reach_the_hub_still_starts_unchecked(dl, monkeypatch,
+                                                                   no_retry_wait):
+    asked = []
+
     def unreachable(request):
+        asked.append(request)
         raise httpx.ConnectError("no route")
     monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
     _list_hub(monkeypatch, unreachable)
     r = _post(dl)
     assert r.status_code == 200, r.text
     assert r.json()["warnings"] == [dl.models.SPACE_UNKNOWN]
+    assert len(asked) == 5
 
 
 def test_the_listing_follows_the_hub_s_pages_on_its_origin_only(monkeypatch):
@@ -2309,12 +2411,91 @@ def test_the_listing_follows_the_hub_s_pages_on_its_origin_only(monkeypatch):
     assert [f.path for f in hf_download.list_files("o/m", None)] == ["a.json", "b.json"]
     assert len(asked) == 2
 
+    hosts = []
+
     def elsewhere(request):
-        return httpx.Response(200, json=[], headers={
-            "Link": '<https://other.invalid/next>; rel="next"'})
+        hosts.append(request.url.host)
+        if request.url.host == "hub.invalid":
+            return httpx.Response(200, json=_tree_json(_entries("a.json")), headers={
+                "Link": '<https://other.invalid/api/models/o/m/tree/main?cursor=2>; rel="next"'})
+        return httpx.Response(200, json=_tree_json(_entries("b.json")))
     _list_hub(monkeypatch, elsewhere)
     with pytest.raises(hf_download.ListingFailed):
         hf_download.list_files("o/m", None)
+    assert hosts == ["hub.invalid"]
+
+
+@pytest.mark.parametrize("endpoint,link", [
+    ("https://hub.invalid", "https://HUB.invalid:443/api/models/o/m/tree/main?cursor=2"),
+    ("https://Hub.invalid:443", "https://hub.invalid/api/models/o/m/tree/main?cursor=2"),
+    ("http://hub.invalid:80", "/api/models/o/m/tree/main?cursor=2"),
+])
+def test_the_same_origin_written_another_way_is_followed(monkeypatch, endpoint, link):
+    def pages(request):
+        if "cursor" not in str(request.url):
+            return httpx.Response(200, json=_tree_json(_entries("a.json")),
+                                  headers={"Link": f'<{link}>; rel="next"'})
+        return httpx.Response(200, json=_tree_json(_entries("b.json")))
+    monkeypatch.setenv("HF_ENDPOINT", endpoint)
+    _list_hub(monkeypatch, pages)
+    assert [f.path for f in hf_download.list_files("o/m", None)] == ["a.json", "b.json"]
+
+
+@pytest.mark.parametrize("other", ["http://hub.invalid/x", "https://hub.invalid:8443/x"])
+def test_another_scheme_or_port_is_not_followed(monkeypatch, other):
+    hosts = []
+
+    def pages(request):
+        hosts.append(str(request.url))
+        return httpx.Response(200, json=[], headers={"Link": f'<{other}>; rel="next"'})
+    monkeypatch.setenv("HF_ENDPOINT", "https://hub.invalid")
+    _list_hub(monkeypatch, pages)
+    with pytest.raises(hf_download.ListingFailed):
+        hf_download.list_files("o/m", None)
+    assert len(hosts) == 1
+
+
+def test_a_listing_of_endless_pages_is_cut_off(monkeypatch):
+    asked = []
+
+    def again(request):
+        asked.append(request)
+        return httpx.Response(200, json=[], headers={"Link": f'<{request.url}>; rel="next"'})
+    monkeypatch.setattr(hf_download, "LIST_MAX_PAGES", 3)
+    _list_hub(monkeypatch, again)
+    with pytest.raises(hf_download.ListingFailed):
+        hf_download.list_files("o/m", None)
+    assert len(asked) == 3
+
+
+def test_a_page_too_large_is_refused(monkeypatch):
+    _fake_hub(monkeypatch, _entries(*[f"f{i}.json" for i in range(50)]))
+    monkeypatch.setattr(hf_download, "LIST_PAGE_MAX", 1000)
+    with pytest.raises(hf_download.ListingFailed, match="could not be read"):
+        hf_download.list_files("o/m", None)
+
+
+def test_each_step_of_a_listing_request_has_a_time_limit():
+    with hf_download._list_client(None) as http:
+        assert http.timeout == httpx.Timeout(hf_download.LIST_REQUEST_TIMEOUT)
+    assert hf_download.LIST_REQUEST_TIMEOUT == 30.0
+
+
+def test_a_folder_entry_is_not_taken_for_a_file(monkeypatch):
+    tree = [{"type": "directory", "path": "sub", "size": 0, "oid": "1" * 40},
+            {"type": "file", "path": "sub/a.json", "size": 2, "oid": "2" * 40}]
+    _list_hub(monkeypatch, lambda request: httpx.Response(200, json=tree))
+    assert [f.path for f in hf_download.list_files("o/m", None)] == ["sub/a.json"]
+
+
+def test_a_listing_request_is_logged_without_its_query(monkeypatch, caplog):
+    import logging
+    _fake_hub(monkeypatch, _entries("a.json"))
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        hf_download.list_files("o/m", None)
+    lines = [x.getMessage() for x in caplog.records if x.name == "httpx"]
+    assert len(lines) == 1 and "/tree/main?***" in lines[0], lines
+    assert "recursive" not in caplog.text
 
 
 # F8: progress and cancel on a slow link

@@ -29,12 +29,15 @@ it is left out of the request log, and httpx's errors (which quote the URL) are
 replaced before they reach the caller, which logs the traceback.
 """
 
+import datetime
 import errno
 import fnmatch
 import hashlib
 import json
+import logging
 import os
 import queue
+import select
 import shutil
 import socket
 import ssl
@@ -43,12 +46,15 @@ import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, List, Optional, Set, Tuple
-from urllib.parse import quote, urlsplit
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
 
 import httpx
 
 from .errors import DISK_FULL_ADVICE, disk_full
 from .url_mask import mask_url, request_logged_as
+
+logger = logging.getLogger(__name__)
 
 IGNORE_PATTERNS = ("*.gguf",)
 PART_SUFFIX = ".incomplete"
@@ -67,6 +73,13 @@ LIST_REQUEST_TIMEOUT = 30.0
 LIST_TIMEOUT = 30.0
 LIST_PAGE_MAX = 64 << 20
 LIST_MAX_PAGES = 1000
+# A listing answered 429 or 5xx, or cut off by the network, is asked again
+# after these waits (a Retry-After of the Hub's instead), as long as the try
+# can still begin within the listing's time limit.
+LIST_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
+LIST_RETRY_STATUSES = (429, 500, 502, 503, 504)
+# Most bytes handed on at once: what has already arrived is taken together.
+PIECE_MAX = 1 << 20
 
 # File names that hold model weights, GGUF aside (it is not downloaded).
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft", ".onnx", ".h5",
@@ -88,7 +101,12 @@ class DownloadError(Exception):
 
 class HubUnreachable(DownloadError):
     """The file list could not be had: no answer within the time limit, or a
-    network error. Whether the repo can be downloaded is unknown."""
+    network error. Whether the repo can be downloaded is unknown. ``retry``:
+    a network error, which a new try may not meet."""
+
+    def __init__(self, message: str, retry: bool = False):
+        self.retry = retry
+        super().__init__(message)
 
 
 class ListingFailed(DownloadError):
@@ -96,8 +114,10 @@ class ListingFailed(DownloadError):
     not a file list: a definite answer, not to be asked again at once.
     ``status_code`` is the HTTP status, None for an answer that could not be read."""
 
-    def __init__(self, repo_id: str, status_code: Optional[int]):
+    def __init__(self, repo_id: str, status_code: Optional[int],
+                 retry_after: Optional[str] = None):
         self.status_code = status_code
+        self.retry_after = retry_after
         super().__init__(_listing_text(repo_id, status_code))
 
 
@@ -174,16 +194,16 @@ def list_files(repo_id: str, token: Optional[str],
                 f"Hugging Face did not send the file list of {repo_id} within {timeout:g} s")
     url = (f"{_endpoint()}/api/models/{quote(repo_id, safe='/')}/tree/{REVISION}"
            "?recursive=true&expand=false")
-    origin = urlsplit(url)[:2]
+    origin = _origin(url)
     entries = []
     with _list_client(token) as http:
         for _ in range(LIST_MAX_PAGES):
-            page, url = _listing_page(http, repo_id, url, cancel, deadline)
+            page, url = _listing_page_retried(http, repo_id, url, cancel, deadline)
             entries.extend(page)
             if url is None:
                 break
-            if urlsplit(url)[:2] != origin:
-                # The token goes with every request of this client.
+            if _origin(url) != origin:
+                # Pages are fetched from the Hub's own address only.
                 raise ListingFailed(repo_id, None)
         else:
             raise ListingFailed(repo_id, None)
@@ -212,6 +232,64 @@ def list_files(repo_id: str, token: Optional[str],
     return files
 
 
+def _origin(url: str):
+    """Scheme, host and port of ``url``, as httpx sends them: in lower case,
+    and the default port the same as none."""
+    u = httpx.URL(url)
+    return u.scheme, u.host, u.port or {"http": 80, "https": 443}.get(u.scheme)
+
+
+def _listing_page_retried(http: httpx.Client, repo_id: str, url: str, cancel, deadline):
+    """:func:`_listing_page`, asked again after a 429 or 5xx or a network
+    error, while the next try can begin within the time limit."""
+    for wait in (*LIST_RETRY_DELAYS, None):
+        try:
+            return _listing_page(http, repo_id, url, cancel, deadline)
+        except ListingFailed as e:
+            if wait is None or e.status_code not in LIST_RETRY_STATUSES:
+                raise
+            failure, wait = e, _retry_after(e.retry_after, wait)
+        except HubUnreachable as e:
+            if wait is None or not e.retry:
+                raise
+            failure = e
+        if wait is None or time.monotonic() + wait >= deadline[0]:
+            raise failure
+        logger.warning("The file list of %s failed (%s); asking again in %g s",
+                       repo_id, failure, wait)
+        _pause(wait, cancel)
+    raise AssertionError("not reached")
+
+
+def _retry_after(value: Optional[str], default: float) -> Optional[float]:
+    """Seconds a Retry-After header asks to wait (seconds or an HTTP date);
+    ``default`` without one or for one that cannot be read."""
+    if value is None:
+        return default
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return default
+    if when is None or when.tzinfo is None:
+        return default
+    return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+
+
+def _pause(seconds: float, cancel) -> None:
+    """Wait ``seconds``; :class:`Cancelled` once ``cancel`` is set."""
+    end = time.monotonic() + seconds
+    while True:
+        if cancel.is_set():
+            raise Cancelled()
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(POLL, left))
+
+
 def _listing_page(http: httpx.Client, repo_id: str, url: str, cancel, deadline):
     """One page of the tree listing: (entries, URL of the next page or None).
     An answer that is not a list (``{}``) has no files."""
@@ -219,16 +297,18 @@ def _listing_page(http: httpx.Client, repo_id: str, url: str, cancel, deadline):
     try:
         with _Request(http, url, cancel, deadline=deadline) as r:
             if r.status_code != 200:
-                raise ListingFailed(repo_id, r.status_code)
+                raise ListingFailed(repo_id, r.status_code, r.headers.get("retry-after"))
             for chunk in r.chunks():
                 body += chunk
                 if len(body) > LIST_PAGE_MAX:
                     raise ListingFailed(repo_id, None)
             following = r.next_page
-    except (httpx.HTTPError, httpx.InvalidURL) as e:
+    except httpx.InvalidURL as e:
+        raise HubUnreachable(describe_error(e)) from None
+    except httpx.HTTPError as e:
         if cancel.is_set():
             raise Cancelled() from None
-        raise HubUnreachable(describe_error(e)) from None
+        raise HubUnreachable(describe_error(e), retry=True) from None
     try:
         page = json.loads(bytes(body))
     except (ValueError, RecursionError):
@@ -258,6 +338,7 @@ class _Request:
         self._response: Optional[httpx.Response] = None
         self._ended = False
         self.status_code: Optional[int] = None
+        self.headers = httpx.Headers()
         self.is_success = False
         self.next_page: Optional[str] = None
 
@@ -266,6 +347,7 @@ class _Request:
         try:
             _, r = self._next()
             self.status_code, self.is_success = r.status_code, r.is_success
+            self.headers = r.headers
             link = r.links.get("next", {}).get("url")
             self.next_page = str(r.url.join(link)) if link else None
         except BaseException:
@@ -313,14 +395,28 @@ class _Request:
                 if self._stop.is_set():
                     return
                 self._items.put(("head", r))
+                sock = _socket_of(r)
                 pieces = r.iter_bytes()
-                while self._is_wanted():
+                over = False
+                while not over and self._is_wanted():
                     piece = next(pieces, None)
                     if piece is None:
                         break
-                    self._items.put(("data", piece))
+                    # What has already arrived goes with it, so that a fast
+                    # link (TLS reads 16 KiB at a time) is not handed on in
+                    # small pieces; never waiting for more.
+                    batch, size = [piece], len(piece)
+                    while sock is not None and size < PIECE_MAX and _readable(sock):
+                        more = next(pieces, None)
+                        if more is None:
+                            over = True
+                            break
+                        batch.append(more)
+                        size += len(more)
+                    self._items.put(("data", b"".join(batch) if len(batch) > 1 else piece))
                 else:
-                    return
+                    if not over:
+                        return
             self._items.put(("end", None))
         except Exception as e:          # handed on; not raised in this thread
             self._items.put(("error", e))
@@ -338,15 +434,34 @@ class _Request:
         self._stop.set()
         if self._ended or self._response is None:
             return
-        stream = self._response.extensions.get("network_stream")
-        try:
-            sock = stream.get_extra_info("socket") if stream is not None else None
-            if isinstance(sock, socket.socket):
+        sock = _socket_of(self._response)
+        if sock is not None:
+            try:
                 # socket.socket's own shutdown: an SSLSocket's would drop its TLS
                 # state under the reading thread.
                 socket.socket.shutdown(sock, socket.SHUT_RDWR)
-        except (OSError, AttributeError, ValueError):
-            pass
+            except (OSError, ValueError):
+                pass
+
+
+def _socket_of(r: httpx.Response) -> Optional[socket.socket]:
+    """The socket under ``r``; None for a mock transport."""
+    stream = r.extensions.get("network_stream")
+    try:
+        sock = stream.get_extra_info("socket") if stream is not None else None
+    except (AttributeError, OSError):
+        return None
+    return sock if isinstance(sock, socket.socket) else None
+
+
+def _readable(sock: socket.socket) -> bool:
+    """Whether a read of ``sock`` would return at once."""
+    try:
+        if isinstance(sock, ssl.SSLSocket) and sock.pending():
+            return True
+        return bool(select.select([sock], [], [], 0)[0])
+    except (OSError, ValueError):
+        return False
 
 
 def client(token: Optional[str], transport: Optional[httpx.BaseTransport] = None) -> httpx.Client:
@@ -751,8 +866,8 @@ def describe_error(e: BaseException) -> str:
     """User-facing text for a failed download, without host paths."""
     if isinstance(e, DownloadError):
         return str(e)
-    # httpx.HTTPStatusError, and huggingface_hub's HTTP errors (from list_files),
-    # which carry the response too.
+    # httpx.HTTPStatusError, and the HTTP errors of other libraries that carry
+    # the response too.
     code = getattr(getattr(e, "response", None), "status_code", None)
     if isinstance(code, int):
         return _status_text(code)
