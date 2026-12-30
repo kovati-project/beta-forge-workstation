@@ -86,6 +86,12 @@ Fields:
 - message_to_agent: the exact message for the agent when action is steer or \
 escalate (for escalate it opens the new run, so restate the goal and the remaining \
 work). Empty string otherwise.
+
+If the run status says `log_stops_short: yes`, the log holds only the older part of what \
+the agent did since the last review; the rest comes in the next review, right after this \
+one. `done` and `escalate` are not applied then. Answer `continue`, also when the agent is \
+idle, unless what is shown calls for `steer` or `stop`, and note in progress_summary what \
+you will need.
 - progress_summary: your running notes, rewritten every review: what is done, what is \
 verified, what remains, what went wrong. The next review only sees these notes and \
 new log lines, so keep anything you will need. At most 15 lines.
@@ -107,9 +113,11 @@ class ReviewInput:
     escalation_available: bool
     risky: list[str]
     error_streak: int
+    log_stops_short: bool = False  # there is newer activity than `log` shows
 
 
 def render_review(r: ReviewInput) -> str:
+    short = "log_stops_short: yes\n" if r.log_stops_short else ""
     files = "\n".join(f"- {f}" for f in r.changed_files[:60]) or "(none reported)"
     risky = "\n".join(f"- {x}" for x in r.risky) or "(none)"
     return redact(
@@ -119,7 +127,7 @@ def render_review(r: ReviewInput) -> str:
         f"model: {'escalated cloud model' if r.escalated else 'local Qwen3.8-27B'}\n"
         f"escalation_available: {'yes' if r.escalation_available else 'no'}\n"
         f"steers_used: {r.steers_used} (remaining: {r.steers_left})\n"
-        f"consecutive_failed_observations: {r.error_streak}\n</run_status>\n\n"
+        f"consecutive_failed_observations: {r.error_streak}\n{short}</run_status>\n\n"
         f"<your_notes_from_previous_reviews>\n{r.notes or '(first review)'}\n"
         f"</your_notes_from_previous_reviews>\n\n"
         f"<changed_files>\n{files}\n</changed_files>\n\n"

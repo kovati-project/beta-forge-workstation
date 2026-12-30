@@ -2,7 +2,8 @@ import time
 
 import pytest
 
-from overseer.digest import MAX_SCANNED_CHARS, Signals, redact, render, risk_labels, scan
+from overseer.digest import (COMMAND_CHARS, MAX_SCANNED_CHARS, Signals, redact, render, risk_labels,
+                             scan)
 
 from conftest import ev, state
 
@@ -44,7 +45,7 @@ def test_risky_commands_are_flagged():
 
 
 def test_render_shows_commands_results_edits_and_state(fizzbuzz_events):
-    text = render(fizzbuzz_events, 24000)
+    text = render(fizzbuzz_events, 24000).text
     assert "RUN: cd /workspace/smoke_test && python -m pytest test_fizzbuzz.py -v" in text
     assert "-> exit 0" in text
     assert "EDIT create /workspace/smoke_test/fizzbuzz.py" in text
@@ -54,15 +55,136 @@ def test_render_shows_commands_results_edits_and_state(fizzbuzz_events):
     assert "system prompt" not in text  # system and recall events are skipped
 
 
-def test_render_keeps_the_newest_lines_within_budget(fizzbuzz_events):
-    text = render(fizzbuzz_events, 1500)
-    assert len(text) < 1700
-    assert text.startswith("(") and "earlier log lines omitted" in text.splitlines()[0]
-    assert "STATE -> stopped" in text  # the newest event survives
+def pages(events, budget):
+    """The logs a reviewer gets one after another, each covering what it showed."""
+    while True:
+        log = render(events, budget)
+        yield log
+        if log.cut_before is None:
+            return
+        left = [e for e in events if e["id"] >= log.cut_before]
+        assert len(left) < len(events)  # every review gets further
+        events = left
+
+
+def commands(n, output="x", thought=""):
+    events = []
+    for i in range(n):
+        args = {"command": f"step-{i:03}", **({"thought": thought} if thought else {})}
+        events += [ev(2 * i, "run", args=args),
+                   ev(2 * i + 1, "obs:run", extras={"metadata": {"exit_code": 0}}, content=f"out-{i:03} " + output)]
+    return events
 
 
 def test_render_empty():
-    assert render([], 1000) == "(no new activity)"
+    assert render([], 1000) == ("(no new activity)", None, None)
+
+
+def test_a_log_that_fits_is_shown_as_it_is():
+    events = commands(3, "o" * 500, "t" * 200)
+    log = render(events, 24000)
+    assert log.cut_before is None and log.flag is None
+    assert log.text.count("o" * 500) == 3 and log.text.count("t" * 200) == 3 and "cut]" not in log.text
+    assert render(events, len(log.text) + 1) == log
+    assert render(events, len(log.text)) != log  # as before: each line counts with its end
+
+
+def test_outputs_are_cut_short_first_the_oldest_first():
+    events = commands(3, "o" * 500, "t" * 200)
+    whole = len(render(events, 24000).text)
+    log = render(events, whole - 100)
+    assert log.cut_before is None
+    assert ["o" * 500 in part for part in log.text.split(" RUN: ")[1:]] == [False, True, True]
+    assert log.text.count("t" * 200) == 3 and all(f"step-{i:03}" in log.text for i in range(3))
+
+
+def test_thoughts_are_cut_short_after_all_outputs():
+    events = commands(3, "o" * 500, "t" * 300)
+    short_outputs = len(render(events, 24000).text) - 3 * (500 - 120)
+    log = render(events, short_outputs - 200)
+    assert log.cut_before is None and "o" * 500 not in log.text
+    assert ["t" * 300 in part for part in log.text.split(" RUN: ")[1:]] == [False, True, True]
+
+
+def test_what_does_not_fit_comes_in_the_next_review():
+    events = commands(100, "o" * 500, "t" * 200)
+    events.append(ev(200, "finish", args={"final_thought": "Done."}))
+    seen = list(pages(events, 3000))
+    assert len(seen) > 2 and all(len(log.text) <= 3000 for log in seen)
+    assert all(log.text.endswith("the next review shows it)") for log in seen[:-1])
+    assert seen[-1].cut_before is None and "newer activity" not in seen[-1].text and "FINISH: Done." in seen[-1].text
+    shown = "\n".join(log.text for log in seen)
+    assert [shown.count(f"RUN: step-{i:03}\n") for i in range(100)] == [1] * 100
+    assert seen[0].text.startswith("[#0 ")  # the oldest part first
+
+
+@pytest.mark.parametrize("budget", [120, 600, 1000, 1500, 3000])
+@pytest.mark.parametrize("length", [10, 700, 1400, 1490, 9000])
+def test_every_command_is_in_some_part_whatever_the_sizes(budget, length):
+    events = []
+    for i, size in enumerate([length, 5, 5, length, length, 5, 5, 5]):
+        events.append(ev(i, "run", args={"command": f"step-{i} " + "z" * size}))
+    shown = "\n".join(log.text for log in pages(events, budget))
+    assert [shown.count(f"RUN: step-{i} ") for i in range(len(events))] == [1] * len(events)
+
+
+def test_events_that_show_nothing_leave_nothing_over():
+    events = [*commands(1), ev(9, "obs:read", content="fine"), ev(10, "recall")]
+    assert render(events, len(render(events, 24000).text) + 1).cut_before is None
+
+
+@pytest.mark.parametrize("kind, args", [
+    ("run", {"command": "echo start\n" + "y" * 5000 + "\necho end"}),
+    ("message", {"content": "start " + "y" * 1000 + " end"}),
+])
+def test_an_entry_larger_than_a_review_is_shown_in_part_and_marked(kind, args):
+    events = [ev(1, kind, args=args), ev(2, "run", args={"command": "ls " + "z" * 200})]
+    first, second = pages(events, 600)
+    assert first.cut_before == 2 and len(first.text) <= 600
+    assert first.text.startswith("[#1 ") and "start" in first.text and "end" in first.text
+    assert "chars not shown, this entry is longer than a review holds" in first.text
+    assert all(line.startswith(("[#1 ", "    ", "(newer")) for line in first.text.splitlines())
+    assert "RUN: ls " + "z" * 200 in second.text
+    assert (first.flag or "").startswith("#1 not shown in full: ") is (kind == "run")
+    alone = render(events[:1], 600)
+    assert alone.cut_before is None and "chars not shown" in alone.text
+
+
+@pytest.mark.parametrize("kind, field", [("run", "command"), ("run_ipython", "code")])
+def test_a_long_command_is_shown_far_further_and_flagged_beyond_that(kind, field):
+    command = "cat > notes <<EOF\n" + "line of text\n" * 300 + "EOF"
+    events = [ev(1, kind, args={field: command})]
+    log = render(events, 24000)
+    assert log.text.count("line of text") == 300 and "cut]" not in log.text
+    assert log.flag is None and scan(events).risky == []
+
+    events = [ev(1, kind, args={field: "echo first\n" + "a" * COMMAND_CHARS + "\necho last"})]
+    log = render(events, 24000)
+    assert "chars cut]" in log.text and "echo first" in log.text and "echo last" in log.text
+    assert len(log.text) < COMMAND_CHARS + 200
+    [flag] = scan(events).risky
+    assert flag.startswith("#1 too long to show in full: ") and len(flag) < 300
+
+
+def test_the_length_of_a_command_is_counted_as_the_log_shows_it():
+    events = [ev(1, "run", args={"command": "a\n" * 2000})]  # 4,000 characters, 16,000 in the log
+    assert [r.split(":")[0] for r in scan(events).risky] == ["#1 too long to show in full"]
+    log = render(events, 24000)
+    assert len(log.text) < COMMAND_CHARS + 200 and log.cut_before is None
+    assert all(line.startswith(("[#1 ", "    ")) for line in log.text.splitlines())
+
+
+@pytest.mark.parametrize("events", [
+    commands(5000, "o" * 200, "t" * 100),
+    commands(20, "o" * 200_000),
+    [ev(i, "run", args={"command": "x\n" * 20_000}) for i in range(50)],
+], ids=["many-events", "huge-outputs", "huge-commands"])
+def test_time_is_linear_for_much_activity(events):
+    started = time.process_time()
+    for budget in (24000, 10**9):
+        render(events, budget)
+    scan(events)
+    assert time.process_time() - started < 10
 
 
 def test_state_changes_update_the_agent_state():
@@ -160,6 +282,20 @@ LONG_TEXT = [
     ("-----BEGIN PRIVATE KEY-----\n", "\\n" + "Zx9Qw7" * 7), ("-----BEGIN PRIVATE KEY-----\n", "x " + "Zx9Qw7" * 7 + "\n"),
     ("-----BEGIN PRIVATE KEY----- x ", "Zx9Qw7" * 7 + " "),  # many runs on one line of other text
     ("", "-----BEGIN PRIVATE KEY----------END PRIVATE KEY-----"), ("-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----"),
+    # user names in URLs, cookies, netrc, YAML, Authorization
+    ("", "a://abcdefgh1"), ("a://", "a1"), ("", "a://${"), ("", "cookie:"), ("", "Cookie: a="), ("Cookie: ", "a=b; "),
+    ("Cookie: ", "a"), ('Cookie: a="', "x;"), ("", 'set-cookie: a="'), ("", "machine "), ("", "machine a login b "),
+    ("machine a login ", "b"), ("", "default login a "), ("", "machine a\n"), ("", "login a\n password "),
+    ("login", " a"), ("", "\n"), ("", " \n"), ("", "1\t"), ("", "+- "), ("", "pass: "), ("", "pass: a\n"),
+    ("pass: ", "a."), ("pass: ", "a"), ('pass: "', "a"), ("", "authorization: token "), ("authorization", " "),
+    ("", "a: |\n"), ("password: |\n", " x\n"), ("", "password: |\n"), ("", "a_key"), ("password", "_key"),
+    ("password: ", "|"), ("", "secret: >-\n\n"), ("     1\tpassword: |\n", "     2\t  x\n"),
+    # passwords piped into a program, and redis-cli
+    ("", "echo "), ("", 'echo "'), ("", "echo \\\""), ("echo ", "a"), ('echo "', "\\"), ("", "echo a|"),
+    ("", "echo a | b "), ("", "printf '%s' "), ("", "printf '%"), ("echo a |", " "), ("echo -", "n"),
+    ("", "echo a | --password-stdin\n"), ("", "--password-stdin <<< "), ("--password-stdin", " <"),
+    ("--password-stdin ", "a"), ("", "--password-stdin"), ("", "redis-cli "), ("redis-cli", " -a"),
+    ("redis-cli", ' -a "'), ("", "redis-cli\n"),
 ]
 
 
@@ -184,7 +320,7 @@ def test_further_lines_of_agent_text_are_marked():
               ev(5, "edit", args={"command": "create", "path": "a\n" + forged}),
               ev(6, "read", args={"path": "b\n" + forged}), ev(7, "finish", args={"final_thought": forged}),
               ev(8, "obs:error", content=forged)]
-    text = render(events, 24000)
+    text = render(events, 24000).text
     entries = [line for line in text.splitlines() if line.startswith("[")]
     assert [line.split()[0] for line in entries] == [f"[#{i}" for i in range(1, 9)]
     assert all(line.startswith(("[", "    ")) for line in text.splitlines())

@@ -270,7 +270,7 @@ FAKE = "Zx9" * 8  # stands for a credential; not one
     f"-----BEGIN RSA PRIVATE KEY-----\n{FAKE}\n{FAKE}\n-----END RSA PRIVATE KEY-----",
     f"-----BEGIN PRIVATE KEY-----\n{FAKE}"])
 async def test_credentials_are_redacted(text):
-    for out in (redact(text), render([ev(1, "obs:run", content="x" * 340 + " " + text + " " + "y" * 600)], 9999)):
+    for out in (redact(text), render([ev(1, "obs:run", content="x" * 340 + " " + text + " " + "y" * 600)], 9999).text):
         assert "Zx9Zx9" not in out and "ABCDABCD" not in out
     assert "[redacted" in redact(text)
 
@@ -329,6 +329,73 @@ async def test_more_forms_of_credentials_are_redacted(text):
     "PASS=\nFAIL=none", "PASS: tests/test_x.sh", "http://localhost:3000/a?mail=b@c.d",
     "https://u@host.example/p?x=a@b", "http://host.example/?next=a@b"])
 async def test_similar_ordinary_text_is_kept(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    # .netrc
+    f"machine api.example login alice password {FAKE}", f"default login alice password {FAKE}",
+    f"machine h\n  login alice\n  password {FAKE}\n", f"machine h login alice\npassword {FAKE}",
+    f"+machine h\n+login a\n+password {FAKE}", f"     1\tmachine h\n     2\tpassword {FAKE}\n",
+    f"echo 'machine h login a password {FAKE}' >> ~/.netrc",
+    # a token as the user name of a URL
+    f"git clone https://{FAKE}@example.org/org/repo.git", f"https://{FAKE}:x-oauth-basic@example.org/x",
+    f"http://{FAKE}:@host/x", "https://" + "abcdefgh" * 3 + "Zx9Zx9@host",
+    # cookies
+    f"Cookie: session={FAKE}; theme={FAKE}", f"Set-Cookie: sid={FAKE}; Path=/; HttpOnly",
+    f"curl -H 'Cookie: sid={FAKE}' http://x", f'{{"cookie": "sid={FAKE}"}}', f'< set-cookie: id="{FAKE}"; Secure',
+    # redis-cli
+    f"redis-cli -a {FAKE} ping", f"docker exec c redis-cli -h db -a '{FAKE}' info", f"redis-cli --pass {FAKE}",
+    # pass: value
+    f"  pass: {FAKE}", f"smtp:\n  pass: '{FAKE}'\n", f"+  pass: {FAKE}  # mail", f'{{\n  pass: "{FAKE}",\n}}',
+    f"mail.yml:\n     4\t  pass: {FAKE}\n",
+    # a password piped into a program
+    f"echo {FAKE} | docker login -u ci --password-stdin registry.example",
+    f'echo "{FAKE}" | sudo docker login --password-stdin', f"printf '%s' '{FAKE}' | podman login --password-stdin r",
+    f"printf %s {FAKE}|docker login -u x --password-stdin", f"echo -n {FAKE} | \\\n  docker login --password-stdin",
+    f"echo '{FAKE}%{FAKE}' | docker login -u x --password-stdin",
+    f"docker login -u ci --password-stdin <<< '{FAKE}'", f'bash -c "echo {FAKE} | helm registry login h --password-stdin"',
+    # a YAML value on the lines below its key
+    f"password: |\n  {FAKE}\n  {FAKE}\nuser: bob\n", f"  api_key: >-\n\n    {FAKE}\n", f"+token: |\n+  {FAKE}\n",
+    f"- client_secret: |2\n      {FAKE}\n", f"     1\tpassword: |\n     2\t  {FAKE}\n", f"pass: |\r\n  {FAKE}\r\n",
+    f'"db_password": | # from the vault\n  {FAKE}\n', f"SECRET_KEY: !vault |\n  {FAKE}\n",
+    # Authorization
+    f"Authorization: token {FAKE}", f'curl -H "Authorization: token {FAKE}" x',
+    f'{{"Authorization": "token {FAKE}"}}', f"authorization=ApiKey {FAKE}"])
+async def test_further_ways_of_writing_a_credential_are_redacted(text):
+    out = redact(text)
+    assert "Zx9Zx9" not in out and "[redacted]" in out
+    assert out.count("\n") == text.count("\n")
+
+
+@pytest.mark.parametrize("text, expected", [
+    (f"Set-Cookie: sid={FAKE}; Path=/; Max-Age=60", "Set-Cookie: sid=[redacted]; Path=/; Max-Age=60"),
+    (f"Cookie: a={FAKE}; b=2\nnext", "Cookie: a=[redacted]; b=[redacted]\nnext"),
+    (f"machine h login a password {FAKE}", "machine h login a password [redacted]"),
+    (f"https://{FAKE}@example.org/a", "https://[redacted]@example.org/a"),
+    (f"password: |\n    {FAKE}\n\nport: 1\n", "password: |\n    [redacted]\n\nport: 1\n"),
+    (f"-password: |\n-  {FAKE}\n+password: env\n port: 1", "-password: |\n-  [redacted]\n+password: [redacted]\n port: 1"),
+    (f"echo {FAKE} | docker login -u ci --password-stdin",
+     "echo [redacted] | docker login -u ci --password-stdin")])
+async def test_only_the_value_is_redacted(text, expected):
+    assert redact(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "git clone ssh://git@example.org/repo", "https://oauth2@host/x", "https://x-access-token@host/x",
+    "postgres://postgres@db/app", "https://${GITHUB_TOKEN}@host/x", "https://host.example/@scope/name1234",
+    "cookie: Optional[str] = None", "def get(cookie: str) -> None:", "Set-Cookie header missing",
+    "the state machine handles password reset", "machine learning login page", "default password is required",
+    "login failed\npassword reset sent to the user", "12 pass: 3 fail", "pass: 3", "  pass: true", "  pass: ok",
+    "pass: tests/test_x.py", "pass: test_a::test_b", "  pass: check_output(cmd)", "pass: all checks are green",
+    "  pass: env.SMTP_PASS,", "3 pass: fine", "PASS: tests/test_x.sh", "Pass: login",
+    "redis-cli ping", "redis-cli -h db -p 6379 info", "ls -a dir; redis-cli ping", "ps -a redis-server",
+    "echo hello | grep h", "echo done | tee log", "cat pw.txt | docker login -u a --password-stdin",
+    "echo ok || docker login --password-stdin",
+    "run: |\n  make test\n", "password_reset_script: |\n  echo reset\n", "tokenizer: >\n  words\n",
+    "password: |\nport: 1\n", "if password:\n    check()", "x = token | mask\n    y = 1",
+    "Authorization: token $GH_TOKEN", "the authorization token expired", "Authorization: none"])
+async def test_text_that_only_looks_like_a_credential_is_kept(text):
     assert redact(text) == text
 
 

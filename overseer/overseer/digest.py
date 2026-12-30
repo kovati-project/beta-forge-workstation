@@ -3,6 +3,7 @@ signals the loop uses to decide when a review is due."""
 
 import re
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 # Agent states (from agent_state_changed observations) in which the agent is
 # not working and the supervisor has to decide what happens next.
@@ -288,12 +289,59 @@ _BARE = (r"[^\s\"',;&]++(?:,{1,3}+"
 _VALUE = rf"(?:{_QUOTED}|{_ESCAPED}|{_BARE})"
 # A password given to an option of a command
 _ARGUMENT = rf"(?:{_QUOTED}|{_ESCAPED}|[^\s\"']++)"
+# What may stand before the text of a line of a file: a line number, indentation, a diff sign
+_LINE_LEAD = r"(?:[ \t]*+\d{1,7}+[\t:|])?+[ \t+\-]{0,32}+"
+
+_COOKIE = r"[^\s=;,\"'\\]{1,200}+=(?:\"[^\"\n]*+\"|[^\s;\"'\\]*+)"
+_COOKIE_VALUE = re.compile(r"=(?:\"[^\"\n]++\"|[^\s;\"]++)")
+
+
+def _mask_cookies(m: re.Match) -> str:
+    # behind Set-Cookie only the first pair is a cookie, the rest are its attributes
+    return m[1] + _COOKIE_VALUE.sub("=[redacted]", m[3], count=1 if m[2] else 0)
+
+
+def _mask_user(m: re.Match) -> str:
+    """A user name alone in a URL can be a token. Short names such as git or oauth2 stay.
+    Long ones, and mixtures of letters and digits from 8 characters on, are masked:
+    masking a name too many costs a reviewer little."""
+    name = m[2]
+    like_a_token = len(name) >= 16 or (any(c.isdigit() for c in name) and any(c.isalpha() for c in name))
+    return m[1] + "[redacted]" if like_a_token else m[0]
+
+
 _REDACT = [
+    # A token as the user name of a URL, with no password or a fixed one
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://)([^\s:/@?#\"'<>`\\\[\]{}$]{8,1000}+)(?=@|:x-oauth-basic@|:@)",
+                re.I), _mask_user),
     # The password in a URL, up to the last @ before the host. A part after an @ is taken
     # for more of it only if it cannot be the start of a query.
     (re.compile(r"(\b[a-z][a-z0-9+.-]{0,30}://[^\s:/@]{0,200}:)[^\s@/]{1,500}+"
                 r"(?:@[^\s@/?#\"'<>`]{0,200}+(?=@)){0,8}(?=@)", re.I), r"\1[redacted]"),
     (re.compile(r"\b((?:bearer|basic)[ \t]++)[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1[redacted]"),
+    # Authorization: token X. "token" is too common a word to be read this way elsewhere
+    (re.compile(r"(\bauthorization\\{0,3}+[\"']?+[ \t]{0,3}+[:=][ \t]{0,3}+(?:\\{0,3}+[\"'])?+"
+                r"(?:token|apikey|api-key)[ \t]++)[A-Za-z0-9._~+/=-]{8,}+", re.I), r"\1[redacted]"),
+    # Cookie: a=1; b=2 and Set-Cookie: a=1; Path=/ (the names stay)
+    (re.compile(rf"(\b(set-)?+cookie\\{{0,3}}+[\"']?+[ \t]{{0,3}}+:[ \t]{{0,3}}+(?:\\{{0,3}}+[\"'])?+)"
+                rf"((?:{_COOKIE}(?:;[ \t]{{0,3}}+)?+)++)", re.I), _mask_cookies),
+    # .netrc: machine h login u password p, on one line ...
+    (re.compile(r"((?<![\w-])(?:machine[ \t]++[^\s\"']{1,255}+|default)"
+                r"(?:[ \t]++(?:login|account|port)[ \t]++[^\s\"']{1,255}+){1,3}+[ \t]++password[ \t]++)"
+                + _ARGUMENT), r"\1[redacted]"),
+    # ... or with the password on a line of its own, below a line of the same file
+    (re.compile(rf"(^{_LINE_LEAD}(?:machine|login|account)[ \t]++[^\s\"']{{1,255}}+"
+                rf"(?:[ \t]++(?:login|account|port)[ \t]++[^\s\"']{{1,255}}+){{0,3}}+[ \t]*+\r?\n"
+                rf"{_LINE_LEAD}password[ \t]++){_ARGUMENT}(?=[ \t]*+\r?$)", re.M), r"\1[redacted]"),
+    # echo X | docker login --password-stdin, and any other program that reads a password so
+    (re.compile(r"(\b(?:echo|printf)(?:[ \t]++-[a-zA-Z]{1,3}+){0,3}+[ \t]++"
+                # printf's format, which is one only if the value follows it
+                r"(?:(?:'[^'\n%]{0,40}+%[^'\n]{0,40}+'|\"[^\"\n%]{0,40}+%[^\"\n]{0,40}+\"|%s(?:\\n)?+)"
+                r"[ \t]++(?![|\s]))?+)"
+                r"(?:\"(?:[^\"\\\n]|\\[^\n]){1,1000}+\"|'[^'\n]{1,1000}+'|[^\s\"'|;&<>]{1,1000}+)"
+                r"(?=[ \t]{0,8}+\|(?!\|)(?:[ \t]*+\\\r?\n)?+[^\n|]{0,300}?--password-stdin(?![\w-]))"),
+     r"\1[redacted]"),
+    (re.compile(r"(--password-stdin(?![\w-])[^\n|;&<]{0,300}+<<<[ \t]{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
     # A JSON web token. Tried only at the start of a stretch of [\w-] that has a long
     # enough second part behind it, then at the eyJ within; what precedes eyJ is kept.
     (re.compile(r"(?<![\w-])(?=[\w-]*+\.[\w-]{8,}+\.)([\w-]*?)\beyJ[\w-]{8,}+\.[\w-]{8,}+\.[\w-]*+"),
@@ -301,7 +349,9 @@ _REDACT = [
     (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|A[KS]IA[A-Z0-9]{16}"
                 r"|sk-[\w-]{16,}|hf_[A-Za-z0-9]{20,}|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,})"), "[redacted]"),
     # NAME=value, NAME: value, "name": "value", --name value
-    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}{_KEY_END}){_VALUE}", re.I), r"\1[redacted]"),
+    # Not the | or > that only says the value is on the lines below (see _mask_blocks)
+    (re.compile(rf"(?<![\w.-])({_SECRET_NAME}{_KEY_END})"
+                rf"(?![|>][1-9+\-]{{0,2}}+[ \t]{{0,8}}+(?:[#\r\n]|\Z)){_VALUE}", re.I), r"\1[redacted]"),
     # "pass" alone is also a word of test output ("12 pass: 3 fail") and of code, so only
     # PASS=value and "pass": value, and not a counter, a flag, $? or a call. The - is a
     # removed line of a diff.
@@ -309,6 +359,13 @@ _REDACT = [
                 r"(?!(?:\d{1,4}+|true|false|none|null)(?![^\s\"',;&)}\]])"
                 r"|[\"']?+\$(?:\(\(|\?)|[\w.]{1,64}+\()" + _VALUE, re.I),
      r"\1[redacted]"),
+    # pass: value as a key of a YAML file: at the start of a line with the value ending it,
+    # and not a count, a word of a test result, a test file or a call
+    (re.compile(rf"(^{_LINE_LEAD}pass[ \t]{{0,3}}+:[ \t]++)"
+                r"(?!(?:\d{1,12}+|true|false|null|none|yes|no|ok|~)[ \t]*+(?:#|\r?$))"
+                r"(?:(?:\"[^\"\n]++\"|'[^'\n]++')(?=,?+[ \t]*+(?:#|\r?$))"
+                r"|(?![\w.]{0,64}+\()(?![^\s]{0,200}?(?:::|\.(?:py|sh|[cm]?[jt]sx?|go|rs|rb)(?!\w)))"
+                r"[^\s\"'|>\[{(][^\s\"',]*+(?=[ \t]*+(?:#|\r?$)))", re.M), r"\1[redacted]"),
     # sshpass -p: only sshpass's own -p, not the port of the ssh it runs
     (re.compile(r"(\bsshpass[ \t]{1,3}+(?:(?:-[vh]|-P[ \t]{0,3}+(?:\"[^\"\n]{0,100}+\"|'[^'\n]{0,100}+'"
                 r"|[^\s\"']{1,100}+))[ \t]{1,3}+){0,3}-p[ \t]{0,3}+)" + _ARGUMENT), r"\1[redacted]"),
@@ -317,7 +374,7 @@ _REDACT = [
                 r"|(?![\"'\\](?:\s|$))[^\s-]\S*+)", re.I), r"\1[redacted]"),
 ]
 
-# curl -u and mysql -p. Other programs have these options too (docker -u, ssh -p), so they
+# curl -u, mysql -p and redis-cli -a. Other programs have these options too (docker -u, ssh -p), so they
 # count only behind the program's name, within one piece of the text: up to the end of a
 # line, or a |, || or && between spaces. Not inside a quoted argument (a quote behind a
 # blank or =), and not at the end of a line continued with \.
@@ -337,7 +394,41 @@ _OPTIONS = [
                 r"(?:mysql(?:dump|admin|import|show|check|slap|binlog|pump|_upgrade)?+"
                 r"|mariadb(?:-(?:dump|admin|import|show|check|slap|binlog|backup))?+|mariabackup)(?![\w./-])"),
      re.compile(r"(\s-p)(?!\d{1,5}+:\d|\d{1,3}+\.\d|(?:rint[0f]?+|rune|erm|ath)(?![^\s\"']))" + _ARGUMENT)),
+    (re.compile(r"\bredis-(?:cli|benchmark)\b"),
+     re.compile(r"(\s(?:-a|--pass)(?:[ \t]++|=))" + _ARGUMENT)),
 ]
+
+# A YAML value written as a block below its key (password: | or >). The key ends in the
+# secret word, so that password_reset_script: | keeps its script.
+_BLOCK_KEY = re.compile(
+    r"(?P<number>(?:[ \t]*+\d{1,7}+[\t:|])?+)(?P<lead>[ \t+\-]*+)[\"']?+[\w.-]{0,64}?"
+    r"(?:secret|passwd|password|passphrase|token|credential|api[_-]?key|access[_-]?key|private[_-]?key"
+    r"|encryption[_-]?key|_key|_pass|_pwd|_salt|(?<![\w.-])pass)s?+"
+    r"[\"']?+[ \t]*+:[ \t]*+(?:[!&][^\s|>]{1,64}+[ \t]++)?+[|>][1-9+\-]{0,2}+[ \t]*+(?:#.*+)?+$", re.I)
+_NUMBERED = re.compile(r"(?:[ \t]*+\d{1,7}+[\t:|])?+(?P<lead>[ \t+\-]*+)")
+_UNNUMBERED = re.compile(r"(?P<lead>[ \t+\-]*+)")
+
+
+def _mask_blocks(text: str) -> str:
+    """`text` with the lines of such a block replaced, their indentation kept. The block
+    ends at the first line that is not indented further than its key."""
+    if "|" not in text and ">" not in text:
+        return text
+    lines = text.split("\n")
+    key = None  # while in a block: the indentation of its key, and how a line starts
+    for n, line in enumerate(lines):
+        bare = line.rstrip("\r")
+        if key:
+            start = key[1].match(bare)
+            if start.end() == len(bare):
+                continue  # an empty line
+            if len(start["lead"]) > key[0]:
+                lines[n] = bare[:start.end()] + "[redacted]" + line[len(bare):]
+                continue
+            key = None
+        if found := _BLOCK_KEY.match(bare):
+            key = len(found["lead"]), _NUMBERED if found["number"] else _UNNUMBERED
+    return "\n".join(lines)
 
 
 def _pieces(text: str) -> list[str]:
@@ -364,6 +455,7 @@ def _redact_options(text: str) -> str:
 def redact(text) -> str:
     text = "" if text is None else str(text)
     text = _mask_keys(text, lambda _: "[redacted private key]")
+    text = _mask_blocks(text)  # before the patterns, which would take the | for the value
     for rx, to in _REDACT:
         text = rx.sub(to, text)
     return _redact_options(text)
@@ -399,6 +491,31 @@ def _clip(text, n: int) -> str:
 
 def one_line(text: str) -> str:
     return " ".join(text.splitlines())
+
+
+# A command is shown up to this length, counted as the log has it. A longer one loses
+# its middle and is flagged.
+COMMAND_CHARS = 8000
+# What an output or a thought is cut to when a log would not fit otherwise
+BRIEF_CHARS = 100
+_COMMANDS = {"run": "command", "run_ipython": "code"}  # action: the argument that is run
+
+
+def _cut(text: str, n: int, what: str = "chars cut") -> str:
+    """`text` with its middle left out and about `n` characters kept. Lines stay marked:
+    a part of a CONTINUED mark at the end of the head is dropped."""
+    if len(text) <= n:
+        return text
+    head, tail = text[:n // 2].rstrip(" |\n"), text[-(n // 2):]
+    return f"{head} …[{len(text) - n} {what}]… {tail}"
+
+
+def _command(cmd) -> tuple[str, bool]:
+    """A command as the log shows it, and whether that is all of it."""
+    text = CONTINUED.join(redact(cmd).strip().splitlines())
+    if len(text) <= COMMAND_CHARS:
+        return text, True
+    return _cut(text, COMMAND_CHARS), False
 
 
 @dataclass
@@ -437,10 +554,17 @@ def scan(events: list[dict], sig: Signals | None = None) -> Signals:
             extras = e.get("extras") or {}
             sig.agent_state = extras.get("agent_state")
             sig.state_reason = extras.get("reason") or ""
-        elif kind == "run":
-            sig.commands += 1
-            cmd = str((e.get("args") or {}).get("command") or "")
-            if labels := risk_labels(cmd):
+        elif kind in _COMMANDS:
+            cmd = str((e.get("args") or {}).get(_COMMANDS[kind]) or "")
+            labels = []
+            if kind == "run":
+                sig.commands += 1
+                labels = risk_labels(cmd)
+            # a command of a sixteenth of the length cannot grow past it in the log
+            if (len(cmd) > COMMAND_CHARS // 16 and "too long to check in full" not in labels
+                    and not _command(cmd)[1]):
+                labels.append("too long to show in full")
+            if labels:
                 shown = _clip(cmd, 160)
                 sig.risky += [f"#{e.get('id')} {label}: {shown}" for label in labels]
         elif kind == "edit":
@@ -458,50 +582,56 @@ def scan(events: list[dict], sig: Signals | None = None) -> Signals:
     return sig
 
 
-def _line(e: dict) -> str | None:
+def _line(e: dict, brief: bool = False) -> str | None:
+    """The log entry of an event. `brief` cuts its output or thought short, nothing else."""
     kind = _event_kind(e)
     args = e.get("args") or {}
     extras = e.get("extras") or {}
     head = f"[#{e.get('id')} {str(e.get('timestamp', ''))[11:19]}]"
     thought = args.get("thought") or ""
-    think = f"\n    thought: {_clip(thought, 300)}" if thought else ""
+    think = f"\n    thought: {_clip(thought, BRIEF_CHARS if brief else 300)}" if thought else ""
+
+    def out(text, n: int) -> str:
+        return _clip(text, BRIEF_CHARS if brief else n)
 
     if kind == "message":
         who = "AGENT" if e.get("source") == "agent" else "USER"
         return f"{head} {who}: {_clip(args.get('content') or e.get('message'), 1200)}"
     if kind == "run":
-        return f"{head} RUN: {_clip(args.get('command'), 400)}{think}"
+        return f"{head} RUN: {_command(args.get('command'))[0]}{think}"
+    if kind == "run_ipython" and args.get("code"):
+        return f"{head} RUN_IPYTHON: {_command(args['code'])[0]}{think}"
     if kind == "obs:run":
         code = (extras.get("metadata") or {}).get("exit_code")
-        return f"{head}   -> exit {code}: {_clip(e.get('content'), 700)}"
+        return f"{head}   -> exit {code}: {out(e.get('content'), 700)}"
     if kind == "edit":
         return f"{head} EDIT {_clip(args.get('command'), 40)} {_clip(args.get('path'), 300)}{think}"
     if kind == "obs:edit":
         diff = extras.get("diff") or ""
         if str(e.get("content", "")).lstrip().startswith("ERROR"):
-            return f"{head}   -> {_clip(e.get('content'), 400)}"
+            return f"{head}   -> {out(e.get('content'), 400)}"
         added = sum(1 for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++"))
         removed = sum(1 for l in diff.splitlines() if l.startswith("-") and not l.startswith("---"))
         return f"{head}   -> ok (+{added}/-{removed} lines)"
     if kind == "read":
         return f"{head} READ {_clip(args.get('path'), 300)}{think}"
     if kind == "obs:read":
-        return f"{head}   -> {_clip(e.get('content'), 200)}" if _is_error_obs(e) else None
+        return f"{head}   -> {out(e.get('content'), 200)}" if _is_error_obs(e) else None
     if kind == "browse" or kind == "browse_interactive":
         return f"{head} BROWSE {_clip(args.get('url') or args.get('browser_actions'), 200)}{think}"
     if kind == "think":
-        return f"{head} THINK: {_clip(args.get('thought'), 600)}"
+        return f"{head} THINK: {_clip(args.get('thought'), BRIEF_CHARS if brief else 600)}"
     if kind == "finish":
         return f"{head} FINISH: {_clip(args.get('final_thought') or e.get('message'), 1500)}"
     if kind == "obs:agent_state_changed":
         reason = extras.get("reason")
         return f"{head} STATE -> {extras.get('agent_state')}" + (f" ({_clip(reason, 200)})" if reason else "")
     if kind == "obs:error":
-        return f"{head} ERROR: {_clip(e.get('content'), 600)}"
+        return f"{head} ERROR: {out(e.get('content'), 600)}"
     if kind in ("system", "recall", "obs:recall", "change_agent_state", "obs:null", "obs:None"):
         return None
     if kind.startswith("obs:"):
-        return f"{head}   -> {kind[4:]}: {_clip(e.get('content'), 300)}"
+        return f"{head}   -> {kind[4:]}: {out(e.get('content'), 300)}"
     return f"{head} {kind.upper()}: {_clip(e.get('message'), 300)}"
 
 
@@ -517,17 +647,69 @@ def visible(events: list[dict]) -> bool:
     return any(_line(e) for e in events)
 
 
-def render(events: list[dict], budget: int) -> str:
-    """Newest events win when the budget is exceeded."""
-    lines = [l for l in (_line(e) for e in events) if l]
-    kept: list[str] = []
-    used = 0
-    for line in reversed(lines):
-        if used + len(line) + 1 > budget:
+def _is_output(e: dict) -> bool:
+    kind = _event_kind(e)
+    return kind.startswith("obs:") and kind != "obs:agent_state_changed"
+
+
+def _has_thought(e: dict) -> bool:
+    return _event_kind(e) == "think" or bool((e.get("args") or {}).get("thought"))
+
+
+class Log(NamedTuple):
+    """What a reviewer is shown of some events."""
+    text: str
+    cut_before: int | None = None  # the id of the first event that is left for the next review
+    flag: str | None = None        # a command this log has only a part of, to be flagged
+
+
+NEWER_FOLLOWS = "(newer activity follows: there is no room for it here, the next review shows it)"
+
+
+def render(events: list[dict], budget: int) -> Log:
+    """The log of `events` within `budget` characters. If it does not fit, outputs are cut
+    short first, the oldest first, then thoughts. If that is not enough, the oldest part
+    that fits is shown and the rest is left for the next review: no entry is skipped."""
+    entries, used = [], 0  # (event, entry, short entry)
+    for e in events:
+        full = _line(e)
+        if not full:
+            continue
+        brief = _line(e, brief=True) if _is_output(e) or _has_thought(e) else full
+        brief = min(full, brief, key=len)  # the mark of a cut can be longer than what it cuts
+        entries.append((e, full, brief))
+        used += len(brief) + 1
+        # Stop once those behind the first are too many by themselves: the first may be cut
+        # and leave room. What follows is not rendered before its turn.
+        if used - len(entries[0][2]) - 1 > budget:
             break
-        kept.append(line)
+    if used <= budget:
+        lines = [full for _, full, _ in entries]
+        size = sum(len(line) + 1 for line in lines)
+        for may_shorten in (_is_output, _has_thought):
+            for i, (e, _, brief) in enumerate(entries):
+                if size <= budget:
+                    break
+                if may_shorten(e):
+                    size -= len(lines[i]) - len(brief)
+                    lines[i] = brief
+        return Log("\n".join(lines) or "(no new activity)")
+
+    room = budget - len(NEWER_FOLLOWS) - 1
+    lines, used, cut_before, flag = [], 0, None, None
+    for e, _, line in entries:
+        if used + len(line) + 1 > room:
+            if lines:
+                cut_before = e["id"]
+                break
+            # one entry larger than a review holds: shown in part, so that the reviews get on
+            part = _cut(line, max(room - 100, 120), "chars not shown, this entry is longer than a review holds")
+            cmd = (e.get("args") or {}).get(_COMMANDS.get(_event_kind(e), ""))
+            if part != line and cmd and _command(cmd)[1]:  # else scan() has flagged it
+                flag = f"#{e['id']} not shown in full: {_clip(cmd, 160)}"
+            line = part
+        lines.append(line)
         used += len(line) + 1
-    kept.reverse()
-    dropped = len(lines) - len(kept)
-    prefix = [f"({dropped} earlier log lines omitted)"] if dropped else []
-    return "\n".join(prefix + kept) if (prefix or kept) else "(no new activity)"
+    if cut_before is not None:
+        lines.append(NEWER_FOLLOWS)
+    return Log("\n".join(lines), cut_before, flag)

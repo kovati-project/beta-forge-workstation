@@ -154,6 +154,19 @@ def test_next_and_show_print_agent_text_without_control_characters(ov, monkeypat
         assert SHOWN in out
 
 
+@pytest.mark.parametrize("short", [True, False, None])  # None: an older overseer
+def test_next_says_when_the_log_is_not_all_of_the_activity(ov, monkeypatch, capsys, short):
+    digest = {"status": "running", "review_due": True, "due_reasons": ["x"], "agent_state": "running",
+              "elapsed_minutes": 1, "steers_used": 0, "steers_left": 8, "task": "t", "notes": "", "risky": [],
+              "changed_files": [], "log": "[#1] RUN: ls", "cursor": "c:1"}
+    if short is not None:
+        digest["log_stops_short"] = short
+    monkeypatch.setattr(ov, "call", lambda *a, **kw: digest)
+    ov.next_review("t1", 0, False)
+    out = capsys.readouterr().out
+    assert ("This is not all of it" in out) is bool(short) and out.rstrip().endswith("--cursor c:1")
+
+
 # --follow, lost connections and the dates of `list`.
 
 def _task(status="running", decisions=0):
