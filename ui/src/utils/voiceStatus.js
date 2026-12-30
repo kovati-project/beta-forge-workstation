@@ -1,4 +1,4 @@
-import { noAnswer } from './apiErrors';
+import { noAnswer } from './apiErrors.js';
 
 // How the Voice tab shows speech-to-text, from GET /api/voice/status.
 //
