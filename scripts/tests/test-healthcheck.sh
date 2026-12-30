@@ -92,6 +92,9 @@ STUBEOF
 #   STUB_HANG="ps info"  these docker subcommands never answer (all = every one)
 #   STUB_HANG_ON="a b"   `docker inspect` of these containers never answers
 #   STUB_PS_FAIL=1       `docker ps` fails at once (a stopped Docker)
+#   STUB_GONE="a b"      listed by `docker ps`, but gone by the time `docker inspect` asks
+#   STUB_HEALTH_FAIL=fail the one `docker inspect` of every container's health fails as a
+#                        whole: an error and exit 1; =empty: exit 0 and no output
 #   STUB_EXEC_RC=137     `docker exec` ends at once with this status
 #   STUB_SLEEP_ON=word   the call of this subcommand or container sleeps 3 s, after
 #                        creating STUB_SLEEP_MARK; STUB_CATCHES_INT=1: Ctrl-C then ends
@@ -118,7 +121,7 @@ case "$1" in
     [ -z "${STUB_PS_FAIL:-}" ] || exit 1
     # `docker ps --format {{.Names}}`: the running containers, crash loops included
     case "$*" in
-      *--format*) for r in ${STUB_RUNNING:-} ${STUB_RESTARTING:-}; do echo "$r"; done ;;
+      *--format*) for r in ${STUB_RUNNING:-} ${STUB_RESTARTING:-} ${STUB_GONE:-}; do echo "$r"; done ;;
     esac ;;
   info) echo "Server Version: stub" ;;
   compose) echo "Docker Compose version stub" ;;
@@ -133,6 +136,10 @@ case "$1" in
     }
     # `docker inspect -f '{{.Name}} <health>' a b ...`: a line for each, "/name status"
     if [ "$2" = -f ] && [[ "$3" == "{{.Name}} "* ]]; then
+      case "${STUB_HEALTH_FAIL:-}" in
+        fail) echo "Error response from daemon: stub failure" >&2; exit 1 ;;
+        empty) exit 0 ;;
+      esac
       rc=0
       shift 3
       for c in "$@"; do
@@ -733,6 +740,29 @@ rc=$?
 check "mixed: exit 1, one failure" bash -c '[ "$1" -eq 1 ] && [ "$2" = 1 ]' _ "$rc" "$(hc_failed)"
 check "...the unhealthy one named" said "✗.*mcp-relay (Docker healthcheck: unhealthy"
 check "...the starting one neutral" said "◇.*mcp-egress (Docker healthcheck: still starting)"
+# one container gone since `docker ps`: the call fails, but the others are still judged
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_GONE="mcp-gone" STUB_UNHEALTHY="mcp-relay" STUB_STATUS_JSON="$HUIHUI_JSON"
+rc=$?
+check "one container gone in between: the others judged, exit 1" bash -c '[ "$1" -eq 1 ] && [ "$2" = 1 ]' _ "$rc" "$(hc_failed)"
+check "...the unhealthy one named" said "✗.*mcp-relay (Docker healthcheck: unhealthy"
+check "...the healthy ones counted" said "✓.* $(( $(wc -w <<<"$HUIHUI_RUN") - 1 )) container(s) report healthy"
+check "...no warning about unread states" bash -c '! grep -q "health states could not be read" "$0"' "$WORK/out"
+# docker inspect fails as a whole: a warning, no green line, not a failure
+for how in fail empty; do
+    run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_UNHEALTHY="mcp-relay" STUB_HEALTH_FAIL=$how STUB_STATUS_JSON="$HUIHUI_JSON"
+    rc=$?
+    check "docker inspect $how as a whole: exit 0" test "$rc" -eq 0
+    check "...a warning that the states could not be read" \
+        said "⚠.*Docker health states could not be read for $(wc -w <<<"$HUIHUI_RUN" | tr -d ' ') running container(s)"
+    check "...counted as one warning" test "$(warnings)" = $(( healthy_warnings + 1 ))
+    check "...no line that reads as a pass" bash -c '! grep -q "container(s) report healthy" "$0"' "$WORK/out"
+done
+# no running container but the overseer: a neutral line, nothing asked
+: > "$WORK/docker.log"
+run_hc STUB_RUNNING="openhands-overseer" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_DOCKER_LOG="$WORK/docker.log"
+check "only the overseer runs: 'No other running containers'" said "◇.*No other running containers"
+check "...no count of healthy ones" bash -c '! grep -q "container(s) report healthy" "$0"' "$WORK/out"
+check "...no docker inspect of the health states" bash -c '! grep -q "^inspect -f {{.Name}} " "$0"' "$WORK/docker.log"
 # a crash loop that is unhealthy too: named here as well
 run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_UNHEALTHY="authentik-worker" STUB_STATUS_JSON="$HUIHUI_JSON"
 rc=$?

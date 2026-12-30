@@ -96,7 +96,6 @@ def proxy(_llm_proxy_module, monkeypatch):
         load_profiles=lambda: PROFILES)
     monkeypatch.setattr(llm_proxy, "_host", host)
     monkeypatch.setattr(llm_proxy, "TRANSPORT", httpx.MockTransport(vllm))
-    monkeypatch.setattr(llm_proxy, "_client", None)
     llm_proxy._models_cache.clear()
     for var in ("LLM_PROXY_API_KEY", "LLM_PROXY_LAN_API_KEY", "LLM_PROXY_MAX_BODY_BYTES", "LLM_PROXY_READ_TIMEOUT",
                 "LLM_PROXY_CONNECT_TIMEOUT", "LLM_PROXY_PORT"):
@@ -368,8 +367,9 @@ def test_the_default_limits(monkeypatch):
 
 def test_the_client_uses_the_configured_timeouts(proxy, monkeypatch):
     monkeypatch.setenv("LLM_PROXY_READ_TIMEOUT", "42")
-    monkeypatch.setattr(llm_proxy, "_client", None)
-    assert llm_proxy.get_client().timeout.read == 42.0
+    assert _chat(proxy).status_code == 200
+    assert proxy.vllm.calls[-1].url.path == "/v1/chat/completions"
+    assert proxy.vllm.calls[-1].extensions["timeout"]["read"] == 42.0
 
 
 def test_an_upstream_timeout_is_a_504(proxy):

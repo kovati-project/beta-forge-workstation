@@ -27,7 +27,7 @@ Kohya, Axolotl and Unsloth are started by their loadouts (`training-lora-image`,
 ssh kasemo@10.10.10.2 "bash ~/share/src/beta-workstation/scripts/setup-storage-phase07.sh"
 ```
 
-Creates (`deploy-phase07.sh` runs it too):
+Creates (`deploy-phase07.sh` runs it too; on a re-run the owners stay, see [Owners under `/data`](../../scripts/README.md#owners-under-data)):
 - `/data/datasets/{images,text,audio}`
 - `/data/datasets/images/{raw,tagged,rejected}`
 - `/data/datasets/text/{raw,formatted,validation}`
