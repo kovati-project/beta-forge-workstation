@@ -360,9 +360,20 @@ async def test_unreadable_secret_file_disables_the_channel_loudly(notify, monkey
     assert notify.net.requests == []     # never sent without the credentials the operator asked for
 
 
+@pytest.mark.anyio
+async def test_an_unreadable_secret_file_is_reported_by_its_error_type_only(notify, monkeypatch, tmp_path):
+    missing = tmp_path / "kovati-secret-dir" / "token"
+    _webhook_env(monkeypatch, ALERT_WEBHOOK_BEARER_TOKEN_FILE=str(missing))
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["webhook"]["error"] == \
+        "not configured: ALERT_WEBHOOK_BEARER_TOKEN_FILE is not readable (FileNotFoundError)"
+    assert "kovati-secret-dir" not in notify.mod.channel_states()["webhook"]["error"]
+
+
 @pytest.mark.parametrize("env,fragment", [
     ({"ALERT_WEBHOOK_URL": "ftp://x/y"}, "http(s)"),
     ({"ALERT_WEBHOOK_BEARER_TOKEN": "t", "ALERT_WEBHOOK_BASIC_USER": "u", "ALERT_WEBHOOK_BASIC_PASSWORD": "p"}, "not both"),
+    ({"ALERT_WEBHOOK_BEARER_TOKEN": "t", "ALERT_WEBHOOK_BASIC_PASSWORD": "p"}, "not both"),
     ({"ALERT_WEBHOOK_BASIC_USER": "u"}, "together"),
     ({"ALERT_WEBHOOK_FORMAT": "xml"}, "must be one of auto, json, text, ntfy, discord"),
 ])
@@ -374,6 +385,19 @@ async def test_webhook_misconfiguration_is_reported_not_sent(notify, monkeypatch
     result = await notify.mod.deliver(_payload(_alert()))
     assert result["webhook"]["ok"] is False and fragment in result["webhook"]["error"]
     assert notify.net.requests == []
+
+
+@pytest.mark.anyio
+async def test_an_unexpected_send_error_is_given_by_its_type_only_and_not_retried(notify, monkeypatch):
+    _webhook_env(monkeypatch)
+    tries = []
+
+    def broken(request):
+        tries.append(request)
+        raise ValueError(f"cannot send to {request.url}")
+    notify.net.handler = broken
+    result = await notify.mod.deliver(_payload(_alert()))
+    assert result["webhook"]["error"] == "ValueError" and len(tries) == 1
 
 
 @pytest.mark.anyio

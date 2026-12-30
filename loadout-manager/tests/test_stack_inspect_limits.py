@@ -741,3 +741,32 @@ def test_images_list_offers_the_record_that_holds(limits, monkeypatch, runs, old
 def test_a_damaged_not_confirmed_record_is_a_damaged_record(limits, rec):
     with pytest.raises(ValueError):
         limits.stack._checked_record(rec)
+
+
+def test_an_unsure_update_that_cannot_read_the_record_file_says_do_not_roll_back(limits, monkeypatch):
+    _grafana_runs(limits)
+    limits.record_path.parent.mkdir(parents=True, exist_ok=True)
+    limits.record_path.write_text("[]")         # not an object: the records cannot be read
+    _delay(limits, monkeypatch, _image_inspect(REF))
+    lines = _post_update(limits)
+    i = lines.index("✓ grafana is up to date")
+    assert lines[i + 1].startswith(f"Note: grafana: Docker did not answer `docker image inspect` "
+                                   f"within {QUERY}s")
+    assert lines[i + 1].endswith(f"{OLD[:19]} ({REF}): do not roll it back.")
+    assert limits.record_path.read_text() == "[]"
+    assert lines[-1].startswith("Update finished with 2 error(s): grafana: applied, but Docker "
+                                "did not answer whether its image changed")
+
+
+def test_a_container_whose_state_comes_back_short_is_looked_for_not_a_500(limits):
+    """Fewer fields than asked for: then whether it is there tells how it stands."""
+    from api import db_gate
+    _record(limits)
+    _healthy_rollback(limits)       # `docker ps -a` does not list grafana: it is gone
+    limits.exec.on(lambda a: a[:2] == ["docker", "inspect"] and a[-2] == db_gate.STATE_FORMAT,
+                   lines=["starting true false t1"])
+    limits.exec.on(_inspect("RestartCount", "grafana"), lines=["0 starting"])
+    r = _rollback(limits)
+    assert r.status_code == 502, r.text
+    assert _message(r).startswith("grafana did not stay running and healthy after being recreated")
+    assert limits.exec.find("ps", "-a")
