@@ -35,7 +35,11 @@ A command longer than 100,000 characters is flagged and not checked in full.
 
 The changed files of a digest or review are those OpenHands lists for the git
 repositories in the workspace. When it cannot give the list, the digest and the model
-are told `(could not be read)`; `(none)` means an empty list was read.
+are told `(could not be read)`; `(none)` means an empty list was read. A conversation that
+is known to be closed (see [The report](#the-report)) is not asked for the list. The
+entries then say `(could not be read: the conversation was closed, ...)`, followed by the
+list that an earlier review or digest of that conversation was given, if one was, under
+`Older list, from the last review; it may be out of date:`.
 
 ## What a review shows
 
@@ -99,7 +103,9 @@ diffs. This holds for `done` and `stop`, a limit, a failure and a `stop <id>`.
   `(none)` means an empty list was read.
 - A conversation that is known to be closed (its status was seen to be `STOPPED`,
   `ARCHIVED` or `ERROR`, or OpenHands no longer has it) is not read, because that can
-  start its old sandbox again. The report says so and shows the older list.
+  start its old sandbox again. This holds for a digest and a review too. The report says
+  so and shows the older list. Once its status reads as running again, or it takes a
+  message, it is read again.
 - Once the agent is stopped, its events are read once more, for at most 2 seconds, so
   that a command it ran since the last poll is flagged too. If that fails, or the
   conversation could not be stopped, the report says that what was run in the last

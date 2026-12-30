@@ -2,6 +2,7 @@
 returns one structured decision per review."""
 
 import json
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Literal
@@ -123,7 +124,11 @@ def render_review(r: ReviewInput) -> str:
     else:
         files = "\n".join(f"- {f}" for f in r.changed_files[:60]) or "(none reported)"
         if len(r.changed_files) > 60:
-            files += f"\nand {len(r.changed_files) - 60} more"
+            more = len(r.changed_files) - 60
+            # An older list that was cut already ends in the count of what it left out.
+            if cut := re.fullmatch(r"and (\d+) more", r.changed_files[-1]):
+                more += int(cut[1]) - 1
+            files += f"\nand {more} more"
     risky = "\n".join(f"- {x}" for x in r.risky) or "(none)"
     return redact(
         f"<task>\n{r.task}\n</task>\n\n"

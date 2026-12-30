@@ -23,6 +23,7 @@ DIFF_SOURCE_CHARS = 400_000  # both sides of a file together: larger ones are no
 DIFF_THREAD_CHARS = 20_000   # larger ones are compared off the event loop
 DIFF_ERRORS = 3              # diffs that failed in a row: no more are asked for
 UNREAD = "(could not be read)"
+OLDER_LIST = "Older list, from the last review; it may be out of date:"
 # Records of a decision a reviewer gave. A `discarded` one counts if it has notes.
 _ANSWERS = ("continue", "steer", "done", "stop", "escalate")
 
@@ -204,7 +205,7 @@ def compose(tid: str, status: str, reason: str, task: dict, records: list[dict],
     if files is None:  # never shown as "(none)"; what is older is said to be so
         parts.append(f"(could not be read: {(changes and changes.why) or unread})")
         if older is not None:
-            parts.append("Older list, from the last review; it may be out of date:")
+            parts.append(OLDER_LIST)
             parts += older or ["(it was empty then)"]
     else:
         if changes.stale:

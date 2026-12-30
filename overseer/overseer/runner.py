@@ -20,7 +20,8 @@ from .config import Config
 from .digest import (IDLE_STATES, Flags, Signals, is_pause, is_sent_message, is_state, one_line, redact,
                      redact_repr, render, scan, visible)
 from .openhands import UnusableAnswer
-from .report import UNREAD, Changes, compose, file_line, file_list, read_changes, short_report
+from .report import (OLDER_LIST, UNREAD, Changes, compose, file_line, file_list, read_changes,
+                     short_report)
 from .store import Store
 from .supervisor import REVIEW_TIMEOUT, Decision, ModelRefused, ModelUnreachable, ReviewInput
 
@@ -319,6 +320,8 @@ class Overseer:
             raise sqlite3.OperationalError("not sent: it could not be recorded")
         await self.oh.send_message(t["conversation"], text)
         if run:  # the agent's idle state is stale until it picks the message up
+            if run.closed == t["conversation"]:  # it took a message: it runs again
+                run.closed = None
             run.grace_until = self.clock() + run.grace_seconds()
         record = partial(self.store.add_decision, tid, t["conversation"], "operator", "steer", message=text)
         try:
@@ -1942,7 +1945,14 @@ class TaskRun:
         return out
 
     async def _changed_files(self, cid: str) -> list[str] | None:
-        """None: the list could not be read."""
+        """None: the list could not be read. A conversation known to be closed is not asked:
+        the entries say so, with the list that was read earlier, if one was."""
+        if cid == self.closed:  # asking could start its old sandbox again
+            unread, older = [f"(could not be read: {CLOSED_UNREAD})"], self._older_files(cid)
+            if older is None:
+                return unread
+            # Without the report's "- ": the reviewer's prompt puts its own before each entry.
+            return unread + [OLDER_LIST] + [f.removeprefix("- ") for f in older or ["(it was empty then)"]]
         try:
             changes = await self.oh.git_changes(cid)
         except httpx.HTTPError as e:
@@ -1953,6 +1963,10 @@ class TaskRun:
         if not self.ended:  # kept, shortened, for a report that cannot read the list itself
             self.seen_files = (cid, file_list(changes))
         return [file_line(c) for c in changes]
+
+    def _older_files(self, cid: str) -> list[str] | None:
+        """The lines of the list last read of `cid` for a digest or review; None: none was."""
+        return self.seen_files[1] if self.seen_files and self.seen_files[0] == cid else None
 
     def _can_escalate(self, t: dict) -> bool:
         return bool(self.cfg.escalation_llm_model) and t["escalations"] < self.cfg.max_escalations
@@ -2116,7 +2130,7 @@ class TaskRun:
             unread = "it was not read" if cid else "no conversation was running"
             if cid and cid == self.closed:
                 unread = CLOSED_UNREAD
-            older = self.seen_files[1] if self.seen_files and self.seen_files[0] == cid else None
+            older = self._older_files(cid)
             missing = [note for note, applies in (
                 ("(those of conversations before a restart are not listed)", self.flags_before),
                 ("(what was run in the last seconds may be missing)", self.flags_missed)) if applies]

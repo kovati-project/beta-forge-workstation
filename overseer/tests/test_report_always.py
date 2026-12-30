@@ -782,8 +782,9 @@ async def test_a_conversation_that_takes_no_message_is_not_read_at_the_end(harne
     tid = ov.submit(TASK)
     [t] = await finish(ov, tid)
     assert t["status"] == "done" and len(refused) == 1
-    # One read for each review, none for the report
-    assert len([o for o in order if o[0] == "git" and o[1] == "c1"]) == len(sup.reviews) == 2
+    # One read for the first review; none for the second, after the refusal, or for the report
+    assert len([o for o in order if o[0] == "git" and o[1] == "c1"]) == 1 and len(sup.reviews) == 2
+    assert sup.reviews[1].changed_files == [CLOSED, OLDER, "A hello.py"]
     assert section(t["report"], "Changed files") == f"{CLOSED}\n{OLDER}\n- A hello.py"
 
 
