@@ -6,9 +6,11 @@
 // the answer was not JSON for a 200 that cannot be read. Sidebar, Dashboard
 // metrics, activity and services notice, Monitor hotspots, tiles and history
 // graphs, the active alerts and the alert history.
-import { describe, expect, it } from 'vitest';
-import { pageText, renderPage } from './helpers.jsx';
+import { act } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { error, reply, signInRedirect } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
 import { appReducer, initialState } from '../../src/context/appReducer';
 import {
   NOT_JSON, NOT_SIGNED_IN, SIGNED_OUT, failureLine, failureText, isSignedOut, needsSignIn, readFailure,
@@ -152,6 +154,56 @@ describe('Dashboard: the services notice', () => {
     expect(grid).toMatch(new RegExp(`Unavailable: services ?[^.]*${shown.source}`));
     if (SIGN_IN.includes(shown)) expect(grid).not.toMatch(/Retrying/);
     else expect(grid).toMatch(/Retrying every 10 seconds/);
+  });
+});
+
+// A failure text from the helper is a full sentence: a notice that adds its own
+// sentence after it does not add a second period ("sign in.. Showing").
+describe('notices about a list that is now old', () => {
+  afterEach(() => vi.useRealTimers());
+  const advance = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+  // /api/services answers, then `fail` on the next polls.
+  const staleServices = async (route, fail) => {
+    fakePollTimers();
+    const state = { failing: false };
+    const { container, api } = await renderPage(route, {
+      overrides: { 'GET /api/services': () => (state.failing ? fail() : d.services()) },
+    });
+    state.failing = true;
+    await advance(10000);
+    await settle(api);
+    return pageText(container);
+  };
+
+  it.each([
+    ['the sign-in redirect', signInRedirect, SIGNED_OUT],
+    ['the API\'s own 401', () => error(401, API_401), `${NOT_SIGNED_IN}: ${API_401}.`],
+    ['a 200 that is not JSON', htmlPage, `${NOT_JSON}.`],
+  ])('Expose, MCP servers and endpoints: %s', async (_, fail, sentence) => {
+    const text = await staleServices('/expose', fail);
+    const notice = `${sentence} Showing the last list received.`;
+    expect(text).toContain(`Unavailable: MCP server status${notice}`);
+    expect(text).toContain(`Unavailable: endpoint status${notice}`);
+    expect(text).not.toMatch(/[^.]\.\. /);
+  });
+
+  it('Dashboard services notice: signed out, with the last list, does not say retrying', async () => {
+    const text = await staleServices('/dashboard', signInRedirect);
+    expect(text).toContain(`Unavailable: services${SIGNED_OUT} Showing the last list received.`);
+    expect(text).not.toMatch(/[^.]\.\. |Retrying/);
+  });
+
+  it('Dashboard services notice: an error with the last list is retried', async () => {
+    const text = await staleServices('/dashboard', () => error(500, 'Docker went away.'));
+    expect(text).toContain('Unavailable: servicesDocker went away. Showing the last list received; retrying every 10 seconds.');
+  });
+
+  it('the /status notices: a reason that ends a sentence gets no second period', async () => {
+    const { container } = await renderPage('/dashboard', { overrides: { 'GET /status': () => error(500, 'The backend broke.') } });
+    const text = pageText(container);
+    expect(text).toContain('The backend broke. Retrying.');
+    expect(text).not.toMatch(/[^.]\.\. /);
   });
 });
 

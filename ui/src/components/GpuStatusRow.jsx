@@ -4,6 +4,7 @@ import { bridgedGpus, loadGpuCount, saveGpuCount } from '../utils/gpus';
 import { GpuCard } from './GpuCard';
 import { Unavailable } from './Unavailable';
 import './GpuStatusRow.css';
+import { asSentence } from '../utils/apiErrors';
 
 export function GpuStatusRow() {
   const { state } = useApp();
@@ -19,7 +20,7 @@ export function GpuStatusRow() {
     return (
       <div className="gpu-status-row">
         {state.statusError && (
-          <Unavailable what="GPU status refresh" reason={`${state.statusError}. The cards show the last reading received.`} />
+          <Unavailable what="GPU status refresh" reason={`${asSentence(state.statusError)} The cards show the last reading received.`} />
         )}
         {state.knownGpus.map((i) => (byIndex.has(i) ? (
           <GpuCard key={i} gpu={byIndex.get(i)} bridged={bridged.includes(i)} activeProfile={state.activeProfile} />
