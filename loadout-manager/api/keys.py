@@ -355,7 +355,7 @@ def create_key(name: str, scope: Optional[str] = None, bootstrap: bool = False) 
                 if e.usable:
                     _warn_unreadable(e)
                     raise HTTPException(status_code=409, detail="API keys already exist; "
-                                        "bootstrap is only available while there are none")
+                                        "bootstrap is only available while there is no admin key")
                 logger.warning("Bootstrap refused: %s exists but holds no readable keys", KEYS_FILE)
                 raise HTTPException(
                     status_code=409, detail="The API key file exists but holds no readable keys; "

@@ -264,8 +264,9 @@ takes no key at all.
 
 To replace a key, create the new one first, move what uses it over, then revoke
 the old one (Expose > API Keys, or `DELETE /api/keys/<name>`). The host scripts
-use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`): put the
-new one there before you revoke the old one.
+use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`;
+`healthcheck.sh` reads only its environment): put the new one there before you
+revoke the old one.
 
 While sign-in is on, revoking the last admin key answers 409 and removes
 nothing: create another admin key first. An Authentik admin signed in through
