@@ -439,8 +439,8 @@ bash scripts/predeploy-check.sh
 If `deploy-ui.sh` fails or is interrupted, run that line again until it prints `Deploy complete`
 before the Loadout Manager image is built; `--docker-only` would build from what is left.
 
-`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs from later `main` in three ways
-(the later one names `IMAGE` in its `--help`):
+`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs in three ways from later `main` (which
+names `IMAGE` in its `--help`; these two do not):
 
 - `unknown` in a database line means the password was not tested, and the exit code ignores it.
   For `postgres/langfuse` or `dify-db/dify` that is a **STOP**: do what the line says (a database
@@ -650,8 +650,8 @@ deploy; see "Authentik cannot save uploads or read custom templates" in the
 [troubleshooting runbook](../troubleshooting-runbook.md) later. **STOP** on `ERROR`, or if
 the script says Caddy was not started, failed to start or failed to reload.
 
-Only to go back to the old Caddyfile: use the copy from step 1, not the newest `.bak`, which is
-the cut file after a second run.
+**Not part of this step**, only to go back to the old Caddyfile: use the copy from step 1. The
+newest `.bak` is the cut file after a `cp:` error and a second run.
 
 ```bash
 sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile && sudo cmp "$NBK/Caddyfile.live" /data/caddy/Caddyfile \
