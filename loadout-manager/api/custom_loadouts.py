@@ -23,6 +23,11 @@ Services must come from the managed compose files
 (switch_steps.MANAGED_COMPOSE_FILES) because those are the only stacks a switch
 or /stop tears down. A loadout that started anything else would leave it holding
 VRAM behind the manager's back.
+
+A save writes back what was read, so what reading leaves out would be gone: a
+repeated name, anything outside 'loadouts:', or every loadout of a file that was
+emptied. The file that still holds it is first kept as <name>.damaged, and
+skipped() says so.
 """
 
 import copy
@@ -30,6 +35,7 @@ import logging
 import math
 import os
 import re
+import stat
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -37,6 +43,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 import yaml
 
 from . import limits, state_files, yaml_load
+from .activity import log_event
 from .env_number import env_number
 from .json_depth import TOO_DEEP, too_deep
 from .log_limit import warn_occasionally
@@ -73,7 +80,11 @@ INVALID_ENTRY = "the stored entry cannot be checked; see the loadout-manager log
 
 
 def skipped() -> Dict[str, str]:
-    return dict(_skipped)
+    # Looked up here, not in merge(): it must go when the copies are removed.
+    kept = [c.name for c in _copy_names(CUSTOM_PATH) if os.path.lexists(c)]
+    note = {"(kept copy)": f"{', '.join(kept)} beside the custom loadouts file holds what a "
+                           f"save would have lost; remove it once you have what you need"}
+    return {**_skipped, **(note if kept else {})}
 
 
 def unusable() -> Dict[str, str]:
@@ -478,6 +489,147 @@ def _represent_int(dumper: yaml.SafeDumper, value: int) -> yaml.Node:
 _Dumper.add_representer(int, _represent_int)
 
 
+# ── What a save would lose ───────────────────────────────────────────────────
+
+_NULL = "tag:yaml.org,2002:null"
+_MERGE_KEY = "tag:yaml.org,2002:merge"
+
+
+def _bak(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".bak")
+
+
+def _copy_names(path: Path) -> List[Path]:
+    """<name>.damaged, .damaged-2, ...: the names state_files.set_aside() gives."""
+    return [path.with_name(path.name + ".damaged" + (f"-{n}" if n > 1 else ""))
+            for n in range(1, state_files.MAX_COPIES + 1)]
+
+
+def _compose(path: Path) -> Optional[yaml.Node]:
+    """The document at ``path`` as nodes, which still have what loading drops.
+    Errors as yaml_load.load() gives them: they quote nothing of the file."""
+    try:
+        return yaml.compose(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+    except OSError:
+        raise
+    except Exception as e:
+        raise yaml_load.YamlParseError(
+            f"{type(e).__name__} in {path.name}{yaml_load.position(e)}") from None
+
+
+def _repeated(node: yaml.Node) -> List[str]:
+    """The keys a mapping has more than once: loading keeps only the last."""
+    seen: Set[Tuple] = set()
+    twice: Dict[str, None] = {}
+    for key, _ in node.value if isinstance(node, yaml.MappingNode) else []:
+        if key.tag == _MERGE_KEY or not isinstance(key, yaml.ScalarNode):
+            continue
+        if (key.tag, key.value) in seen:
+            twice[key.value] = None
+        seen.add((key.tag, key.value))
+    return list(twice)
+
+
+def _any_repeated(node: yaml.Node) -> bool:
+    stack, seen = [node], set()
+    while stack:
+        node = stack.pop()
+        if isinstance(node, yaml.ScalarNode) or id(node) in seen:
+            continue
+        seen.add(id(node))      # an alias can make a node contain itself
+        if _repeated(node):
+            return True
+        for item in node.value:
+            stack.extend(item if isinstance(item, tuple) else (item,))
+    return False
+
+
+def _dropped(root: Optional[yaml.Node]) -> List[str]:
+    """What the file holds that a save would not write back."""
+    if not isinstance(root, yaml.MappingNode):
+        return []
+    found = []
+    if any(k.value != "loadouts" for k, _ in root.value):
+        found.append("it has entries outside 'loadouts:'")
+    blocks = [v for k, v in root.value if k.value == "loadouts"]
+    if len(blocks) > 1:
+        found.append("it has more than one 'loadouts:' block, and only the last one counts")
+    names = [_label(n)[:60] for block in blocks for n in _repeated(block)]
+    if names:
+        found.append(f"the name(s) {names} are there more than once, and only the last one counts")
+    elif any(_any_repeated(v) for block in blocks if isinstance(block, yaml.MappingNode)
+             for _, v in block.value):
+        found.append("a key is there twice in one entry, and only the last one counts")
+    return found
+
+
+def _emptied(root: Optional[yaml.Node]) -> bool:
+    """A save always writes 'loadouts:' with a mapping, `{}` once the last one is
+    deleted. A file without that was not left so by this app."""
+    return not (isinstance(root, yaml.MappingNode)
+                and any(k.value == "loadouts" and v.tag != _NULL for k, v in root.value))
+
+
+def _holds_loadouts(path: Path) -> bool:
+    """Whether the previous version at ``path`` is worth keeping."""
+    try:
+        root = _compose(path)
+    except FileNotFoundError:
+        return False
+    except yaml_load.YamlParseError:
+        return True         # what it holds cannot be told
+    if not isinstance(root, yaml.MappingNode):
+        return root is not None and root.tag != _NULL
+    return any(v.tag != _NULL and not (isinstance(v, yaml.MappingNode) and not v.value)
+               for _, v in root.value)
+
+
+def _at_risk(path: Path) -> List[Tuple[Path, str]]:
+    """What the next save of ``path`` would lose for good: (the file that still
+    holds it, what is wrong)."""
+    if not path.exists():
+        return []           # not there: a save overwrites nothing yet
+    root = _compose(path)
+    risks = []
+    dropped = _dropped(root)
+    if dropped:
+        risks.append((path, "; ".join(dropped)))
+    bak = _bak(path)
+    if _emptied(root) and _holds_loadouts(bak):
+        risks.append((bak, f"it holds no loadouts, but {bak.name}, the version before it, does"))
+    return risks
+
+
+def _keep_copy(source: Path, path: Path) -> Path:
+    """Copy ``source`` to a <path>.damaged name that is free, and return it. One
+    that already holds the same serves, so a save tried again adds no copy."""
+    data = source.read_bytes()
+    for copy_path in _copy_names(path):
+        try:
+            state_files.create_durably(copy_path, data, mode=stat.S_IMODE(source.stat().st_mode))
+        except FileExistsError:
+            if copy_path.is_file() and copy_path.read_bytes() == data:
+                return copy_path
+            continue
+        return copy_path
+    raise Unreadable(f"Nothing was changed: the save would lose part of {source.name}, and every "
+                     f"name for a copy of it is taken ({path.name}.damaged and on); move those "
+                     f"away first")
+
+
+def _keep_what_a_save_would_lose(path: Path) -> List[str]:
+    """Call before ``path`` and its .bak are replaced. Returns what to tell the
+    caller of the save."""
+    notes = []
+    for source, why in _at_risk(path):
+        kept = _keep_copy(source, path)
+        logger.warning("The custom loadouts file %s: %s. %s is kept as %s",
+                       path, why, source.name, kept.name)
+        log_event("loadout", f"Custom loadouts file: {why}. {source.name} is kept as {kept.name}")
+        notes.append(f"the custom loadouts file: {why}; {source.name} is kept as {kept.name}")
+    return notes
+
+
 def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
     try:
         dumped = yaml.dump({"loadouts": specs}, Dumper=_Dumper, sort_keys=True)
@@ -493,7 +645,7 @@ def _save_specs(specs: Dict[str, Dict], path: Path) -> None:
             + dumped)
     def keep_backup(_tmp) -> None:
         if path.exists():
-            state_files.copy_durably(path, path.with_suffix(path.suffix + ".bak"))
+            state_files.copy_durably(path, _bak(path))
 
     state_files.replace_durably(path, body, path.with_suffix(path.suffix + ".tmp"),
                                 before_replace=keep_backup)
@@ -542,6 +694,7 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
         skipped["(custom loadouts file)"] = (f"unreadable: {e}" if _safe(e)
                                              else UNREADABLE_FILE)
         return merged
+    _report_at_risk(path or CUSTOM_PATH, skipped)
     if not specs:
         return merged
     try:
@@ -563,6 +716,22 @@ def _merge(builtins: Dict, compose_dir: Path, files: Sequence[str],
             logger.exception(f"Skipping custom loadout '{_label(name)}'")
             skipped[_label(name)] = INVALID_ENTRY
     return merged
+
+
+def _report_at_risk(path: Path, skipped: Dict[str, str]) -> None:
+    """Say what the next save would lose, before there is one. Never raises."""
+    try:
+        risks = _at_risk(path)
+    except Exception as e:      # the save meets it again, and writes nothing
+        warn_occasionally(logger, "Cannot check what a save of %s would lose (%s)",
+                          path, type(e).__name__)
+        return
+    if not risks:
+        return
+    why = "; ".join(w for _, w in risks)
+    files = " and ".join(source.name for source, _ in risks)
+    warn_occasionally(logger, "The custom loadouts file %s: %s", path, why)
+    skipped["(custom loadouts file)"] = f"{why}; {files} is copied before the next save"
 
 
 def referenced_by(name: str, path: Optional[Path] = None) -> List[str]:
@@ -602,8 +771,9 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
             if name not in specs:
                 raise KeyError(name)
             del specs[name]
+            notes = _keep_what_a_save_would_lose(path)      # first: the save drops it
             _save_specs(specs, path)
-            return None, []
+            return None, notes
         if op == "create" and (name in specs or name in builtins):
             raise FileExistsError(name)
         if op == "update" and name not in specs:
@@ -621,5 +791,6 @@ def write(op: str, name: str, spec: Optional[Dict], builtins: Dict,
         others = _others(specs, catalog, {name})
         profile, warnings = normalize(name, clean, builtins, catalog, others)
         specs[name] = clean
+        warnings += _keep_what_a_save_would_lose(path)
         _save_specs(specs, path)
         return profile, warnings
