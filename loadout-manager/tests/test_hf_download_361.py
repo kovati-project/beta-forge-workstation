@@ -1996,12 +1996,15 @@ def test_a_record_line_nested_too_deeply_is_skipped(tmp_path):
 class StandIn:
     """Serves the tree listing and files of any repo. ``tree``: "hang" never
     answers the listing. A file's body is sent up to ``stall_after`` bytes, then
-    nothing (0: not even the headers); or ``trickle`` bytes at a time every 50 ms."""
+    nothing (0: not even the headers); or up to ``cut_after`` bytes, then the
+    connection is closed; or ``trickle`` bytes at a time every 50 ms."""
 
-    def __init__(self, files=FILES, tree=None, stall_after=None, trickle=None):
+    def __init__(self, files=FILES, tree=None, stall_after=None, trickle=None,
+                 cut_after=None):
         import http.server
         self.files, self.tree = dict(files), tree
         self.stall_after, self.trickle = stall_after, trickle
+        self.cut_after = cut_after
         self.release = threading.Event()
         self.paths = []
         stand_in = self
@@ -2025,6 +2028,11 @@ class StandIn:
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
+                if stand_in.cut_after is not None:
+                    self.wfile.write(data[:stand_in.cut_after])
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 if stand_in.stall_after is not None:
                     self.wfile.write(data[:stand_in.stall_after])
                     self.wfile.flush()
@@ -2334,6 +2342,15 @@ def test_retry_after_is_honoured_within_the_time_limit(monkeypatch):
     assert len(asked) == 2 and time.monotonic() - started >= 0.9
 
 
+@pytest.mark.parametrize("value", ["\u00b2".encode(), b"Fri, 31 Dec 99999 23:59:59 GMT",
+                                   b"Mon, 01 Jan 0001 00:00:00 +9999", b"soon", b""])
+def test_a_broken_retry_after_counts_as_none(monkeypatch, no_retry_wait, value):
+    tree, asked = _fails_then_lists([httpx.Response(503, headers=[(b"Retry-After", value)])])
+    _list_hub(monkeypatch, tree)
+    assert len(hf_download.list_files(REPO, None)) == len(FILES)
+    assert len(asked) == 2
+
+
 def test_a_retry_after_beyond_the_time_limit_is_not_waited_for(monkeypatch):
     import time
     tree, asked = _fails_then_lists([httpx.Response(429, headers={"Retry-After": "120"})])
@@ -2346,7 +2363,7 @@ def test_a_retry_after_beyond_the_time_limit_is_not_waited_for(monkeypatch):
 
 
 def test_a_cancel_ends_the_wait_between_tries(monkeypatch):
-    tree, asked = _fails_then_lists([httpx.Response(500)])
+    tree, asked = _fails_then_lists([httpx.Response(500, headers={"Retry-After": "30"})])
     _list_hub(monkeypatch, tree)
     cancel = threading.Event()
     t = _in_thread(lambda: hf_download.list_files(REPO, None, cancel=cancel, timeout=60))
@@ -2522,3 +2539,80 @@ def test_a_cancel_on_a_trickle_ends_within_a_second(tmp_path, stand_in):
         started = time.monotonic()
         assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
         assert time.monotonic() - started < 1
+
+
+def _readable_always(monkeypatch):
+    """As on a real TLS link, where the start of the next record is on the
+    socket before the rest of it: the socket always looks readable. Returns
+    the ``whole_record`` of each call."""
+    asked = []
+
+    def readable(sock, whole_record=False):
+        asked.append(whole_record)
+        return True
+    monkeypatch.setattr(hf_download, "_readable", readable)
+    return asked
+
+
+def test_a_socket_that_always_looks_readable_still_shows_progress(tmp_path, stand_in,
+                                                                   monkeypatch):
+    big = {"model.safetensors": bytes(range(256)) * 256}           # 64 KiB at about 10 KB/s
+    stand_in(files=big, trickle=512)
+    asked = _readable_always(monkeypatch)
+    rf = _remote(big)[0]
+    cancel, seen = threading.Event(), []
+    with hf_download.client(None) as http:
+        t = _in_thread(lambda: hf_download.fetch_file(http, REPO, rf, tmp_path, cancel,
+                                                      seen.append))
+        _wait_for(lambda: len(seen) >= 4, 3)          # not one piece for the whole file
+        cancel.set()
+        assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+    kept = (tmp_path / "model.safetensors.incomplete").stat().st_size
+    assert 0 < kept < len(big["model.safetensors"]) and kept == seen[-1]
+    assert True in asked            # a slow link: only whole TLS records count
+
+
+@pytest.mark.parametrize("readable", ["real", "always"])
+def test_a_cut_right_after_the_data_keeps_what_came(tmp_path, stand_in, monkeypatch, readable):
+    data = bytes(range(256)) * 4096                               # 1 MiB, cut at 700,000
+    stand_in(files={"model.safetensors": data}, cut_after=700_000)
+    if readable == "always":
+        _readable_always(monkeypatch)
+    monkeypatch.setattr(hf_download, "BATCH_TIME", 30.0)          # the cut comes mid-batch
+    rf = _remote({"model.safetensors": data})[0]
+    with hf_download.client(None) as http, pytest.raises(hf_download.DownloadError):
+        hf_download.fetch_file(http, REPO, rf, tmp_path, _Never(), lambda n: None)
+    assert (tmp_path / "model.safetensors.incomplete").read_bytes() == data[:700_000]
+
+
+def test_what_has_arrived_is_handed_on_together(tmp_path, stand_in, monkeypatch):
+    data = bytes(range(256)) * 16384                              # 4 MiB, sent at once
+    stand_in(files={"model.safetensors": data})
+    _readable_always(monkeypatch)
+    monkeypatch.setattr(hf_download, "BATCH_TIME", 30.0)
+    rf = _remote({"model.safetensors": data})[0]
+    seen = []
+    with hf_download.client(None) as http:
+        hf_download.fetch_file(http, REPO, rf, tmp_path, _Never(), seen.append)
+    # Up to 1 MiB at a time; one at a time would be 64 KiB reads.
+    assert seen[-1] == len(data) and len(seen) <= 10, len(seen)
+
+
+def test_on_a_slow_tls_link_only_a_whole_record_counts_as_arrived():
+    """The start of a TLS record is on the wire before the rest of it: reading
+    it would wait for the rest, which on a slow link takes long."""
+    import socket
+    import ssl
+    ours, theirs = socket.socketpair()
+    tls = ssl.create_default_context().wrap_socket(ours, server_hostname="hub.invalid",
+                                                   do_handshake_on_connect=False)
+    try:
+        record = bytes([23, 3, 3]) + (100).to_bytes(2, "big") + b"x" * 100
+        theirs.sendall(record[:50])
+        _wait_for(lambda: hf_download._readable(tls))
+        assert not hf_download._readable(tls, whole_record=True)
+        theirs.sendall(record[50:])
+        _wait_for(lambda: hf_download._readable(tls, whole_record=True))
+    finally:
+        tls.close()
+        theirs.close()

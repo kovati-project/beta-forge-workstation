@@ -78,8 +78,13 @@ LIST_MAX_PAGES = 1000
 # can still begin within the listing's time limit.
 LIST_RETRY_DELAYS = (1.0, 2.0, 4.0, 8.0)
 LIST_RETRY_STATUSES = (429, 500, 502, 503, 504)
-# Most bytes handed on at once: what has already arrived is taken together.
+# Most bytes handed on at once, and most seconds spent gathering them: what
+# has already arrived is taken together.
 PIECE_MAX = 1 << 20
+BATCH_TIME = 0.05
+# Enough of the wire to hold the largest TLS record: 16 KiB of data, its
+# header and what encryption adds.
+TLS_RECORD_PEEK = (1 << 14) + 512
 
 # File names that hold model weights, GGUF aside (it is not downloaded).
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft", ".onnx", ".h5",
@@ -267,15 +272,15 @@ def _retry_after(value: Optional[str], default: float) -> Optional[float]:
     if value is None:
         return default
     value = value.strip()
-    if value.isdigit():
+    if value.isascii() and value.isdigit():
         return float(value)
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError, IndexError):
+        if when is None or when.tzinfo is None:
+            return default
+        return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
+    except (TypeError, ValueError, IndexError, OverflowError):
         return default
-    if when is None or when.tzinfo is None:
-        return default
-    return max(0.0, (when - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
 
 
 def _pause(seconds: float, cancel) -> None:
@@ -397,23 +402,34 @@ class _Request:
                 self._items.put(("head", r))
                 sock = _socket_of(r)
                 pieces = r.iter_bytes()
-                over = False
+                over = slow = False
                 while not over and self._is_wanted():
+                    asked = time.monotonic()
                     piece = next(pieces, None)
                     if piece is None:
                         break
                     # What has already arrived goes with it, so that a fast
                     # link (TLS reads 16 KiB at a time) is not handed on in
-                    # small pieces; never waiting for more.
-                    batch, size = [piece], len(piece)
-                    while sock is not None and size < PIECE_MAX and _readable(sock):
-                        more = next(pieces, None)
-                        if more is None:
-                            over = True
-                            break
-                        batch.append(more)
-                        size += len(more)
-                    self._items.put(("data", b"".join(batch) if len(batch) > 1 else piece))
+                    # small pieces. For BATCH_TIME at most; and once a batch
+                    # took that long (a slow link), over TLS only whole records
+                    # count: the start of the next record is often there
+                    # before the rest of it, and waiting for that rest is what
+                    # a slow link makes long.
+                    batch, size, began = [piece], len(piece), time.monotonic()
+                    try:
+                        while (sock is not None and size < PIECE_MAX
+                               and time.monotonic() - began < BATCH_TIME
+                               and _readable(sock, whole_record=slow)):
+                            more = next(pieces, None)
+                            if more is None:
+                                over = True
+                                break
+                            batch.append(more)
+                            size += len(more)
+                    finally:
+                        # Also when the connection broke: what came is kept.
+                        self._items.put(("data", b"".join(batch) if len(batch) > 1 else piece))
+                    slow = time.monotonic() - asked >= BATCH_TIME
                 else:
                     if not over:
                         return
@@ -454,12 +470,20 @@ def _socket_of(r: httpx.Response) -> Optional[socket.socket]:
     return sock if isinstance(sock, socket.socket) else None
 
 
-def _readable(sock: socket.socket) -> bool:
-    """Whether a read of ``sock`` would return at once."""
+def _readable(sock: socket.socket, whole_record: bool = False) -> bool:
+    """Whether a read of ``sock`` would return at once. Over TLS a read returns
+    a whole record only; with ``whole_record`` the bytes on the wire count only
+    once a whole record is there (its header says how long it is)."""
     try:
         if isinstance(sock, ssl.SSLSocket) and sock.pending():
             return True
-        return bool(select.select([sock], [], [], 0)[0])
+        if not select.select([sock], [], [], 0)[0]:
+            return False
+        if whole_record and isinstance(sock, ssl.SSLSocket):
+            # socket.socket's own recv: the bytes on the wire, left where they are.
+            ahead = socket.socket.recv(sock, TLS_RECORD_PEEK, socket.MSG_PEEK)
+            return len(ahead) >= 5 and len(ahead) >= 5 + int.from_bytes(ahead[3:5], "big")
+        return True
     except (OSError, ValueError):
         return False
 
