@@ -455,6 +455,24 @@ low_space
 check "names no run" [ -z "$(listed)" ]
 check "says that nothing can go" grep -q "No older backup can be deleted without a loss" <<<"$OUT"
 
+echo "backup.sh: a newer run that was killed can hold half a dump -> it replaces nothing"
+new_env
+disk_with 5120
+fake_run 20260101-000000 all "open-webui postgres-dump.sql.gz" qdrant
+fake_run 20260102-000000 none "open-webui postgres-dump.sql.gz"
+low_space
+check "names no run" [ -z "$(listed)" ]
+
+echo "backup.sh: the only docker-env, and checkpoints of other days, are not in a newer run"
+for only in docker-env recent-checkpoints; do
+    new_env
+    disk_with 5120
+    fake_run 20260101-000000 all "open-webui $only" qdrant
+    fake_run 20260102-000000 volumes "$CORE recent-checkpoints"
+    low_space
+    check "names no run ($only)" [ -z "$(listed)" ]
+done
+
 echo "backup.sh: a run dated in the future, good or failed, does not count as newer"
 for failed in "" qdrant; do
     new_env
@@ -516,6 +534,7 @@ chmod +x "$NO_LS/ls"
 stamp
 PATH="$NO_LS:$PATH" STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "fails" [ "$RC" -ne 0 ]
+check "says why" grep -q "Could not list the files of this run" <<<"$OUT"
 check "leaves no manifest that says otherwise" bash -c '! grep -q "^## Restore" "$1"/MANIFEST.txt 2>/dev/null' _ "$RUN"
 
 echo "backup.sh: docker daemon down"

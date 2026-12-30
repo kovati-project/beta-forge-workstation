@@ -308,7 +308,7 @@ name_deletable_runs() {
             only_copy=""
             while read -r f; do
                 if [ -n "$f" ] && [ -z "${newer[$f]:-}" ]; then only_copy=1; fi
-            done <<< "$files"
+            done < <(printf '%s\n' "$files")
             if [ -z "$only_copy" ]; then
                 if [ "$shown" -ge 10 ]; then more=$((more + 1)); continue; fi
                 size=$(du -sh "$dir" 2>/dev/null | cut -f1)
@@ -318,11 +318,13 @@ name_deletable_runs() {
             fi
             kept=$((kept + 1))
         fi
-        # From a clock that was ahead: it is not known to be newer than anything
-        if [[ "$r" > "$DATE" ]]; then continue; fi
+        # Not to be relied on: a run from a clock that was ahead may not be newer, and one
+        # that was killed can hold half a dump or archive under its final name
+        if [[ "$r" > "$DATE" || "$why" == "never finished" ]]; then continue; fi
         while read -r f; do
-            if [ -n "$f" ]; then newer[$f]=1; fi
-        done <<< "$files"
+            # A newer recent-checkpoints has other files in it: those of its own 7 days
+            if [ -n "$f" ] && [ "$f" != recent-checkpoints.tar.gz ]; then newer[$f]=1; fi
+        done < <(printf '%s\n' "$files")
     done < <(find "$BACKUP_ROOT/" -mindepth 1 -maxdepth 1 -type d -name "$RUN_DIR_GLOB" -printf '%f\n' 2>/dev/null | sort -r)
     if [ "$shown" -gt 0 ]; then
         log_warn "These older backups failed or never finished, and newer ones have everything that is in them. Delete them for more space:"
@@ -547,7 +549,10 @@ manifest_body() {
 # own. What did get written is removed, as the first half could pass for a good run.
 write_manifest() {
     local body free
-    body=$(manifest_body) || return 1
+    if ! body=$(manifest_body); then
+        log_error "Could not list the files of this run for MANIFEST.txt"
+        return 1
+    fi
     if ! printf '%s\n' "$body" 2>/dev/null > "$manifest"; then
         rm -f "$manifest" || true
         free=$(free_mb)
