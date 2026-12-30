@@ -412,7 +412,7 @@ def _start_download(dl, fetch):
     ``fetch`` (no network), and run the download thread body inline."""
     from api import hf_download
     dl.monkeypatch.setattr(hf_download, "list_files",
-                           lambda repo_id, token: [hf_download.RemoteFile("config.json", 2)])
+                           lambda repo_id, token, **_: [hf_download.RemoteFile("config.json", 2)])
     dl.monkeypatch.setattr(hf_download, "fetch_file", fetch)
     r = dl.api.client.post("/api/models/vllm/download",
                            json={"repo_id": "Qwen/Qwen3-8B", "local_name": "qwen3"})

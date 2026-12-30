@@ -3,15 +3,20 @@
 ``huggingface_hub.snapshot_download`` reports nothing while it runs and cannot
 be stopped from another thread, so the files are fetched here instead:
 
-* The file list (paths, sizes, LFS sha256) comes from the Hub API
-  (``HfApi.list_repo_tree``), so the totals are known before the first byte.
+* The file list (paths, sizes, LFS sha256) comes from the Hub API's tree
+  listing, so the totals are known before the first byte. It is asked for with
+  this module's own client, under a time limit: huggingface_hub's client waits
+  for an answer without one.
 * Each file is streamed from ``<endpoint>/<repo>/resolve/<revision>/<path>``
   into ``<path>.incomplete`` and renamed to ``<path>`` only after its size (and
   sha256, for LFS files) matched. A file under its real name is always whole.
 * An ``.incomplete`` file left by a failed or cancelled run is resumed with a
   Range request.
-* Between chunks the cancel event is checked; a cancelled run raises
-  :class:`Cancelled` and leaves its files, as a failed one does.
+* Every request runs in a thread of its own (:class:`_Request`), and the
+  thread that waits for it looks at the cancel event a few times a second, also
+  while nothing arrives: a cancelled run raises :class:`Cancelled` at once and
+  leaves its files, as a failed one does. The body is handed on as it arrives,
+  not in 1 MiB pieces, so progress moves on a slow link too.
 * Each file this code gives its real name is written down in RECORD_NAME, so
   that :func:`tidy` can remove one an earlier run fetched and the repo has
   dropped since, when a later run completes.
@@ -29,13 +34,16 @@ import fnmatch
 import hashlib
 import json
 import os
+import queue
 import shutil
 import socket
 import ssl
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, List, Optional, Set, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -51,6 +59,14 @@ CHUNK_SIZE = 1 << 20
 REVISION = "main"
 # Largest weight index that is read; those of models with thousands of shards are a few MB.
 INDEX_MAX = 64 << 20
+# How often a wait for the network looks at the cancel event and the time limit.
+POLL = 0.2
+# Most seconds one step of a listing request may take (connect, a read), and the
+# whole listing by default. The Hub lists 1000 files a page.
+LIST_REQUEST_TIMEOUT = 30.0
+LIST_TIMEOUT = 30.0
+LIST_PAGE_MAX = 64 << 20
+LIST_MAX_PAGES = 1000
 
 # File names that hold model weights, GGUF aside (it is not downloaded).
 WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pt2", ".pth", ".ckpt", ".sft", ".onnx", ".h5",
@@ -68,6 +84,37 @@ class Cancelled(Exception):
 
 class DownloadError(Exception):
     """A failure whose message is safe to show to the user."""
+
+
+class HubUnreachable(DownloadError):
+    """The file list could not be had: no answer within the time limit, or a
+    network error. Whether the repo can be downloaded is unknown."""
+
+
+class ListingFailed(DownloadError):
+    """The Hub answered the file list with an error, or with something that is
+    not a file list: a definite answer, not to be asked again at once.
+    ``status_code`` is the HTTP status, None for an answer that could not be read."""
+
+    def __init__(self, repo_id: str, status_code: Optional[int]):
+        self.status_code = status_code
+        super().__init__(_listing_text(repo_id, status_code))
+
+
+def _listing_text(repo_id: str, code: Optional[int]) -> str:
+    if code is None:
+        return f"The file list Hugging Face sent for {repo_id} could not be read"
+    if code in (401, 403):
+        return _status_text(code)
+    if code == 404:
+        return f"Hugging Face has no repo {repo_id} (HTTP 404); check the name"
+    if code == 429:
+        return ("Hugging Face refused the file list because of too many requests (HTTP 429); "
+                "wait a few minutes, then try again")
+    if code >= 500:
+        return (f"Hugging Face could not list the files of {repo_id} (HTTP {code}); "
+                "try again later")
+    return f"Hugging Face answered HTTP {code} when asked for the files of {repo_id}"
 
 
 class OnlyGguf(DownloadError):
@@ -111,45 +158,219 @@ def is_weights(path: str) -> bool:
 
 
 def list_files(repo_id: str, token: Optional[str],
-               ignore_patterns: Iterable[str] = IGNORE_PATTERNS) -> List[RemoteFile]:
+               ignore_patterns: Iterable[str] = IGNORE_PATTERNS, cancel=None,
+               timeout: float = LIST_TIMEOUT) -> List[RemoteFile]:
     """Files of ``repo_id`` at REVISION to download, with sizes and LFS hashes.
     Raises :class:`OnlyGguf` when leaving out the GGUF files leaves no weights.
     A repo without GGUF files is never refused: adapters, tokenizers and
-    diffusion models have no model config of their own."""
-    from huggingface_hub import HfApi
+    diffusion models have no model config of their own.
+
+    The whole listing takes at most ``timeout`` seconds, else
+    :class:`HubUnreachable`, as for a network error. An error status from the
+    Hub, or an answer that cannot be read, is :class:`ListingFailed`. Once
+    ``cancel`` is set it raises :class:`Cancelled`, within POLL seconds."""
+    cancel = cancel if cancel is not None else threading.Event()
+    deadline = (time.monotonic() + timeout,
+                f"Hugging Face did not send the file list of {repo_id} within {timeout:g} s")
+    url = (f"{_endpoint()}/api/models/{quote(repo_id, safe='/')}/tree/{REVISION}"
+           "?recursive=true&expand=false")
+    origin = urlsplit(url)[:2]
+    entries = []
+    with _list_client(token) as http:
+        for _ in range(LIST_MAX_PAGES):
+            page, url = _listing_page(http, repo_id, url, cancel, deadline)
+            entries.extend(page)
+            if url is None:
+                break
+            if urlsplit(url)[:2] != origin:
+                # The token goes with every request of this client.
+                raise ListingFailed(repo_id, None)
+        else:
+            raise ListingFailed(repo_id, None)
 
     files = []
     skipped_gguf = False
-    for entry in HfApi(token=token).list_repo_tree(repo_id, recursive=True, revision=REVISION):
-        size = getattr(entry, "size", None)
-        if size is None:            # a folder
-            continue
-        path = entry.path
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type", "file") != "file":
+            continue                # a folder
+        path, size = entry.get("path"), entry.get("size")
+        if not isinstance(path, str) or not isinstance(size, int) or isinstance(size, bool):
+            raise ListingFailed(repo_id, None)
         if _ignored(path, ignore_patterns):
             skipped_gguf = skipped_gguf or path.lower().endswith(".gguf")
             continue
         if not _safe_repo_path(path):
             raise DownloadError(f"The repo lists a file name that is not safe to write: {path!r}")
-        lfs = getattr(entry, "lfs", None)
-        sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
-        files.append(RemoteFile(path=path, size=int(size), sha256=sha,
-                                blob_id=getattr(entry, "blob_id", None)))
+        lfs = entry.get("lfs")
+        sha = lfs.get("oid") if isinstance(lfs, dict) else None
+        blob = entry.get("oid")
+        files.append(RemoteFile(path=path, size=size,
+                                sha256=sha if isinstance(sha, str) else None,
+                                blob_id=blob if isinstance(blob, str) else None))
     if skipped_gguf and not any(is_weights(f.path) for f in files):
         raise OnlyGguf()
     return files
+
+
+def _listing_page(http: httpx.Client, repo_id: str, url: str, cancel, deadline):
+    """One page of the tree listing: (entries, URL of the next page or None).
+    An answer that is not a list (``{}``) has no files."""
+    body = bytearray()
+    try:
+        with _Request(http, url, cancel, deadline=deadline) as r:
+            if r.status_code != 200:
+                raise ListingFailed(repo_id, r.status_code)
+            for chunk in r.chunks():
+                body += chunk
+                if len(body) > LIST_PAGE_MAX:
+                    raise ListingFailed(repo_id, None)
+            following = r.next_page
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        if cancel.is_set():
+            raise Cancelled() from None
+        raise HubUnreachable(describe_error(e)) from None
+    try:
+        page = json.loads(bytes(body))
+    except (ValueError, RecursionError):
+        raise ListingFailed(repo_id, None) from None
+    return (page if isinstance(page, list) else []), following
+
+
+class _Request:
+    """A GET whose sending and reading run in a thread of their own, so that the
+    thread that waits for it can stop at once: on a cancel, or at a time limit,
+    also while the server sends nothing (a stalled transfer, a Hub that never
+    answers). The body is read one piece at a time, as the waiting thread asks
+    for it, so that a cancel stops it at the same place as before.
+
+    On a stop before the body ended, the connection's socket is shut down, which
+    ends a read that is blocked on it; one still waiting for the headers ends at
+    the client's own timeout. Either way the reading thread writes nothing: what
+    it reads is handed to the waiting thread only."""
+
+    def __init__(self, http: httpx.Client, url: str, cancel, headers=None, deadline=None):
+        self._http, self._url, self._headers = http, url, headers or {}
+        self._cancel = cancel
+        self._deadline = deadline            # (time.monotonic() value, message) or None
+        self._items: "queue.Queue" = queue.Queue()
+        self._wanted = threading.Semaphore(0)
+        self._stop = threading.Event()
+        self._response: Optional[httpx.Response] = None
+        self._ended = False
+        self.status_code: Optional[int] = None
+        self.is_success = False
+        self.next_page: Optional[str] = None
+
+    def __enter__(self) -> "_Request":
+        threading.Thread(target=self._read, daemon=True, name="hf-request").start()
+        try:
+            _, r = self._next()
+            self.status_code, self.is_success = r.status_code, r.is_success
+            link = r.links.get("next", {}).get("url")
+            self.next_page = str(r.url.join(link)) if link else None
+        except BaseException:
+            self.stop()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.stop()
+
+    def chunks(self):
+        while True:
+            self._wanted.release()
+            kind, value = self._next()
+            if kind == "end":
+                self._ended = True
+                return
+            yield value
+
+    def _next(self):
+        while True:
+            wait = POLL
+            if self._deadline is not None:
+                left = self._deadline[0] - time.monotonic()
+                if left <= 0:
+                    raise HubUnreachable(self._deadline[1])
+                wait = min(wait, left)
+            if self._cancel.is_set():
+                raise Cancelled()
+            try:
+                kind, value = self._items.get(timeout=wait)
+            except queue.Empty:
+                continue
+            if kind == "error":
+                raise value
+            if self._cancel.is_set():
+                raise Cancelled()
+            return kind, value
+
+    def _read(self) -> None:
+        try:
+            with request_logged_as(mask_url), \
+                    self._http.stream("GET", self._url, headers=self._headers) as r:
+                self._response = r
+                if self._stop.is_set():
+                    return
+                self._items.put(("head", r))
+                pieces = r.iter_bytes()
+                while self._is_wanted():
+                    piece = next(pieces, None)
+                    if piece is None:
+                        break
+                    self._items.put(("data", piece))
+                else:
+                    return
+            self._items.put(("end", None))
+        except Exception as e:          # handed on; not raised in this thread
+            self._items.put(("error", e))
+
+    def _is_wanted(self) -> bool:
+        while not self._stop.is_set():
+            if self._wanted.acquire(timeout=POLL):
+                return True
+        return False
+
+    def stop(self) -> None:
+        """Let the reading thread go; cut its connection if the body is not over."""
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        if self._ended or self._response is None:
+            return
+        stream = self._response.extensions.get("network_stream")
+        try:
+            sock = stream.get_extra_info("socket") if stream is not None else None
+            if isinstance(sock, socket.socket):
+                # socket.socket's own shutdown: an SSLSocket's would drop its TLS
+                # state under the reading thread.
+                socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except (OSError, AttributeError, ValueError):
+            pass
 
 
 def client(token: Optional[str], transport: Optional[httpx.BaseTransport] = None) -> httpx.Client:
     """HTTP client for file downloads. httpx drops the Authorization header
     when a redirect leaves the origin, so the token is not sent to the CDN.
     ``transport`` is for tests."""
+    return _new_client(token, httpx.Timeout(30.0, read=120.0), transport)
+
+
+def _list_client(token: Optional[str]) -> httpx.Client:
+    """HTTP client for the file list: each step of a request ends within
+    LIST_REQUEST_TIMEOUT."""
+    return _new_client(token, httpx.Timeout(LIST_REQUEST_TIMEOUT), None)
+
+
+def _new_client(token: Optional[str], timeout: httpx.Timeout,
+                transport: Optional[httpx.BaseTransport]) -> httpx.Client:
     headers = {"User-Agent": "loadout-manager"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return httpx.Client(
         headers=headers,
         follow_redirects=True,
-        timeout=httpx.Timeout(30.0, read=120.0),
+        timeout=timeout,
         transport=transport,
     )
 
@@ -225,16 +446,16 @@ def _fetch_bytes(http: httpx.Client, repo_id: str, path: str, cancel) -> bytes:
     """A small file of the repo. Raises :class:`Cancelled` once ``cancel`` is set."""
     body = bytearray()
     try:
-        with request_logged_as(mask_url), http.stream("GET", file_url(repo_id, path)) as r:
+        with _Request(http, file_url(repo_id, path), cancel) as r:
             if r.status_code != 200:
                 raise DownloadError(_status_text(r.status_code))
-            for chunk in r.iter_bytes(CHUNK_SIZE):
-                if cancel.is_set():
-                    raise Cancelled()
+            for chunk in r.chunks():
                 body += chunk
                 if len(body) > INDEX_MAX:
                     raise DownloadError(f"{path} is too large for a weight index")
     except (httpx.HTTPError, httpx.InvalidURL) as e:
+        if cancel.is_set():
+            raise Cancelled() from None
         raise DownloadError(describe_error(e)) from None
     return bytes(body)
 
@@ -464,8 +685,7 @@ def _download(http: httpx.Client, repo_id: str, rf: RemoteFile, part: Path,
         return offset > 0
     headers = {"Range": f"bytes={offset}-"} if offset else {}
     try:
-        with request_logged_as(mask_url), \
-                http.stream("GET", file_url(repo_id, rf.path), headers=headers) as r:
+        with _Request(http, file_url(repo_id, rf.path), cancel, headers) as r:
             if offset and r.status_code == 200:
                 # The server ignored the Range: start this file again.
                 offset = 0
@@ -477,13 +697,16 @@ def _download(http: httpx.Client, repo_id: str, rf: RemoteFile, part: Path,
                 raise DownloadError(_status_text(r.status_code))
             done = offset
             with open(part, "ab" if offset else "wb") as f:
-                for chunk in r.iter_bytes(CHUNK_SIZE):
-                    if cancel.is_set():
-                        raise Cancelled()
+                # Each piece as it arrives: on a slow link a 1 MiB chunk took
+                # minutes, with no progress shown.
+                for chunk in r.chunks():
                     f.write(chunk)
                     done += len(chunk)
                     on_progress(done)
     except (httpx.HTTPError, httpx.InvalidURL) as e:
+        if cancel.is_set():
+            # Cut off by the cancel, or failing as it came: it was cancelled.
+            raise Cancelled() from None
         raise DownloadError(describe_error(e)) from None
     return offset > 0
 

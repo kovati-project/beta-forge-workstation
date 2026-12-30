@@ -11,7 +11,6 @@ import hashlib
 import json
 import os
 import shutil
-import sys
 import threading
 import types
 from pathlib import Path
@@ -381,19 +380,44 @@ def test_a_hub_library_error_is_not_reported_as_a_disk_problem(error):
 
 # ── list_files ───────────────────────────────────────────────────────────────
 
-def _fake_hub(monkeypatch, entries, tokens=None):
-    hub = types.ModuleType("huggingface_hub")
+def _tree_json(entries):
+    """``entries`` (path, size, lfs as a namespace or dict with sha256, blob_id)
+    as the Hub's tree listing sends them."""
+    out = []
+    for e in entries:
+        size = getattr(e, "size", None)
+        if size is None:
+            out.append({"type": "directory", "path": e.path, "oid": "0" * 40})
+            continue
+        item = {"type": "file", "path": e.path, "size": size}
+        if getattr(e, "blob_id", None):
+            item["oid"] = e.blob_id
+        lfs = getattr(e, "lfs", None)
+        sha = lfs.get("sha256") if isinstance(lfs, dict) else getattr(lfs, "sha256", None)
+        if sha:
+            item["lfs"] = {"oid": sha, "size": size, "pointerSize": 134}
+        out.append(item)
+    return out
 
-    class HfApi:
-        def __init__(self, token=None):
-            if tokens is not None:
-                tokens.append(token)
 
-        def list_repo_tree(self, repo_id, recursive, revision):
-            assert recursive and revision == "main"
-            return entries
-    hub.HfApi = HfApi
-    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+def _fake_hub(monkeypatch, entries, tokens=None, requests=None):
+    """A Hub whose tree listing of any repo is ``entries``."""
+    def tree(request):
+        if requests is not None:
+            requests.append(request)
+        if tokens is not None:
+            auth = request.headers.get("authorization")
+            tokens.append(auth.removeprefix("Bearer ") if auth else None)
+        assert request.url.path.endswith("/tree/main")
+        assert request.url.params["recursive"] == "true"
+        return httpx.Response(200, json=_tree_json(entries))
+    _list_hub(monkeypatch, tree)
+
+
+def _list_hub(monkeypatch, handler):
+    """The listing's requests go to ``handler`` (a MockTransport handler)."""
+    monkeypatch.setattr(hf_download, "_list_client", lambda token: hf_download._new_client(
+        token, httpx.Timeout(10.0), httpx.MockTransport(handler)))
 
 
 def test_list_files_skips_folders_and_gguf_and_reads_lfs_hashes(monkeypatch):
@@ -452,7 +476,7 @@ def dl(api, monkeypatch, tmp_path, small_chunks):
     monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
     server = Server()
     real_list_files = hf_download.list_files
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote())
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote())
     real_client = hf_download.client
     monkeypatch.setattr(hf_download, "client",
                         lambda token: real_client(token, transport=httpx.MockTransport(server)))
@@ -502,7 +526,7 @@ def test_status_reports_bytes_and_files_while_running_and_when_done(dl):
 
 
 def test_repo_of_only_empty_files_finishes_at_100_percent(dl, monkeypatch):
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: [
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: [
         hf_download.RemoteFile("__init__.py", 0, None, EMPTY_BLOB_ID)])
     _start(dl)()
     s = _status(dl)
@@ -574,7 +598,7 @@ def test_a_new_download_carries_on_from_a_cancelled_one(dl):
 
 def test_a_cancel_with_only_a_partial_file_keeps_it(dl, monkeypatch):
     monkeypatch.setattr(hf_download, "list_files",
-                        lambda repo_id, token: _remote({"model.safetensors": WEIGHTS}))
+                        lambda repo_id, token, **_: _remote({"model.safetensors": WEIGHTS}))
     run = _start(dl)
     _cancel_at(dl, "model.safetensors", 128)
     run()
@@ -644,7 +668,7 @@ def test_a_cancel_before_the_first_byte_keeps_what_was_put_in_the_folder(dl, wha
 def test_a_cancel_before_the_first_byte_removes_its_own_subfolders(dl, monkeypatch):
     files = {"tokenizer/vocab.json": CONFIG, "config.json": CONFIG}
     dl.server.files = dict(files)
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files, lfs=()))
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote(files, lfs=()))
     run = _start(dl)
     _cancel_at(dl, "tokenizer/vocab.json", 0)
     run()
@@ -656,7 +680,7 @@ def _with_empty_init(dl, monkeypatch):
     """A repo whose first file is empty, as an empty __init__.py is."""
     files = {"__init__.py": b"", **FILES}
     dl.server.files = dict(files)
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files))
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote(files))
 
 
 def test_a_cancel_after_an_empty_repo_file_leaves_no_folder(dl, monkeypatch):
@@ -698,7 +722,7 @@ def test_a_cancel_keeps_empty_items_put_in_under_the_repo_s_names(dl, monkeypatc
     files = {"config.json": CONFIG, "tokenizer/vocab.json": CONFIG,
              "model.safetensors": WEIGHTS}
     dl.server.files = dict(files)
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files))
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote(files))
     run = _start(dl)
     model = dl.vllm / "qwen3"
 
@@ -724,7 +748,7 @@ def test_a_cancel_keeps_an_empty_folder_the_download_went_into(dl, monkeypatch):
     empty __init__.py fetched before is the download's, and goes."""
     files = {"__init__.py": b"", "tokenizer/vocab.json": CONFIG, "config.json": CONFIG}
     dl.server.files = dict(files)
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: _remote(files, lfs=()))
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote(files, lfs=()))
     real = hf_download.fetch_file
 
     def fetch(http, repo_id, rf, dest, *args):
@@ -1019,7 +1043,7 @@ def test_a_file_in_the_way_is_refused(dl):
 
 
 def _unreachable(monkeypatch):
-    def fail(repo_id, token):
+    def fail(repo_id, token, **_):
         raise OSError("boom")
     monkeypatch.setattr(hf_download, "list_files", fail)
 
@@ -1058,7 +1082,7 @@ def test_cancel_while_listing_leaves_a_finished_model_usable(dl, monkeypatch):
     remote = hf_download.list_files(REPO, None)
     calls = []
 
-    def cancel_during(repo_id, token):
+    def cancel_during(repo_id, token, **_):
         calls.append(repo_id)
         if len(calls) == 1:
             raise httpx.ConnectError("no route")
@@ -1196,7 +1220,7 @@ GIB = 1 << 30
 def _big_repo(monkeypatch, sizes):
     files = [hf_download.RemoteFile(f"model-{i}.safetensors", n, "ab" * 32)
              for i, n in enumerate(sizes)]
-    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token: files)
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: files)
     return files
 
 
@@ -1267,7 +1291,7 @@ def test_files_already_on_disk_do_not_count(dl, monkeypatch):
 def test_unknown_size_does_not_block_the_download(dl, monkeypatch):
     calls = []
 
-    def unreachable(repo_id, token):
+    def unreachable(repo_id, token, **_):
         calls.append(repo_id)
         if len(calls) == 1:
             raise httpx.ConnectError("no route")
@@ -1294,7 +1318,7 @@ def test_worker_refuses_when_the_list_came_only_after_the_start(dl, monkeypatch)
     calls = []
     big = [hf_download.RemoteFile("model.safetensors", 50 * GIB, "ab" * 32)]
 
-    def late(repo_id, token):
+    def late(repo_id, token, **_):
         calls.append(repo_id)
         if len(calls) == 1:
             raise httpx.ConnectError("no route")
@@ -1312,7 +1336,7 @@ def _during_the_check(monkeypatch, action):
     """Run ``action()`` while the start lists the repo for its space check."""
     answers, entered = [], []
 
-    def listing(repo_id, token):
+    def listing(repo_id, token, **_):
         if not entered:     # once: a start that got through must not recurse
             entered.append(True)
             answers.append(action())
@@ -1431,7 +1455,7 @@ def test_a_gguf_only_repo_found_only_after_the_start_fetches_nothing(dl, monkeyp
         _model(dl)
     calls = []
 
-    def late(repo_id, token):
+    def late(repo_id, token, **_):
         calls.append(repo_id)
         if len(calls) == 1:
             raise httpx.ConnectError("no route")
@@ -1613,7 +1637,7 @@ def _publish(dl, monkeypatch, files):
     dl.server.files = dict(files)
     dl.server.hook = None
     monkeypatch.setattr(hf_download, "list_files",
-                        lambda repo_id, token: _remote(files, lfs=("zz.bin",)))
+                        lambda repo_id, token, **_: _remote(files, lfs=("zz.bin",)))
 
 
 def _cancelled_v1(dl, monkeypatch):
@@ -1962,3 +1986,358 @@ def test_deleting_the_unfinished_model_drops_what_the_status_says_of_it(dl, monk
 def test_a_record_line_nested_too_deeply_is_skipped(tmp_path):
     (tmp_path / hf_download.RECORD_NAME).write_text("[" * 100_000 + '\n"a.safetensors"\n')
     assert hf_download._recorded(tmp_path) == {"a.safetensors"}
+
+
+# ── a Hub that stalls, trickles or refuses the file list ────────────────────
+# A stand-in Hub on a real socket (127.0.0.1) where the network matters: a
+# read that blocks, a client timeout. Nothing reaches the real Hub.
+
+class StandIn:
+    """Serves the tree listing and files of any repo. ``tree``: "hang" never
+    answers the listing. A file's body is sent up to ``stall_after`` bytes, then
+    nothing (0: not even the headers); or ``trickle`` bytes at a time every 50 ms."""
+
+    def __init__(self, files=FILES, tree=None, stall_after=None, trickle=None):
+        import http.server
+        self.files, self.tree = dict(files), tree
+        self.stall_after, self.trickle = stall_after, trickle
+        self.release = threading.Event()
+        self.paths = []
+        stand_in = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                stand_in.paths.append(self.path)
+                if "/tree/" in self.path:
+                    if stand_in.tree == "hang":
+                        stand_in.release.wait(30)
+                        return
+                    self._send(json.dumps(_tree_json(_entries_of(stand_in.files))).encode())
+                    return
+                data = stand_in.files[self.path.split("/resolve/main/", 1)[1]]
+                if stand_in.stall_after == 0:           # not even the headers
+                    stand_in.release.wait(30)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                if stand_in.stall_after is not None:
+                    self.wfile.write(data[:stand_in.stall_after])
+                    self.wfile.flush()
+                    stand_in.release.wait(30)
+                    return
+                step = stand_in.trickle or len(data)
+                for i in range(0, len(data), step):
+                    if stand_in.release.is_set():
+                        return
+                    self.wfile.write(data[i:i + step])
+                    self.wfile.flush()
+                    if stand_in.trickle:
+                        stand_in.release.wait(0.05)
+
+            def _send(self, body):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _entries_of(files):
+    return [types.SimpleNamespace(path=p, size=len(b), lfs={"sha256": _sha(b)},
+                                  blob_id=_blob_id(b)) for p, b in files.items()]
+
+
+@pytest.fixture
+def stand_in(monkeypatch):
+    made = []
+
+    def make(**kw):
+        hub = StandIn(**kw)
+        made.append(hub)
+        monkeypatch.setenv("HF_ENDPOINT", hub.url)
+        if kw.get("tree"):
+            # The listing's own client, on the socket: not a mock transport.
+            monkeypatch.setattr(hf_download, "_list_client", lambda token: (
+                hf_download._new_client(token, httpx.Timeout(10.0), None)))
+        return hub
+    yield make
+    for hub in made:
+        hub.close()
+
+
+def _in_thread(target):
+    box = {}
+
+    def run():
+        try:
+            box["result"] = target()
+        except BaseException as e:      # handed to the test
+            box["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.box = box
+    return t
+
+
+def _ends_within(t, seconds):
+    t.join(seconds)
+    assert not t.is_alive(), f"still running after {seconds} s"
+    return t.box
+
+
+def _wait_for(check, seconds=5):
+    import time
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.02)
+
+
+# F1: a listing that never answers
+
+def test_a_listing_that_never_answers_ends_at_its_time_limit(stand_in):
+    import time
+    stand_in(tree="hang")
+    started = time.monotonic()
+    box = _ends_within(_in_thread(lambda: hf_download.list_files(REPO, None, timeout=0.5)), 5)
+    assert isinstance(box.get("error"), hf_download.HubUnreachable), box
+    assert str(box["error"]) == f"Hugging Face did not send the file list of {REPO} within 0.5 s"
+    assert time.monotonic() - started < 2
+
+
+def test_a_cancel_ends_a_listing_that_never_answers_at_once(stand_in):
+    hub = stand_in(tree="hang")
+    cancel = threading.Event()
+    t = _in_thread(lambda: hf_download.list_files(REPO, None, cancel=cancel, timeout=60))
+    _wait_for(lambda: hub.paths)
+    cancel.set()
+    assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+
+
+def _hung_hub_download(dl, monkeypatch, stand_in):
+    """A download whose start found no answer: the worker lists a Hub that never answers."""
+    hub = stand_in(tree="hang")
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    monkeypatch.setattr(dl.models, "LIST_TIMEOUT", 0.5)
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [dl.models.SPACE_UNKNOWN]
+    return hub
+
+
+def test_a_hub_that_never_lists_ends_the_download_at_the_time_limit(dl, monkeypatch, stand_in):
+    _hung_hub_download(dl, monkeypatch, stand_in)
+    monkeypatch.setattr(dl.models, "WORKER_LIST_TIMEOUT", 0.5)
+    _ends_within(_in_thread(dl.started[-1]), 5)
+    s = _status(dl)
+    assert s["status"] == "error" and "did not send the file list" in s["error"], s
+    assert not (dl.vllm / "qwen3").exists()
+    assert _post(dl, local_name="other").status_code == 200     # nothing is held
+
+
+def test_a_cancel_ends_the_worker_s_listing_at_once(dl, monkeypatch, stand_in):
+    hub = _hung_hub_download(dl, monkeypatch, stand_in)
+    asked = len(hub.paths)
+    worker = _in_thread(dl.started[-1])
+    _wait_for(lambda: len(hub.paths) > asked)          # the worker is listing
+    assert _status(dl)["phase"] == "listing"
+    assert dl.client.post("/api/models/vllm/download/cancel").status_code == 200
+    _ends_within(worker, 2)
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is False, s
+    assert not (dl.vllm / "qwen3").exists()
+    # Neither another download nor a delete is held up.
+    monkeypatch.setattr(hf_download, "list_files", lambda repo_id, token, **_: _remote())
+    assert _post(dl, local_name="other").status_code == 200
+
+
+# F2: a cancel while a transfer is stalled
+
+def test_a_cancel_ends_a_transfer_stalled_mid_file_at_once(tmp_path, stand_in):
+    stand_in(stall_after=300)
+    cancel, seen = threading.Event(), []
+    with hf_download.client(None) as http:
+        t = _in_thread(lambda: hf_download.fetch_file(http, REPO, _remote()[1], tmp_path,
+                                                      cancel, seen.append))
+        _wait_for(lambda: seen and seen[-1] == 300)
+        cancel.set()
+        assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+    assert (tmp_path / "model.safetensors.incomplete").read_bytes() == WEIGHTS[:300]
+    assert not (tmp_path / "model.safetensors").exists()
+
+
+def test_a_cancel_ends_a_request_whose_headers_never_come(tmp_path):
+    cancel, stalled, release = threading.Event(), threading.Event(), threading.Event()
+
+    def answer(request):
+        stalled.set()
+        release.wait(30)
+        return httpx.Response(500)
+    try:
+        with _http(answer) as http:
+            t = _in_thread(lambda: hf_download.fetch_file(http, REPO, _remote()[1], tmp_path,
+                                                          cancel, lambda n: None))
+            assert stalled.wait(5)
+            cancel.set()
+            assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+    finally:
+        release.set()
+
+
+def test_a_cancel_ends_a_socket_request_before_its_headers(tmp_path, stand_in):
+    hub = stand_in(stall_after=0)
+    cancel = threading.Event()
+    with hf_download.client(None) as http:
+        t = _in_thread(lambda: hf_download.fetch_file(http, REPO, _remote()[1], tmp_path,
+                                                      cancel, lambda n: None))
+        _wait_for(lambda: hub.paths)
+        cancel.set()
+        assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+
+def test_a_cancelled_stalled_download_ends_cancelled_with_what_is_kept(dl):
+    stalled, release = threading.Event(), threading.Event()
+
+    def stall(path, i):
+        if path == "model.safetensors" and i == 256:
+            stalled.set()
+            release.wait(30)
+    dl.server.hook = stall
+    worker = _in_thread(_start(dl))
+    try:
+        assert stalled.wait(5)
+        assert dl.client.post("/api/models/vllm/download/cancel").status_code == 200
+        _ends_within(worker, 2)
+    finally:
+        release.set()
+    s = _status(dl)
+    assert s["status"] == "cancelled" and s["unfinished"] is True, s
+    assert s["kept_bytes"] == len(CONFIG) + 256
+    assert (dl.vllm / "qwen3" / "model.safetensors.incomplete").read_bytes() == WEIGHTS[:256]
+
+
+def test_an_error_that_follows_a_cancel_reports_cancelled(dl, monkeypatch):
+    def fetch(http, repo_id, rf, dest, cancel, on_progress):
+        (dest / (rf.path + ".incomplete")).write_bytes(b"x" * 10)
+        dl.client.post("/api/models/vllm/download/cancel")
+        raise hf_download.DownloadError("Network error talking to Hugging Face (ReadTimeout)")
+    monkeypatch.setattr(hf_download, "fetch_file", fetch)
+    _start(dl)()
+    s = _status(dl)
+    assert s["status"] == "cancelled" and "error" not in s, s
+    assert s["unfinished"] is True and s["kept_bytes"] == 10, s
+    assert "cancelled" in dl.activity.activity_log[0]["detail"]
+
+
+def test_a_network_error_after_a_cancel_is_a_cancel(tmp_path):
+    cancel = threading.Event()
+
+    def cut(request):
+        def body():
+            yield WEIGHTS[:64]
+            cancel.set()
+            raise httpx.ReadError("cut")
+        return httpx.Response(200, content=body())
+    with _http(cut) as http, pytest.raises(hf_download.Cancelled):
+        hf_download.fetch_file(http, REPO, _remote()[1], tmp_path, cancel, lambda n: None)
+
+
+# F7: a refused or failed listing is a refusal, before the start
+
+@pytest.mark.parametrize("code,status,says", [
+    (401, 404, "refused access (HTTP 401)"),
+    (404, 404, f"Hugging Face has no repo {REPO} (HTTP 404); check the name"),
+    (429, 503, "too many requests (HTTP 429); wait a few minutes"),
+    (500, 502, f"could not list the files of {REPO} (HTTP 500); try again later"),
+])
+def test_a_refused_listing_refuses_the_start(dl, monkeypatch, code, status, says):
+    asked = []
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    _list_hub(monkeypatch, lambda request: asked.append(request) or httpx.Response(code))
+    r = _post(dl)
+    assert r.status_code == status, r.text
+    assert says in r.json()["detail"]["message"]
+    assert "could not be determined" not in r.text
+    assert dl.started == [] and _status(dl) == {} and list(dl.vllm.iterdir()) == []
+    assert len(asked) == 1                                  # the Hub is asked once
+    assert "refused" in dl.activity.activity_log[0]["detail"]
+    assert dl.models._starting is None
+
+
+def test_an_unreadable_listing_refuses_the_start(dl, monkeypatch):
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    _list_hub(monkeypatch, lambda request: httpx.Response(200, content=b"<html>"))
+    r = _post(dl)
+    assert r.status_code == 502 and "could not be read" in r.text, r.text
+    assert dl.started == []
+
+
+def test_a_listing_that_cannot_reach_the_hub_still_starts_unchecked(dl, monkeypatch):
+    def unreachable(request):
+        raise httpx.ConnectError("no route")
+    monkeypatch.setattr(hf_download, "list_files", dl.real_list_files)
+    _list_hub(monkeypatch, unreachable)
+    r = _post(dl)
+    assert r.status_code == 200, r.text
+    assert r.json()["warnings"] == [dl.models.SPACE_UNKNOWN]
+
+
+def test_the_listing_follows_the_hub_s_pages_on_its_origin_only(monkeypatch):
+    asked = []
+
+    def pages(request):
+        asked.append(str(request.url))
+        if "cursor" not in str(request.url):
+            return httpx.Response(200, json=_tree_json(_entries("a.json")), headers={
+                "Link": '<https://hub.invalid/api/models/o/m/tree/main?cursor=2>; rel="next"'})
+        return httpx.Response(200, json=_tree_json(_entries("b.json")))
+    monkeypatch.setenv("HF_ENDPOINT", "https://hub.invalid")
+    _list_hub(monkeypatch, pages)
+    assert [f.path for f in hf_download.list_files("o/m", None)] == ["a.json", "b.json"]
+    assert len(asked) == 2
+
+    def elsewhere(request):
+        return httpx.Response(200, json=[], headers={
+            "Link": '<https://other.invalid/next>; rel="next"'})
+    _list_hub(monkeypatch, elsewhere)
+    with pytest.raises(hf_download.ListingFailed):
+        hf_download.list_files("o/m", None)
+
+
+# F8: progress and cancel on a slow link
+
+def test_progress_is_reported_as_the_bytes_arrive(tmp_path):
+    """Not once per MiB: the server's 64-byte pieces each count."""
+    seen = []
+    with _http(Server(chunk=64)) as http:
+        hf_download.fetch_file(http, REPO, _remote()[1], tmp_path, _Never(), seen.append)
+    assert seen == list(range(0, len(WEIGHTS) + 1, 64))
+
+
+def test_a_cancel_on_a_trickle_ends_within_a_second(tmp_path, stand_in):
+    import time
+    big = {"model.safetensors": bytes(range(256)) * 8192}          # 2 MiB
+    stand_in(files=big, trickle=512)                                # about 10 KB/s
+    rf = _remote(big)[0]
+    cancel, seen = threading.Event(), []
+    with hf_download.client(None) as http:
+        t = _in_thread(lambda: hf_download.fetch_file(http, REPO, rf, tmp_path, cancel,
+                                                      seen.append))
+        _wait_for(lambda: seen and seen[-1] > 0, 2)                # progress before a MiB
+        cancel.set()
+        started = time.monotonic()
+        assert isinstance(_ends_within(t, 2).get("error"), hf_download.Cancelled)
+        assert time.monotonic() - started < 1
