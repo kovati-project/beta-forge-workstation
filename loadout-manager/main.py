@@ -1333,9 +1333,11 @@ async def _claim_activation(profile_name: str) -> List[Dict]:
     # Incompatibility and VRAM gates (shared with the scheduler). idle
     # (requirement 0) needs no telemetry, so it stays reachable with NVML down.
     # The NVML read is the only await; the gate runs on its result and claims
-    # the slot with no await in between. A second request that got through the
-    # `switching` test during that read is still refused by _claim_switch().
+    # the slot with no await in between. What took the slot during that read is
+    # the reason to give, not a gate that sees the loadout it is stopping.
     telemetry = await _read_gpu_telemetry(profiles[profile_name])
+    if state["switching"] or state["rotating"] or _maintenance:
+        raise api_errors.busy(_busy_detail())
     reason = validate_activation(profile_name, profiles, telemetry)
     if reason:
         raise HTTPException(409, reason)
@@ -2251,6 +2253,15 @@ def _entry_due(entry: Dict, now) -> bool:
     return True
 
 
+def _skip_busy_entry(entry: Dict) -> None:
+    """Record that a due entry did not run because the switch slot is taken."""
+    # A Stop holds `switching` too, and cannot be told from a switch here.
+    why = ("another loadout switch or a Stop is in progress" if state["switching"]
+           else _busy_detail())
+    logger.warning(f"Schedule {entry['id']}: skipping {entry.get('profile')}: {why}")
+    _record_result(entry, "failed", f"refused: {why}")
+
+
 async def _run_due_entry(entry: Dict) -> None:
     """Start the switch of an entry that is due, or record why not."""
     profile = entry.get("profile")
@@ -2261,15 +2272,18 @@ async def _run_due_entry(entry: Dict) -> None:
         return
     # Same gates as POST /activate; no await between this and the claim.
     telemetry = await _read_gpu_telemetry(profiles[profile])
+    # Before the gates: during a Stop they would refuse because of a loadout
+    # that is on its way out.
+    if state["switching"] or state["rotating"] or _maintenance:
+        _skip_busy_entry(entry)
+        return
     reason = validate_activation(profile, profiles, telemetry)
     if reason:
         logger.error(f"Schedule {entry['id']}: not activating {profile}: {reason}")
         _record_result(entry, "failed", f"refused: {reason}")
         return
     if not _claim_switch():
-        logger.warning(f"Schedule {entry['id']}: switch already in "
-                       f"progress, skipping {profile}")
-        _record_result(entry, "failed", "refused: switch already in progress")
+        _skip_busy_entry(entry)
         return
     try:
         logger.info(f"Schedule {entry['id']} firing: activating {profile}")
