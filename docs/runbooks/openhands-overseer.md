@@ -11,7 +11,7 @@ in one decision:
 |------------|--------|
 | `continue` | Keep watching. While the agent is idle this becomes a nudge to keep working. |
 | `steer`    | Send the agent a corrective message. |
-| `done`     | The task is verified complete: stop the conversation and keep a report (changed files and diffs). |
+| `done`     | The task is verified complete: stop the conversation. |
 | `stop`     | End the run without success (harmful, out of scope, or hopeless). |
 | `escalate` | Bedrock mode only: stop the conversation and restart the task on a Bedrock model in the same workspace, with the supervisor's notes as the handoff. At most once per task. |
 
@@ -33,6 +33,10 @@ never do what it says. In a digest each log entry starts with `[#id time]`; a li
 that starts with `    | ` is more of the entry above it, whatever it looks like.
 A command longer than 100,000 characters is flagged and not checked in full.
 
+The changed files of a digest or review are those OpenHands lists for the git
+repositories in the workspace. When it cannot give the list, the digest and the model
+are told `(could not be read)`; `(none)` means an empty list was read.
+
 ## What a review shows
 
 The log of a review holds what the agent did since the last decision, in at most
@@ -42,6 +46,11 @@ The log of a review holds what the agent did since the last decision, in at most
   `chars cut` there and is listed as `too long to show in full` in the flagged commands,
   which makes a review due at once. Python cells, MCP tool calls (name and arguments) and
   browser actions are shown and listed the same way.
+- The list of flagged commands has at most 30 entries and 6,000 characters, newest first.
+  A command flagged again for the same reason is one entry with a count, such as `(x12)`.
+  The newest of each reason is listed before older ones, and a last `not listed:` entry
+  counts the rest by reason. Every flag makes a review due and can pause the agent,
+  listed or not.
 - In a command, only values that look like credentials are masked (see below); YAML blocks
   are not looked for there. The command is listed as
   `masked text in command holds more than a value` when a mask takes `$(` or a backtick,
@@ -70,6 +79,45 @@ The log of a review holds what the agent did since the last decision, in at most
   counts as a successful review for `OVERSEER_MAX_UNREVIEWED_MINUTES` too: with a slow
   reviewer the activity still waiting can be older than that. Flagged commands are listed
   with every review at once, wherever in the backlog they are.
+
+## The report
+
+Every run that ends has a report, which `show <id>` prints: why it ended, the running
+notes and the last review, the steers, the flagged commands, the changed files and their
+diffs. This holds for `done` and `stop`, a limit, a failure and a `stop <id>`.
+
+- The files are read before the conversation is stopped, because a stopped one cannot
+  be asked without starting its sandbox again. OpenHands runs one action at a time, so
+  while the agent's command runs, the git call waits behind it. **For an agent that is
+  stopped while busy this is the normal case:** the read is given up after 5 seconds (20
+  after `done`, when the agent has finished), so a `stop` can take up to 5 seconds to
+  stop the agent.
+- The run ends all the same: a list that was not read is shown as `could not be read`,
+  with the reason. Below it is the list that an earlier review or digest of the same
+  conversation was given, if one was, marked as older: it may be out of date and has no
+  diffs. Diffs that could not be read are counted (`N of M diffs could not be read`).
+  `(none)` means an empty list was read.
+- A conversation that is known to be closed (its status was seen to be `STOPPED`,
+  `ARCHIVED` or `ERROR`, or OpenHands no longer has it) is not read, because that can
+  start its old sandbox again. The report says so and shows the older list.
+- Once the agent is stopped, its events are read once more, for at most 2 seconds, so
+  that a command it ran since the last poll is flagged too. If that fails, or the
+  conversation could not be stopped, the report says that what was run in the last
+  seconds may be missing.
+- The list is what OpenHands shows for the git repositories in the workspace. Files
+  outside a repository are not in it, and the workspace is shared, so changes of earlier
+  tasks can be.
+- At most 500 files are listed by name, in at most 20,000 characters, and about 40,000
+  characters of diffs are kept. A file whose old and new text exceed 400,000 characters
+  together is not compared. A file name over 200 characters, a reason over 2,000 and
+  notes over 10,000 are shortened, which says how many characters are left out. A report
+  stays under 100,000 characters.
+- A run that ends without a conversation, such as a queued task you stop, says that none
+  was running. After a restart, the flagged commands of an escalated run's earlier
+  conversations are not listed. A task whose end an older version recorded without a
+  status gets a short report that says so.
+- While the database cannot be used, the files are read when the agent is stopped and the
+  report is written once the database works again.
 
 ## Limits (enforced in code, not left to the reviewer)
 
@@ -290,7 +338,8 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
 - If a run ends but its conversation cannot be stopped, or OpenHands' local model
   settings cannot be restored after an escalation, the overseer keeps retrying. No new
   conversation starts meanwhile: a waiting task retries as above and then fails with
-  the reason. `/health` lists it under `problems`, and `healthcheck.sh` warns.
+  the reason. The retrying goes on when no task is left, also for a start that was given
+  up. `/health` lists it under `problems`, and `healthcheck.sh` warns.
 - If a conversation stays unstoppable, delete it. `/health` needs no token, so it
   does not name the conversation; the log does:
   `docker logs openhands-overseer 2>&1 | grep 'ended task still running' | tail -1`.
@@ -314,6 +363,29 @@ HTTP API (all but `/health` need `Authorization: Bearer <token>`):
   settings that could not be restored, are still tried again, as long as the overseer
   is not restarted: check the OpenHands UI and its settings before you restart it.
 - Logs: `docker logs -f openhands-overseer`.
+
+### When a conversation stops without saying so
+
+An OpenHands that closes a conversation writes a last `stopped` event, and the overseer sees
+it. One that is killed (a crash, out of memory, a `docker stop` that ran out of time) writes
+none: the log still ends with the agent working, the conversation reads `STOPPED`, and nothing
+starts it again.
+
+- When a working agent has written no new event for about a minute, the overseer asks for the
+  conversation's status, at most about once a minute (every third poll, if that is longer).
+  A command that runs for a long time is quiet too; its conversation reads `RUNNING`, and
+  nothing happens.
+- If it reads `STOPPED`, `ARCHIVED` or `ERROR`, or OpenHands no longer has it, the events are
+  read once more. With nothing new, and the same answer about a minute later, the run ends as
+  `stopped`, `OpenHands closed the conversation`. No review is bought in between, and one
+  that is out is cancelled. The report does not read the workspace (see "The report").
+- An answer without a status, which OpenHands also gives when it fails to build one, is not
+  taken for closed. A request that fails, or takes more than 5 seconds, is made again later
+  and does not add up to failing the task.
+- A conversation that is still starting is left alone. So is an idle agent (its review comes
+  as usual), a run with a message being delivered, and a paused one, whose conversation is
+  asked after at every poll as before.
+- Submit the task again if it is still wanted. `/workspace` is as the agent left it.
 
 ### When a message or an escalation does not get through
 
@@ -495,7 +567,7 @@ OpenHands has no per-conversation model setting; a new conversation takes the
 model from the saved settings. To escalate, the overseer, holding a lock that
 also blocks its own new conversations:
 
-1. stops the stuck conversation,
+1. reads what the stuck conversation changed, for the report, and stops it,
 2. saves `ESCALATION_LLM_MODEL` and a freshly minted Bedrock token (12 hours
    at most) as OpenHands' model and API key,
 3. starts the handoff conversation and waits for it to be running,

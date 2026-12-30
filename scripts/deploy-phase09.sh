@@ -363,7 +363,7 @@ fi
 # Qdrant RAG collections (idempotent; standard-library Python, no pip install)
 echo ""
 if ! python3 "$REPO_ROOT/scripts/setup-qdrant.py"; then
-    echo "ERROR: Qdrant collection setup failed (re-run: python3 scripts/setup-qdrant.py)"
+    echo "ERROR: Qdrant collection setup failed; fix what is reported above, then run this phase again"
     exit 1
 fi
 

@@ -3,7 +3,7 @@
 # image (#376):
 #
 #   caddy.in        -> caddy.txt        (caddy.yml, route tests: pytest)
-#   ci-scripts.in   -> ci-scripts.txt   (tests.yml, scripts: PyYAML)
+#   ci-scripts.in   -> ci-scripts.txt   (tests.yml, scripts-checks: PyYAML)
 #   fp8-convert.in  -> fp8-convert.txt  (tests.yml, fp8-convert: CPU torch)
 #
 # Usage: ./lock.sh [caddy] [ci-scripts] [fp8-convert]   (no argument: all)

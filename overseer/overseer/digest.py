@@ -3,8 +3,9 @@ signals the loop uses to decide when a review is due."""
 
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Iterable, NamedTuple
 
 # Agent states (from agent_state_changed observations) in which the agent is
 # not working and the supervisor has to decide what happens next.
@@ -663,6 +664,59 @@ class Signals:
 
 def _event_kind(e: dict) -> str:
     return e.get("action") or f"obs:{e.get('observation')}"
+
+
+# The list of flagged commands, as a reviewer and a report get it, holds at most this much
+FLAGS_LISTED = 30
+FLAGS_CHARS = 6000
+
+
+class Flags:
+    """Flagged commands, as `scan` words them ("#id label: command"), for a list of bounded
+    size. A command flagged again under the same label is counted, not listed again. Per
+    label no more than can be listed are kept, the newest; older ones are only counted. So
+    this stays small however many there are."""
+
+    def __init__(self, flags: Iterable[str] = ()):
+        # label -> command -> (order of its newest, "#id" of that, times); oldest first
+        self._kept: dict[str, dict[str, tuple[int, str, int]]] = {}
+        self._dropped: Counter = Counter()  # label -> flags that are not kept
+        self._order = 0
+        self.add(flags)
+
+    def add(self, flags: Iterable[str]) -> None:
+        for flag in flags:
+            head, _, rest = flag.partition(" ")
+            label, _, command = rest.partition(": ")
+            kept = self._kept.setdefault(label, {})
+            times = kept.pop(command, (0, "", 0))[2]
+            self._order += 1
+            kept[command] = self._order, head, times + 1  # put back at the end: the newest
+            if len(kept) > FLAGS_LISTED:
+                self._dropped[label] += kept.pop(next(iter(kept)))[2]
+
+    def listed(self) -> list[str]:
+        """Newest first. The newest of each label is picked before the rest, so that many of
+        one kind do not push another out. The last entry counts what is not listed."""
+        first, rest = [], []
+        for label, kept in self._kept.items():
+            entries = [(order, label, f"{head} {label}{f' (x{times})' if times > 1 else ''}: {command}", times)
+                       for command, (order, head, times) in kept.items()]
+            first.append(entries.pop())
+            rest += entries
+        chosen, size, left = [], 0, Counter(self._dropped)
+        for entry in sorted(first, reverse=True) + sorted(rest, reverse=True):
+            _, label, line, times = entry
+            if len(chosen) < FLAGS_LISTED and size + len(line) <= FLAGS_CHARS:
+                chosen.append(entry)
+                size += len(line)
+            else:
+                left[label] += times
+        out = [line for _, _, line, _ in sorted(chosen, reverse=True)]
+        if left:
+            counts = ", ".join(f"{label}: {n}" for label, n in left.most_common())
+            out.append(f"not listed: {left.total()} more flagged commands ({counts})")
+        return out
 
 
 class _Command(NamedTuple):

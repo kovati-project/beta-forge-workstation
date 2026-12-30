@@ -1,0 +1,1 @@
+- `scripts/backup.sh`: a run is no longer "Complete" when the `postgres` or `authentik-postgres` container exists but isn't running, or when Docker can't say. The missing dump is listed as FAILED, and no older backup is removed. A database without a container is still only skipped, and so is a stopped `dify-db`.

@@ -80,10 +80,14 @@ jobs:
       - run: |
           docker run --rm --entrypoint sh loadout-manager:ci -c 'pip check && python -c "import fastapi, uvicorn, uvloop, yaml, pynvml, docker, httpx, minio, jinja2, multipart, psutil, huggingface_hub, boto3, psycopg2"'
 
+  # The shell tests run in four jobs side by side: one job took up to 29 minutes. Add a
+  # new test as a step of its own at the end of the job for its subject: lint, backup and
+  # checkpoints here; scripts-gpu; scripts-deploy (update, deploy, setup); else
+  # scripts-checks. A step uses only what its own job set up. Keep each job near 8 minutes.
   scripts:
     name: shell scripts (stubbed harness)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: syntax check
@@ -128,15 +132,33 @@ jobs:
       - run: bash scripts/tests/test-backup.sh
       # sync-checkpoints.sh deletes old MinIO copies only after a checked upload; mc is a stub.
       - run: bash scripts/tests/test-sync-checkpoints.sh
+
+  scripts-gpu:
+    name: shell scripts (GPU safe start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: syntax check
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
+      # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
+      # service on top of the running loadout.
+      - run: bash scripts/tests/test-gpu-safe-start.sh
+
+  scripts-deploy:
+    name: shell scripts (update, deploy and setup)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: syntax check
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       - run: bash scripts/tests/test-healthcheck.sh
       - run: bash scripts/tests/test-verify-drivers.sh
       # scripts/check-nvlink.sh (deploy-phase02.sh and verify-drivers.sh run it); nvidia-smi is a stub.
       - run: bash scripts/tests/test-check-nvlink.sh
       - run: bash scripts/tests/test-enable-gpu-persistence.sh
       - run: bash scripts/tests/test-update-system-model-remove.sh
-      # #123: update.sh / start-all.sh / deploy-phase03.sh never start a GPU
-      # service on top of the running loadout.
-      - run: bash scripts/tests/test-gpu-safe-start.sh
       # #384: update.sh --to only fast-forwards, and keeps the retry record.
       - run: bash scripts/tests/test-update-target.sh
       # #405: deploy-ui.sh does not restart loadout-manager mid-switch.
@@ -166,6 +188,15 @@ jobs:
       - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
+
+  scripts-checks:
+    name: shell scripts (phases, compose and repo checks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: syntax check
+        run: for f in scripts/*.sh scripts/lib/*.sh configs/drivers/*.sh scripts/tests/*.sh; do bash -n "$f"; done
       # Phase 02 never chowns existing service data under /data; sudo is a stub.
       - run: bash scripts/tests/test-phase02-storage.sh
       # Partial installs: phase 02 keyring downloads, phase 04 ComfyUI-Manager; all but dpkg-deb is stubbed.
@@ -398,7 +429,8 @@ jobs:
   ui:
     name: ui (vite build)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The Vitest suite alone took 8.5 minutes at the end of 2026-12.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
