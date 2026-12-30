@@ -99,7 +99,8 @@ def test_update_with_a_hung_ps_says_the_service_was_not_applied(limits, monkeypa
     assert line.startswith(f"ERROR: grafana: not applied, Docker did not answer `docker compose "
                            f"ps` within {QUERY}s")
     assert "run the update again" in line
-    assert lines[-1].startswith("Update finished with 1 error(s)")
+    # and nothing after it is asked (test_update_stops_asking_docker_after_the_first_timeout)
+    assert lines[-1].startswith("Update finished with 2 error(s)")
     assert "grafana: not applied, Docker did not answer" in lines[-1]
 
 
@@ -119,8 +120,14 @@ def test_update_with_a_hung_database_inspect_holds_the_service_back(limits, monk
     lines, took = _timed(lambda: _post_update(limits))
     assert took < COMMAND, f"the update waited {took:.1f}s"
     assert _ups(limits, "langfuse") == []
-    assert any(l.startswith("ERROR: langfuse: not applied") for l in lines)
-    assert lines[-1].startswith("Update finished with 1 error(s)")
+    (line,) = [l for l in lines if l.startswith("ERROR: langfuse: not applied")]
+    # the true reason, not "not running and healthy" (db_gate.why_held)
+    assert (f"because Docker did not answer `docker inspect` about postgres, which it depends "
+            f"on, within {QUERY}s, so whether it is running and healthy is not known") in line
+    assert "not running and healthy" not in line
+    assert "run the update again once Docker answers" in line
+    assert lines[-1].startswith("Update finished with 2 error(s)")
+    assert "langfuse: held back, Docker did not answer about postgres" in lines[-1]
 
 
 def test_update_with_a_slow_database_inspect_applies_the_service(limits, monkeypatch):
