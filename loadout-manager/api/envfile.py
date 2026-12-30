@@ -460,6 +460,21 @@ def multiline_values(path: Path) -> List[Tuple[str, str]]:
 _OWN_ONLY = ("LANGFUSE_URL",)
 
 
+# The answer while docker/.env cannot be read: fixed text, nothing from the file.
+ENV_UNREADABLE = ("docker/.env cannot be read, so nothing was changed. Fix the file on the host "
+                  "(permissions; it must be UTF-8 text), then try again.")
+
+
+class EnvUnreadableError(OSError):
+    """docker/.env holds bytes that are not UTF-8. In place of the
+    UnicodeDecodeError, whose text quotes those bytes and their position: the
+    message is ENV_UNREADABLE, so it may go into a log, a job or a response (a
+    503, api/errors.py)."""
+
+    def __init__(self):
+        super().__init__(ENV_UNREADABLE)
+
+
 def compose_environment(path: Path) -> Optional[Dict[str, str]]:
     """Process environment for a ``docker compose`` subprocess, or None to
     inherit it unchanged.
@@ -467,9 +482,12 @@ def compose_environment(path: Path) -> Optional[Dict[str, str]]:
     A process variable outranks --env-file in compose, so whatever this
     container was created with would beat the docker/.env of today. Variables
     the file defines differently are removed (the docker CLI's own excepted),
-    as are the container-only ones."""
+    as are the container-only ones. EnvUnreadableError for bytes that are
+    not UTF-8: compose would be run with values this cannot see."""
     try:
         in_file = read_env(path)
+    except UnicodeError:
+        raise EnvUnreadableError() from None
     except OSError:
         in_file = {}
     drop = {key for key, value in os.environ.items()

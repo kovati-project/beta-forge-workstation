@@ -22,7 +22,7 @@ from . import hf_download
 from . import limits
 from . import services as services_api
 from .activity import log_event
-from .envfile import read_env
+from .envfile import EnvUnreadableError, read_env
 from .errors import unavailable
 from .log_limit import warn_env_unreadable, warn_occasionally
 
@@ -89,16 +89,20 @@ async def load_lora() -> Dict:
 HF_API = "https://huggingface.co/api/models"
 
 
-def _hf_token() -> Optional[str]:
+def _hf_token(strict: bool = False) -> Optional[str]:
     """HF token from the environment, else HUGGINGFACE_TOKEN in docker/.env
-    (the key the Settings page manages). None when neither is set."""
+    (the key the Settings page manages). None when neither is set, and when the
+    file cannot be read; with ``strict`` that is EnvUnreadableError instead (a
+    503 that says so), for a download that may need the token."""
     for key in ("HF_TOKEN", "HUGGINGFACE_TOKEN"):
         if os.getenv(key):
             return os.environ[key]
     try:
         return read_env(ENV_FILE).get("HUGGINGFACE_TOKEN") or None
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         warn_env_unreadable(e)
+        if strict:
+            raise EnvUnreadableError() from None
         return None
 
 
@@ -1180,9 +1184,10 @@ async def _check_space_before_start(repo_id: str, dest: Path):
     at all (400), or its files do not fit on the disk (507).
     Returns (files, warnings); files is None when the list could not be had in
     time, and the download then starts unchecked (it lists the repo itself and
-    reports any error with the status, as before)."""
+    reports any error with the status, as before). 503 while docker/.env,
+    which may hold the token, cannot be read."""
+    token = _hf_token(strict=True)
     try:
-        token = _hf_token()
         files = await asyncio.wait_for(
             asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
     except hf_download.OnlyGguf:

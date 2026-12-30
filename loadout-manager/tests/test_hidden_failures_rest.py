@@ -142,9 +142,11 @@ def _models(env, monkeypatch):
 def _traces(env, monkeypatch):
     from api import secrets, traces
     monkeypatch.setattr(secrets, "ENV_FILE", env)
-    monkeypatch.setattr(traces, "LANGFUSE_PUBLIC_KEY", "")
-    monkeypatch.setattr(traces, "LANGFUSE_SECRET_KEY", "")
-    return traces._langfuse_auth(), None
+    # the start-up keys; without them it is a 503 that says the file cannot be
+    # read (tests/test_env_not_utf8_routes.py), not "not configured"
+    monkeypatch.setattr(traces, "LANGFUSE_PUBLIC_KEY", "pk-start")
+    monkeypatch.setattr(traces, "LANGFUSE_SECRET_KEY", "sk-start")
+    return traces._langfuse_auth(), ("pk-start", "sk-start")
 
 
 def _operations(env, monkeypatch):

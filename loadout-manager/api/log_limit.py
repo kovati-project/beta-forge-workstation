@@ -21,8 +21,9 @@ def warn_occasionally(log: logging.Logger, message: str, *args) -> None:
         log.warning(message, *args)
 
 
-def warn_env_unreadable(error: OSError) -> None:
-    """For a reader of one setting that goes on without docker/.env. The type
-    only: every such reader then shares one line."""
+def warn_env_unreadable(error: Exception) -> None:
+    """For a reader of one setting that goes on without docker/.env (an OSError,
+    or a UnicodeError for bytes that are not UTF-8). The type only: every such
+    reader then shares one line, and the text of a UnicodeDecodeError quotes the file."""
     warn_occasionally(logger, "Cannot read docker/.env (%s): the settings in it are not applied, "
                       "the start-up environment or the defaults are used", type(error).__name__)
