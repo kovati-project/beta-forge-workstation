@@ -59,12 +59,14 @@ def data(tmp_path):
 
 
 @contextlib.asynccontextmanager
-async def server(data, script="limited.mjs", node=()):
+async def server(data, script="limited.mjs", node=(), turn_seconds=60):
     """Calls the server's tools: `await call(tool, **arguments)` is (is it an error, its text)."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     dist = Path(PACKAGE) / "dist"
-    shutil.copy(LIMITED, dist / "limited.mjs")
+    text = LIMITED.read_text(encoding="utf-8")
+    assert text.count("TURN_SECONDS = 60;") == 1
+    (dist / "limited.mjs").write_text(text.replace("TURN_SECONDS = 60;", f"TURN_SECONDS = {turn_seconds};"), encoding="utf-8")
     async with stdio_client(StdioServerParameters(command="node", args=[*node, str(dist / script), str(data)])) as streams, \
             ClientSession(*streams) as session:
         await session.initialize()
@@ -169,27 +171,53 @@ def test_a_listing_stops_at_a_number_of_entries(data):
             for tool, more in LISTINGS:     # looking for the name reads the large folder
                 failed, text = await call(tool, path=str(many / "none"), **more)
                 assert failed and "More than" not in text
-            fill(many / "in", 1, searched - limit)
+            fill(many / "in", 1, searched - limit - 1)          # with the folder "in" exactly as many as can be searched
+            search = asyncio.create_task(call("search_files", path=str(many), pattern="000001"))
+            await asyncio.sleep(0.3)
+            assert not (await call("read_text_file", path=f"{data}/a.txt"))[0] and not search.done()        # nobody waits for a search
+            assert await search == (False, str(many / "000001"))
+            failed, text = await call("search_files", path=str(many), pattern="**/*")
+            assert failed and "The paths found have more than 1.0 MB together" in text
+            fill(many / "in", searched - limit - 1, searched - limit)
             failed, text = await call("search_files", path=str(many), pattern="000001")
             assert failed and f"More than {searched} files and folders to search" in text       # and not a part of the matches
     asyncio.run(run())
 
 
 @real
+def test_in_a_tree_deeply_nested_entries_count_more(data):
+    deep = data / "deep"
+    folder = deep
+    for _ in range(300):
+        folder = folder / "d"
+    folder.mkdir(parents=True)
+    for n in range(1000):
+        (folder / f"{n:06}").touch()
+
+    async def run():
+        async with server(data) as call:
+            failed, text = await call("directory_tree", path=str(deep))
+            assert failed and "deeply nested ones count more than once" in text
+            assert not (await call("directory_tree", path=str(folder)))[0]
+            assert not (await call("search_files", path=str(deep), pattern="**/000001"))[0]
+    asyncio.run(run())
+
+
+@real
 def test_edit_file_takes_only_small_files_and_edits(data):
     (data / "ticks.txt").write_text("`" * 300 * 1024 + "\nend\n", encoding="utf-8")
-    (data / "small.txt").write_text("a\n" * 30 * 1024, encoding="utf-8")
+    (data / "small.txt").write_text("a\n" * 14 * 1024, encoding="utf-8")
 
     async def run():
         async with server(data) as call:
             async def edit(name, **change):
                 return await call("edit_file", path=f"{data}/{name}", edits=[change], dryRun=True)
             failed, text = await edit("ticks.txt", oldText="end", newText="END")
-            assert failed and "ticks.txt has 301 KB, and edit_file can work on 64 KB" in text
+            assert failed and "ticks.txt has 301 KB and the edits 1 KB, and edit_file can work on 32 KB" in text
             failed, text = await edit("a.txt", oldText="two", newText="`" * 70 * 1024)
-            assert failed and "The edits have 71 KB, and edit_file can work on 64 KB" in text
+            assert failed and "The edits have 71 KB, and edit_file can work on 32 KB" in text
             failed, text = await edit("small.txt", oldText="a", newText="b" * 10 * 1024)        # together too large
-            assert failed and "small.txt has 60 KB" in text
+            assert failed and "small.txt has 28 KB and the edits 11 KB" in text
             assert not (await edit("small.txt", oldText="a", newText="b"))[0]
     asyncio.run(run())
 
@@ -202,7 +230,7 @@ for (const name of ['readFile', 'readdir']) {
   const original = fs.promises[name];
   fs.promises[name] = async (...args) => {
     log('begin');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => { if (!String(args[0]).endsWith('hangs')) setTimeout(resolve, 20); });
     return original(...args);
   };
 }
@@ -237,6 +265,36 @@ def test_calls_take_turns_until_their_answer_has_left(data, tmp_path):
 
 
 @real
+def test_links_without_a_target_do_not_read_the_folder_again_and_again(data, tmp_path):
+    (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
+    (data / "links").mkdir()
+    for n in range(50):
+        (data / "links" / f"{n}.png").symlink_to("/not/there")
+
+    async def run():
+        async with server(data, node=["--import", str(tmp_path / "probe.mjs")]) as call:
+            for tool, more in LISTINGS:
+                (tmp_path / "log").write_text("")
+                failed, _ = await call(tool, path=f"{data}/links", **more)
+                assert not failed and (tmp_path / "log").read_text().split().count("begin") <= 3, tool       # the listing, and each folder once
+    asyncio.run(run())
+
+
+@real
+def test_a_call_that_never_ends_does_not_hold_up_the_others_for_good(data, tmp_path):
+    (tmp_path / "probe.mjs").write_text(PROBE, encoding="utf-8")
+    (data / "hangs").touch()
+
+    async def run():
+        async with server(data, node=["--import", str(tmp_path / "probe.mjs")], turn_seconds=1) as call:
+            stuck = asyncio.create_task(call("read_text_file", path=f"{data}/hangs"))
+            await asyncio.sleep(0.2)
+            assert not (await asyncio.wait_for(call("read_text_file", path=f"{data}/a.txt"), 10))[0] and not stuck.done()
+            stuck.cancel()
+    asyncio.run(run())
+
+
+@real
 def test_many_reads_at_once_are_all_answered(data):
     async def run():
         async with server(data) as call:
@@ -256,6 +314,10 @@ def test_large_files_and_folders_do_not_stop_the_container():
     many.mkdir()
     for n in range(40000):
         (many / f"{n:06}").touch()
+    links = Path(DATASETS, "ci-links")
+    links.mkdir()
+    for n in range(5000):
+        (links / f"{n:06}").symlink_to("/not/there")
 
     async def read(session, name, **part):
         result = await session.call_tool("read_text_file", {"path": f"/data/datasets/{name}", **part})
@@ -271,6 +333,7 @@ def test_large_files_and_folders_do_not_stop_the_container():
             for tool in ("list_directory", "list_directory_with_sizes"):
                 listed = await session.call_tool(tool, {"path": "/data/datasets/ci-many"})
                 assert listed.isError and "files and folders to list" in listed.content[0].text
+            assert not (await session.call_tool("list_directory_with_sizes", {"path": "/data/datasets/ci-links"})).isError
             assert await read(session, "ci-large.jsonl", tail=1) == (False, LINE.rstrip("\n"))      # still the same session
     try:
         asyncio.run(asyncio.wait_for(run(), 120))
@@ -278,3 +341,4 @@ def test_large_files_and_folders_do_not_stop_the_container():
         for name in ("ci-large.jsonl", "ci-fits.jsonl"):
             Path(DATASETS, name).unlink()
         shutil.rmtree(many)
+        shutil.rmtree(links)
