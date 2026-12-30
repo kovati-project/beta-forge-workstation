@@ -1,5 +1,6 @@
 import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
+import { NoAnswerYet } from '../NoAnswerYet';
 import { ACTIVE_DL, GO_ON, KEPT_FILES, formatBytes } from '../../utils/models';
 
 function DownloadProgress({ s }) {
@@ -85,6 +86,8 @@ export function DownloadStatus({ dl }) {
   const cancelling = status === 'cancelling' || dl.cancelSent;
   return (
     <>
+      {/* starting a download first asks the Hub how large it is */}
+      <NoAnswerYet waiting={dl.sending} />
       {dlError && <div className="error-message" role="alert">{dlError}</div>}
       {ACTIVE_DL.has(status) && (
         <div className="dl-status" data-testid="download-progress">

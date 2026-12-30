@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { readSSE } from './sseLines';
 import { useStepFocus } from '../../hooks/useStepFocus';
+import { NoAnswerYet } from '../NoAnswerYet';
 
 export default function Step6Validate({ onComplete, onData, validated }) {
   const [checks, setChecks] = useState(validated ? ['✓ Validation passed (earlier in this setup)'] : []);
@@ -78,6 +79,8 @@ export default function Step6Validate({ onComplete, onData, validated }) {
           </div>
         ))}
       </div>
+      {/* the checks' stream before its first line */}
+      <NoAnswerYet waiting={status === 'running' && checks.length === 0 && total === 0} />
 
       {/* Resumed after a pass: no counts from this visit to show. */}
       {!(status === 'ok' && total === 0) && <div className="validation-summary">

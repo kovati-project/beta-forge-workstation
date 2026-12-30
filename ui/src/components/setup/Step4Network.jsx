@@ -19,6 +19,10 @@ export default function Step4Network({ onComplete, onData }) {
   const [unread, setUnread] = useState(false);
   const unknown = unread && clicked === null;   // shown as neither on nor off
   const enableCaddy = clicked ?? saved ?? !unread;
+  // The saved choice as read again after a save with no answer: when it is not
+  // what was clicked here, the box keeps the click and says so.
+  const [reread, setReread] = useState(null);
+  const differs = reread !== null && clicked !== null && reread !== clicked;
   const [configured, setConfigured] = useState(true);   // as the API answered
   const [pubkey, setPubkey] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -48,6 +52,7 @@ export default function Step4Network({ onComplete, onData }) {
   const handleSetup = async () => {
     setLoading(true);
     setError(null);
+    setReread(null);
     try {
       const data = await setupAPI.setupNetwork(clicked ?? saved);
       const at = document.activeElement;
@@ -60,8 +65,13 @@ export default function Step4Network({ onComplete, onData }) {
       console.error('Network setup failed:', err);
       if (noAnswer(err)) {
         setError(errorNotice('saving the network settings', err));
-        // It may have been saved: the box shows the saved choice again.
-        setupAPI.getNetwork().then((data) => { setSaved(data.caddy_enabled); setUnread(false); setClicked(null); }, () => {});
+        // It may have been saved. The box keeps what was clicked, also a click
+        // made while this read runs; what is saved now is said when it differs.
+        setupAPI.getNetwork().then((data) => {
+          setSaved(data.caddy_enabled);
+          setUnread(false);
+          setReread(data.caddy_enabled);
+        }, () => {});
       } else {
         setError(err.message || 'Network setup failed');
       }
@@ -125,6 +135,8 @@ export default function Step4Network({ onComplete, onData }) {
           </label>
           <LiveStatus className="detail">
             {unknown && 'Could not read the saved choice. It stays as it is unless you click the box.'}
+            {differs && `Saved on the server now: Caddy ${reread ? 'enabled' : 'disabled'}. `
+              + `The box keeps your choice (${clicked ? 'enabled' : 'disabled'}); Continue saves it.`}
           </LiveStatus>
         </div>
 

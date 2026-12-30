@@ -89,6 +89,12 @@
   align-items: center;
 }
 
+/* A start or stop that is running: the toggle is only a dot. */
+.card-busy {
+  font-size: var(--fs-2xs);
+  color: var(--amber);
+}
+
 :where(.mcp-section) .action-btn {
   background: none;
   border: 1px solid var(--border);

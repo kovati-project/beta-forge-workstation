@@ -13,6 +13,7 @@ import { lateNote, usePageActions } from '../hooks/usePageActions';
 import { isPageActionRunning, pageActionProgress, runPageAction } from '../utils/serviceActions';
 import { busyText, errorNotice, isBusyRefusal, namingService, noAnswer } from '../utils/apiErrors';
 import { ManualUpdates } from './ManualUpdates';
+import { NoAnswerYet } from './NoAnswerYet';
 import './StackManagementSection.css';
 import './StackedAlerts.css';
 
@@ -174,6 +175,8 @@ export function StackManagementSection({ isAppliance }) {
       </BusyButton>
       {' '}
       <RefreshButton onClick={reloadAndTell} refreshing={refreshing} disabled={updating} what="image list" />
+      {/* the update's stream before its first line */}
+      <NoAnswerYet waiting={updating && !imageUpdate.log?.length} />
 
       {updateLines.length > 0 && (
         <div className="update-progress">

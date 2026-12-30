@@ -88,6 +88,32 @@ test('withFailureMark marks what fetch rejects with, and nothing else', async ()
   await assert.rejects(read('/x').then((r) => r.missing.field), (e) => e instanceof TypeError && !noAnswer(e));
 });
 
+// A 200 whose connection drops in the body: the read rejects with a TypeError.
+const cutOff = (status = 200) => new Response(new ReadableStream({
+  start(c) { c.error(new TypeError('terminated')); },
+}), { status, headers: { 'Content-Type': 'application/json' } });
+
+test('withFailureMark marks a body read cut off, but not a body read twice', async () => {
+  for (const read of ['json', 'text', 'arrayBuffer', 'blob']) {
+    const response = await withFailureMark(async () => cutOff())('/x');
+    await assert.rejects(response[read](), (e) => e instanceof TypeError && noAnswer(e) && e.message === 'terminated', read);
+  }
+  // errorNotice says it may have been done, not that it failed
+  const response = await withFailureMark(async () => cutOff())('/x');
+  const error = await response.json().catch((e) => e);
+  assert.equal(errorNotice('deleting user ana', error),
+    'Not confirmed, deleting user ana: no answer came (terminated). It may or may not have been done.');
+  // a body read whole is the answer
+  assert.deepEqual(await (await withFailureMark(async () => json(200, { ok: 1 }))('/x')).json(), { ok: 1 });
+  // a body that is not JSON is an answer: its SyntaxError is not marked
+  const notJson = await withFailureMark(async () => new Response('<html>', { status: 200 }))('/x');
+  await assert.rejects(notJson.json(), (e) => e.name === 'SyntaxError' && !noAnswer(e));
+  // reading a body a second time is the page's own mistake
+  const twice = await withFailureMark(async () => json(200, {}))('/x');
+  await twice.json();
+  await assert.rejects(twice.json(), (e) => e instanceof TypeError && !noAnswer(e));
+});
+
 test('a progress stream cut off before its result is marked as not answered', async () => {
   globalThis.fetch = async () => new Response('data: waiting for postgres\n\n', {
     status: 200, headers: { 'Content-Type': 'text/event-stream' },

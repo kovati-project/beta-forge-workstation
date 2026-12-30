@@ -74,29 +74,57 @@ export async function apiError(response, fallback) {
 export const namingService = (name, message) => (message.includes(name) ? message : `${name}: ${message}`);
 
 // fetch() rejects with a TypeError when no answer came (no connection, one cut
-// off). The page's own code throws TypeErrors too, for a bug ("x is undefined"),
-// and that is not a lost connection: only a TypeError from fetch itself is marked,
-// by the wrapper utils/http.js puts around window.fetch (withFailureMark).
+// off), and so does the read of a body cut off. The page's own code throws
+// TypeErrors too, for a bug ("x is undefined"), and that is not a lost connection:
+// only a TypeError from fetch itself or from its body read is marked, by the
+// wrapper utils/http.js puts around window.fetch (withFailureMark).
 export function markFetchFailure(error) {
   if (error instanceof TypeError) error.fetchFailed = true;
   return error;
 }
 
-// `originalFetch` with its rejections marked (markFetchFailure). utils/http.js
-// puts it around window.fetch, before anything else is laid over it.
+// The ways to read a Response's body whole. An answer can be cut off after its
+// status line and headers: a 200, and then the connection drops in the body. The
+// read then rejects with a TypeError ("terminated", "network error"), and the
+// server may well have done what it was asked: that is no answer too.
+const BODY_READS = ['json', 'text', 'arrayBuffer', 'blob', 'formData'];
+
+// `response` with the rejections of its body reads marked (markFetchFailure). A
+// body that was already read is the page's own mistake: its TypeError is not marked.
+export function markBodyReads(response) {
+  if (!response || typeof response !== 'object') return response;
+  for (const name of BODY_READS) {
+    const read = response[name];
+    if (typeof read !== 'function') continue;
+    Object.defineProperty(response, name, {
+      configurable: true,
+      writable: true,
+      value: function markedRead() {
+        const used = response.bodyUsed;
+        return read.call(response).catch((error) => { throw used ? error : markFetchFailure(error); });
+      },
+    });
+  }
+  return response;
+}
+
+// `originalFetch` with its rejections marked (markFetchFailure), and those of the
+// reads of the body it answers with (markBodyReads). utils/http.js puts it around
+// window.fetch, before anything else is laid over it.
 export function withFailureMark(originalFetch) {
   return function markedFetch(input, init) {
-    return originalFetch(input, init).catch((error) => { throw markFetchFailure(error); });
+    return originalFetch(input, init).then(markBodyReads, (error) => { throw markFetchFailure(error); });
   };
 }
 
 // Whether an action's request got no answer, so that the server may have done
-// it, or may still do it: fetch() rejected (markFetchFailure), the request was
-// aborted or timed out, a save or a long action was given up on (`unanswered`:
-// utils/saveLimit.js, utils/serviceActions.js, utils/progress.js), or a gateway's
-// 502/504 came without the API's error body (Caddy's own, as readFailure() takes
-// it). An HTTP error with the API's reason is an answer, and so is any other
-// error: one thrown by the page's own code says nothing about the server.
+// it, or may still do it: fetch() or the read of its body rejected
+// (markFetchFailure), the request was aborted or timed out, a save or a long
+// action was given up on (`unanswered`: utils/saveLimit.js,
+// utils/serviceActions.js, utils/progress.js), or a gateway's 502/504 came
+// without the API's error body (Caddy's own, as readFailure() takes it). An
+// HTTP error with the API's reason is an answer, and so is any other error: one
+// thrown by the page's own code says nothing about the server.
 export function noAnswer(error) {
   if (!error || typeof error !== 'object') return false;
   if (error.unanswered || (error.fetchFailed && error instanceof TypeError)) return true;

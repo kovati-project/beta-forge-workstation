@@ -249,6 +249,7 @@ export function ProfileGrid({ profiles, loading, error, unreachable = false, onR
             onDelete={handleDelete}
             deleting={deleting.isBusy(profile.name)}
             switching={state.switching || !!activating}
+            asking={activating === profile.name}
             busy={activating === profile.name
               || (state.switching && state.switchTarget?.name === profile.name)}
           />

@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { Btn } from './Btn';
 import { AssistantSettings } from './AssistantSettings';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import { RefreshButton } from './RefreshButton';
 import { HOSTED_NOTICE, PROVIDER_LABELS } from '../utils/assistantProviders';
 import { asSentence, busyText, errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
@@ -118,6 +119,8 @@ function Proposal({ proposal, onResolved }) {
         </div>
       )}
       {working && <div className="la-muted">Working…</div>}
+      {/* given up on after 60 s (utils/saveLimit.js) */}
+      <NoAnswerYet waiting={working} />
       {state.phase === 'done' && <div ref={outcomeRef} tabIndex={-1} className="la-action ok">✓ {state.message}</div>}
       {state.phase === 'dismissed' && <div ref={outcomeRef} tabIndex={-1} className="la-muted">Dismissed</div>}
       <LiveStatus className="la-action-warn">{state.busy}</LiveStatus>
@@ -278,6 +281,8 @@ export function LoadoutAssistant({ onChanged }) {
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}
+        {/* no limit: a model can take minutes to answer */}
+        <NoAnswerYet waiting={busy} />
         {error && <div role="alert" className="la-error">{error}</div>}
       </div>
 

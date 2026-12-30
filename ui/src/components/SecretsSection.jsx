@@ -14,6 +14,7 @@ import { asSentence, busyText } from '../utils/apiErrors';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
+import { NoAnswerYet } from './NoAnswerYet';
 import './SecretsSection.css';
 
 // No time means there is no record, not that the secret was never rotated (#580).
@@ -343,6 +344,7 @@ export function SecretsSection({ isAppliance }) {
                       'Rotate'
                     )}
                   </BusyButton>
+                  <NoAnswerYet waiting={rotating === secret.key && secret.key} />
                 </td>
               </tr>
             ))
@@ -367,6 +369,7 @@ export function SecretsSection({ isAppliance }) {
       >
         {rotating === 'all' ? '⟳ Rotating all...' : 'Rotate All Secrets'}
       </BusyButton>
+      <NoAnswerYet waiting={rotating === 'all'} />
     </div>
   );
 }
