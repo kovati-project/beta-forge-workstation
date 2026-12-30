@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Owners under /data for the setup-storage*.sh scripts (source it; it only defines
-# functions). List parents first.
+# Owners under /data for the setup-storage*.sh scripts and pull-voice-models.sh
+# (source it; it only defines functions). List parents first.
 #
 # own_dirs UID:GID DIR...
 #     Gives each DIR that still belongs to root to UID:GID: one this run has just
@@ -13,6 +13,8 @@
 #     Names the DIRs that hold a file or folder of root, at any depth, and prints the
 #     command that gives it to UID:GID. It only reads, and follows no link. A DIR
 #     listed below another one is searched and named on its own, not as part of it.
+#     The command uses -execdir: chown gets each name from inside its folder. GNU
+#     find refuses that, and changes nothing, if its PATH has a relative entry.
 
 own_dirs() {
     local owner=$1
@@ -48,7 +50,7 @@ root_note() {
         echo "NOTE: root owns files or folders in ${found[*]}"
         echo "(made by a container or a sudo command). Their owner is left as it is."
         echo "$why"
-        echo "  sudo find ${found[*]} -user root -exec chown -h $owner {} +"
+        echo "  sudo find ${found[*]} -user root -execdir chown -h $owner {} +"
         echo ""
     fi
 }
