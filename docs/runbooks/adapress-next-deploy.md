@@ -260,7 +260,7 @@ ls -l "$NBK"; echo "$NBK"
 cat "$NBK/git-head"; docker image inspect -f ok loadout-manager:pre-deploy
 ```
 
-Expect five files, none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
+Expect these five files (after a second run also the copies below), none of size 0, a commit that starts with `5ab203c`, and `ok`. **STOP**
 otherwise: the rollback needs all of them.
 
 Then copy the Loadout Manager's own files, and what it shows now, to compare after step 4:
@@ -272,8 +272,11 @@ api http://localhost:8800/schedule > "$NBK/schedule.txt"
 api http://localhost:8800/status > "$NBK/status.txt"
 api http://localhost:8800/api/keys > "$NBK/keys.txt"          # names, not the keys
 api http://localhost:8800/api/assistant/configs | grep -o '"name":"[^"]*"' > "$NBK/assistants.txt"
-sudo ls "$NBK/loadout-manager"; head -c 300 "$NBK/schedule.txt" "$NBK/status.txt" "$NBK/keys.txt"
+sudo ls "$NBK/loadout-manager"; head -c 300 "$NBK"/{schedule,status,keys,assistants}.txt
 ```
+
+Expect the folder's files (`state.json` and others), JSON without `"detail"` for the first three,
+and the names of your assistant configs, if you have any. **STOP** otherwise: step 4 and a rollback use these copies.
 
 **Who may read `$NBK`:** only you and root (mode 700). Keep it that way, and do not copy it to
 another machine or a share: it holds `docker/.env`, the hashes of the API keys, the API keys of
@@ -519,6 +522,9 @@ names() { grep -oE '"(id|name|profile|time)":"[^"]*"' "$@"; }
 diff <(api http://localhost:8800/schedule | names) <(names "$NBK/schedule.txt") && echo same schedule
 diff <(api http://localhost:8800/api/keys | names) <(names "$NBK/keys.txt") && echo same keys
 diff <(api http://localhost:8800/api/assistant/configs | names) <(names "$NBK/assistants.txt") && echo same assistants
+for s in "$NBK/status.txt" <(api http://localhost:8800/status); do
+  grep -oE '"(active_profile|last_error)":("[^"]*"|null)' "$s"                    # the same twice, no last_error
+done
 sudo find /data/loadout-manager -name '*.damaged*'                                 # nothing
 ```
 
@@ -527,8 +533,10 @@ sudo find /data/loadout-manager -name '*.damaged*'                              
 
 If the log of `alertmanager-init-permissions` says that `configs/prometheus/alertmanager.yml` was
 changed on this host, the live config is your old file, with its receivers and also with its old
-inhibit rule. Take over the corrected rule from `configs/alertmanager/alertmanager.yml`, as
-[its README](../../configs/alertmanager/README.md) describes.
+inhibit rule. Open `/data/loadout-manager/alertmanager/alertmanager.yml` with `sudo nano`, replace
+only its `inhibit_rules` block with the one in `configs/alertmanager/alertmanager.yml`, and run
+`curl -fsS -X POST http://127.0.0.1:9093/-/reload`. Do not use "Go back to the default" in
+`configs/alertmanager/README.md`: it drops your receivers.
 
 `mcp-fetch` and `mcp-browser` now sit on an internal network (#68): clients reach them
 through `mcp-relay`, and they reach the internet through `mcp-egress`. This `update.sh`
@@ -877,8 +885,8 @@ Then:
   ([#75](https://github.com/kovati-project/beta-forge-workstation/issues/75),
   [how](rotate-postgres-passwords.md)). Do it on another day, not in this window.
 - After a week without trouble, once you are sure that you will not roll back, delete `$NBK`
-  (`sudo rm -r "${NBK:?}"`) and the catch-up's `$BK`: both hold secrets, and nothing deletes them
-  for you. So do the runs in `/data/backups-keep`, which nothing deletes for you.
+  (`sudo rm -r "${NBK:?}"`) and the catch-up's `$BK`: both hold secrets. So do the runs in
+  `/data/backups-keep`. Nothing deletes any of them for you.
 
 ### 13b. Optional: container log limit (Kasem's choice) `[DATA]` `[IRREVERSIBLE]`
 
@@ -1150,24 +1158,36 @@ fixing the one broken service; `docker logs <name>` usually says why. **Leave `d
 as it is**: the old files ignore the new lines, and the old copy may lack your API key.
 
 **First check the Loadout Manager's files.** `5ab203c` takes a damaged file for an empty one and
-overwrites it at the next change. This prints nothing if all of them are readable:
+overwrites it at the next change. Set `NBK` to the path from step 1, then:
 
 ```bash
 for f in api_keys schedule assistant alert-history state; do
-  sudo test -s "/data/loadout-manager/$f.json" || continue
-  sudo cat "/data/loadout-manager/$f.json" | python3 -m json.tool >/dev/null 2>&1 || echo "damaged: $f.json"
+  if ! sudo test -e "/data/loadout-manager/$f.json"; then
+    sudo test ! -e "${NBK:?}/loadout-manager/$f.json" || echo "missing: $f.json"
+  else
+    sudo cat "/data/loadout-manager/$f.json" | python3 -m json.tool >/dev/null 2>&1 || echo "damaged: $f.json"
+  fi
 done
+sudo find /data/loadout-manager -name '*.json.damaged*'
 ```
 
-For each one it names, put the copy from step 1 back before you go on. What changed in that file
-since step 1 is lost, such as a new API key:
+Put the copy from step 1 back for each file that this names (for `NAME.json.damaged` that is
+`NAME.json`), and for a store that answers `503` in the checks of step 4, even if nothing is printed
+here: `schedule` is `schedule.json`, `api/keys` is `api_keys.json`, `api/assistant/configs` is
+`assistant.json`. If all of them answer `503`, `docker/.env` is the cause (step 4), not these files.
 
 ```bash
 f=NAME.json
-docker stop loadout-manager
-sudo mv "/data/loadout-manager/$f" "/data/loadout-manager/$f.damaged-by-hand"
-sudo cp -a "$NBK/loadout-manager/$f" "/data/loadout-manager/$f"
+sudo test -s "${NBK:?}/loadout-manager/$f" &&
+  docker stop loadout-manager &&
+  { ! sudo test -e "/data/loadout-manager/$f" ||
+    sudo mv "/data/loadout-manager/$f" "/data/loadout-manager/$f.before-putback-$(date +%H%M%S)"; } &&
+  sudo cp -a "$NBK/loadout-manager/$f" "/data/loadout-manager/$f" && echo "put back $f"
 ```
+
+No `put back` line means that nothing was changed, or that the copy failed: find out why before
+you go on. What changed in that file since step 1 is lost, such as a new API key, and a key you
+deleted since then works again: delete it again. The block below starts the Loadout Manager.
 
 Full return to `5ab203c`. Set `NBK` to the path from step 1 first. The block stops before
 changing anything if that path is wrong or git refuses, and names each service that fails:
