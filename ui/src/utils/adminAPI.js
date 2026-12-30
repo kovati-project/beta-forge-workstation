@@ -3,7 +3,7 @@
  * Wrapper for Authentik and security management endpoints
  */
 
-import { errorDetail, formatDetail } from './apiErrors';
+import { apiError, errorDetail, formatDetail } from './apiErrors';
 import { withReadLimit } from './readLimit';
 import { withSaveLimit } from './saveLimit';
 
@@ -63,46 +63,58 @@ export const adminAPI = {
     });
   },
 
+  // The user changes below have a time limit (utils/saveLimit.js): with no answer
+  // in time they reject as `unanswered`, and the list is read again.
   async createUser(payload) {
-    const res = await fetch('/api/admin/users', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    return withSaveLimit(async (signal) => {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      if (!res.ok) throw await apiError(res, `Create user: ${res.status}`);
+      return res.json();
     });
-    if (!res.ok) {
-      throw new Error(await errorDetail(res, `Create user: ${res.status}`));
-    }
-    return res.json();
   },
 
   async updateUser(userId, payload) {
-    const res = await fetch(`/api/admin/users/${userId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      });
+      if (!res.ok) throw await userChangeError(res, `Update user: ${res.status}`);
+      return res.json();
     });
-    if (!res.ok) throw await userChangeError(res, `Update user: ${res.status}`);
-    return res.json();
   },
 
   async deleteUser(userId) {
-    const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
-    if (!res.ok) throw await userChangeError(res, `Delete user: ${res.status}`);
-    return res.json();
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE', signal });
+      if (!res.ok) throw await userChangeError(res, `Delete user: ${res.status}`);
+      return res.json();
+    });
   },
 
   // Admin role (#288): add to / remove from Authentik's superuser group. The
   // backend refuses to demote the only active admin (409 with the reason).
   async promoteUser(userId) {
-    const res = await fetch(`/api/admin/users/${userId}/promote`, { method: 'POST' });
-    if (!res.ok) throw await userChangeError(res, `Promote user: ${res.status}`);
-    return res.json();
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/admin/users/${userId}/promote`, { method: 'POST', signal });
+      if (!res.ok) throw await userChangeError(res, `Promote user: ${res.status}`);
+      return res.json();
+    });
   },
 
   async demoteUser(userId) {
-    const res = await fetch(`/api/admin/users/${userId}/demote`, { method: 'POST' });
-    if (!res.ok) throw await userChangeError(res, `Demote user: ${res.status}`);
-    return res.json();
+    return withSaveLimit(async (signal) => {
+      const res = await fetch(`/api/admin/users/${userId}/demote`, { method: 'POST', signal });
+      if (!res.ok) throw await userChangeError(res, `Demote user: ${res.status}`);
+      return res.json();
+    });
   },
 
   async listOAuth2Apps() {

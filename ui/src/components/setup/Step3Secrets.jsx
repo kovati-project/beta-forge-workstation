@@ -5,6 +5,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { setupAPI } from '../../utils/setupAPI';
 import { useStepFocus } from '../../hooks/useStepFocus';
+import { errorNotice, noAnswer } from '../../utils/apiErrors';
 
 // The generated secrets live in this step's state only: they are not handed to the
 // wizard (which stored them in sessionStorage and spread them into steps 4-7).
@@ -61,7 +62,10 @@ export default function Step3Secrets({
     }, (err) => {
       console.error('Secret generation failed:', err);
       if (cancelled) return;
-      setError(err.message || 'Secret generation failed');
+      // No answer: secrets may have been written. Retry asks again, and its
+      // answer then lists only those still missing (secretsUncertain).
+      setError(noAnswer(err) ? errorNotice('generating the secrets', err)
+        : `Secret generation failed: ${err.message || 'no reason given'}`);
       setLoading(false);
     });
     return () => { cancelled = true; };
@@ -110,7 +114,7 @@ export default function Step3Secrets({
         <p>Generating secrets...</p>
       ) : error ? (
         <>
-          <div className="step-error" role="alert">Secret generation failed: {error}</div>
+          <div className="step-error" role="alert">{error}</div>
           <div className="step-actions">
             <button className="btn-primary" onClick={retry}>Retry</button>
           </div>

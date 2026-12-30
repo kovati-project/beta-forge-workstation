@@ -7,6 +7,7 @@ import {
   createAssistantConfig,
   deleteAssistantConfig,
   discoverAssistantServers,
+  getAssistantConfig,
   testAssistantConfig,
   updateAssistantConfig,
 } from '../utils/loadoutAPI';
@@ -52,7 +53,7 @@ function initialFields(cfg, provider) {
 // One config's form. `cfg` is a saved config's public form (never a key), or null
 // for a new one. Remounted (key) when another config is picked. `opening` is the
 // note it starts with: what the form before it, for a new config, had done.
-function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, opening }) {
+function ConfigForm({ cfg, services, onState, onCreated, onDeleted, onReread, canDelete, opening }) {
   const isNew = !cfg;
   const [name, setName] = useState('');
   const [provider, setProvider] = useState(cfg?.provider ?? 'openai');
@@ -64,7 +65,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
   const [busy, setBusy] = useState(null);  // 'test', 'save', 'delete' or 'forget'
   // The guard (#286): two clicks in one tick both see busy === null.
   const busyRef = useRef(false);
-  const { confirm, notifyIfGone } = useDialogs();
+  const { confirm, notify, notifyIfGone } = useDialogs();
   const hosted = isHosted(provider, f.baseUrl);
   const problems = cfg?.problems ?? [];
   const keyProblems = problems.filter((p) => ENDPOINT_FIELDS.includes(p.field));
@@ -113,8 +114,13 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
     try {
       await fn();
     } catch (e) {
-      // With no answer, it may have been done: not said to have failed.
-      setNote({ text: noAnswer(e) ? errorNotice(RUN_DOING[kind], e) : e.message, failed: true });
+      // With no answer, it may have been done: not said to have failed. A test
+      // given up on (utils/saveLimit.js) says itself that nothing was saved.
+      const given = kind === 'test' && e.unanswered;
+      setNote({ text: noAnswer(e) && !given ? errorNotice(RUN_DOING[kind], e) : e.message, failed: true });
+      // The configs as the server has them now: the change may have been made.
+      // Not awaited: the button is free again whether or not this read is answered.
+      if (noAnswer(e) && kind !== 'test') onReread();
     } finally {
       busyRef.current = false;
       setBusy(null);
@@ -123,7 +129,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
 
   const test = () => run('test', async () => {
     setNote({ text: 'Testing…' });
-    const r = await testAssistantConfig(cfg?.name ?? null, payload());
+    const r = await testAssistantConfig(cfg?.name ?? null, payload(), cfg?.timeout_s);
     if (!r.ok) setNote({ text: r.error, failed: true });
     else if (provider === 'bedrock') setNote({ text: `OK \u2014 ${r.models[0]} answered` });
     else setNote({ text: `OK \u2014 models: ${r.models.join(', ') || 'none'}` });
@@ -131,6 +137,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
 
   const save = ({ currentTarget }) => run('save', async () => {
     const saved = isNew ? name.trim() : cfg.name;
+    setNote({ text: isNew ? 'Creating…' : 'Saving…' });
     try {
       const state = await (isNew ? createAssistantConfig({ name: saved, ...payload() })
         : updateAssistantConfig(saved, payload()));
@@ -147,7 +154,7 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
   // A stored key that the server cannot send. Only the key goes: nothing else is
   // sent, so the saved settings and unsaved edits in the form both stay.
   const removeKey = ({ currentTarget }) => run('forget', async () => {
-    setNote(null);
+    setNote({ text: 'Removing the stored key…' });
     let state;
     try {
       state = await updateAssistantConfig(cfg.name, { api_key: '' });
@@ -171,11 +178,15 @@ function ConfigForm({ cfg, services, onState, onCreated, onDeleted, canDelete, o
       danger: true,
     }))) return;
     await run('delete', async () => {
+      setNote({ text: 'Deleting…' });
       try {
         const state = await deleteAssistantConfig(cfg.name);
         onDeleted(state, document.activeElement === currentTarget);
       } catch (e) {
-        notifyIfGone(errorNotice(`deleting assistant config "${cfg.name}"`, e, `Could not delete assistant config "${cfg.name}"`),
+        // With no answer, the configs are read again, and this form goes with a
+        // config that is gone: the notice stays where the user is.
+        (noAnswer(e) ? notify : notifyIfGone)(
+          errorNotice(`deleting assistant config "${cfg.name}"`, e, `Could not delete assistant config "${cfg.name}"`),
           { kind: noticeKind(e) });
         throw e;
       }
@@ -318,6 +329,11 @@ const RUN_DOING = { test: 'testing the connection', save: 'saving', forget: 'rem
 // The config editor: pick a saved config (or a new one) and edit it. Activation
 // is the picker in the panel header.
 export function AssistantSettings({ config, onState }) {
+  // After an action that got no answer: what the server has. A read that fails
+  // leaves the configs as they were; the note already says it is not known.
+  const reread = async () => {
+    try { onState(await getAssistantConfig()); } catch { /* the note stands */ }
+  };
   const [picked, setPicked] = useState(config.name);
   // A config that was deleted or renamed falls back to the active one.
   const selected = picked === NEW || config.configs.some((c) => c.name === picked) ? picked : config.name;
@@ -347,7 +363,8 @@ export function AssistantSettings({ config, onState }) {
                   opening={selected === created ? 'Saved' : null}
                   onState={(state, name, hadFocus, next = '[data-save]') => show(state, name, hadFocus, next)}
                   onCreated={(state, name, hadFocus) => show(state, name, hadFocus, '[data-save]', true)}
-                  onDeleted={(state, hadFocus) => show(state, state.name, hadFocus, '[aria-label="Edit config"]')} />
+                  onDeleted={(state, hadFocus) => show(state, state.name, hadFocus, '[aria-label="Edit config"]')}
+                  onReread={reread} />
     </div>
   );
 }

@@ -1,8 +1,9 @@
 // Monitor API utilities
 import {
-  NO_FOLLOW, errorDetail, failureLine, failureText, isSignedOut, readFailure, unavailableFrom,
+  NO_FOLLOW, apiError, errorDetail, failureLine, failureText, isSignedOut, readFailure, unavailableFrom,
 } from './apiErrors.js';
 import { DOCKER_READ_TIMEOUT_MS, withReadLimit } from './readLimit.js';
+import { SAVE_TIMEOUT_MS, withSaveLimit } from './saveLimit.js';
 
 // A request given up on says so ("no answer within 30 seconds"); any other failure to
 // get an answer is `text`.
@@ -186,10 +187,15 @@ export async function getAlertChannels() {
 // POST /api/alerts/channels/test: one test notification to every enabled channel.
 // Resolves to {channel: {ok, at, error}}; throws the server's message otherwise
 // (409 when no channel is configured, 403 without the right role).
+// The server tries each channel once (10 s for a webhook, 15 s for each step of
+// SMTP): a short action (utils/saveLimit.js).
+export const ALERT_TEST_UNKNOWN = 'It is not known whether the test notification was sent; the server may still be sending it.';
 export async function sendAlertTest() {
-  const response = await fetch('/api/alerts/channels/test', { method: 'POST' });
-  if (!response.ok) {
-    throw new Error(await errorDetail(response, `Test notification failed (HTTP ${response.status})`));
-  }
-  return (await response.json()).results || {};
+  return withSaveLimit(async (signal) => {
+    const response = await fetch('/api/alerts/channels/test', { method: 'POST', signal });
+    if (!response.ok) {
+      throw await apiError(response, `Test notification failed (HTTP ${response.status})`);
+    }
+    return (await response.json()).results || {};
+  }, SAVE_TIMEOUT_MS, ALERT_TEST_UNKNOWN);
 }

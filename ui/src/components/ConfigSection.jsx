@@ -8,7 +8,7 @@ import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
-import { busyText } from '../utils/apiErrors';
+import { busyText, noticeKind } from '../utils/apiErrors';
 import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
@@ -99,7 +99,7 @@ export function ConfigSection({ isAppliance }) {
     setError(null);
     setBusy(null);
     try {
-      await updateConfig(key, draft);
+      await updateConfig(key, draft, { affects: entry.affects || [] });
       setSaved(key);
       // Not the "Saved" of a row saved since.
       setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
@@ -120,7 +120,7 @@ export function ConfigSection({ isAppliance }) {
           : mayBeSaved ? `${key} may not have been saved: ${err.message}`
             : `Failed to save ${key}: ${err.message}`;
         setError({ text, mayBeSaved });
-        notifyIfGone(text, { kind: 'error' });
+        notifyIfGone(text, { kind: saidSaved ? 'error' : noticeKind(err) });
       }
     } finally {
       setSaving(null);

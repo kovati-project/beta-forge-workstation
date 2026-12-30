@@ -8,6 +8,7 @@ import { useStepFocus } from '../../hooks/useStepFocus';
 import { copyText } from '../../utils/clipboard';
 import { LiveStatus } from '../LiveStatus';
 import { BusyButton } from '../BusyButton';
+import { errorNotice, noAnswer } from '../../utils/apiErrors';
 
 export default function Step4Network({ onComplete, onData }) {
   // The saved choice (null until read, or when it cannot be) and what was clicked
@@ -57,7 +58,13 @@ export default function Step4Network({ onComplete, onData }) {
       onData(data);
     } catch (err) {
       console.error('Network setup failed:', err);
-      setError(err.message || 'Network setup failed');
+      if (noAnswer(err)) {
+        setError(errorNotice('saving the network settings', err));
+        // It may have been saved: the box shows the saved choice again.
+        setupAPI.getNetwork().then((data) => { setSaved(data.caddy_enabled); setUnread(false); setClicked(null); }, () => {});
+      } else {
+        setError(err.message || 'Network setup failed');
+      }
     } finally {
       setLoading(false);
     }

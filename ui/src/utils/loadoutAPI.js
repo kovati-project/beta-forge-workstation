@@ -1,7 +1,7 @@
 // Custom loadouts (/loadouts) and the loadout assistant (/api/assistant).
 // Errors throw with the backend's reason: 422s carry {message, errors[]}.
 import { formatDetail } from './apiErrors.js';
-import { withSaveLimit } from './saveLimit.js';
+import { SAVE_TIMEOUT_MS, withSaveLimit } from './saveLimit.js';
 
 async function call(url, options = {}) {
   const response = await fetch(url, {
@@ -28,8 +28,10 @@ async function call(url, options = {}) {
 
 export const getCatalog = () => call('/loadouts/catalog');
 
-// call() for a save that must not keep its dialog locked (utils/saveLimit.js).
-const save = (url, options) => withSaveLimit((signal) => call(url, { ...options, signal }));
+// call() for a short action that must not keep its button busy for ever
+// (utils/saveLimit.js): saves, deletes, the assistant's tests and Confirm. Not
+// for the chat, whose answer can take as long as the model's own timeout.
+const save = (url, options, ms, unknown) => withSaveLimit((signal) => call(url, { ...options, signal }), ms, unknown);
 
 export const createLoadout = (name, spec) =>
   save('/loadouts', { method: 'POST', body: JSON.stringify({ name, ...spec }) });
@@ -38,37 +40,50 @@ export const updateLoadout = (name, spec) =>
   save(`/loadouts/${encodeURIComponent(name)}`, { method: 'PUT', body: JSON.stringify(spec) });
 
 export const deleteLoadout = (name) =>
-  call(`/loadouts/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  save(`/loadouts/${encodeURIComponent(name)}`, { method: 'DELETE' });
 
 export const getAssistantConfig = () => call('/api/assistant/config');
 
 export const saveAssistantConfig = (cfg) =>
-  call('/api/assistant/config', { method: 'PUT', body: JSON.stringify(cfg) });
+  save('/api/assistant/config', { method: 'PUT', body: JSON.stringify(cfg) });
 
 // Saved configs (one active). Every one of these answers with the assistant's
 // current state, the active config plus the `configs` list; no key is ever in it.
 const configUrl = (name) => `/api/assistant/configs/${encodeURIComponent(name)}`;
 
 export const createAssistantConfig = (cfg) =>
-  call('/api/assistant/configs', { method: 'POST', body: JSON.stringify(cfg) });
+  save('/api/assistant/configs', { method: 'POST', body: JSON.stringify(cfg) });
 
 export const updateAssistantConfig = (name, cfg) =>
-  call(configUrl(name), { method: 'PUT', body: JSON.stringify(cfg) });
+  save(configUrl(name), { method: 'PUT', body: JSON.stringify(cfg) });
 
-export const deleteAssistantConfig = (name) => call(configUrl(name), { method: 'DELETE' });
+export const deleteAssistantConfig = (name) => save(configUrl(name), { method: 'DELETE' });
 
-export const activateAssistantConfig = (name) => call(`${configUrl(name)}/activate`, { method: 'POST' });
+export const activateAssistantConfig = (name) => save(`${configUrl(name)}/activate`, { method: 'POST' });
+
+// A test changes nothing: what a test given up on says (utils/saveLimit.js).
+export const TEST_UNKNOWN = 'The test gave no result; nothing was saved.';
+
+// The limit for a test. OpenAI-style servers and Anthropic are asked for their
+// models (5 s on the server); Bedrock is sent one short message, which may take
+// as long as the config's timeout_s (api/assistant.py probe): that, and a margin.
+export const assistantTestLimit = (provider, timeoutS) => (provider === 'bedrock'
+  ? Math.max(SAVE_TIMEOUT_MS, ((Number(timeoutS) || 120) + 15) * 1000)
+  : SAVE_TIMEOUT_MS);
 
 // Try the form's unsaved fields as Save would store them in config `name`, or, with
 // name null, as Create would store a new one (no saved key). Saves nothing.
-export const testAssistantConfig = (name, cfg) =>
-  call(name ? `${configUrl(name)}/test` : '/api/assistant/configs/test',
-    { method: 'POST', body: JSON.stringify(cfg || {}) });
+// `timeoutS`: the config's timeout_s, for a Bedrock test's limit.
+export const testAssistantConfig = (name, cfg, timeoutS) =>
+  save(name ? `${configUrl(name)}/test` : '/api/assistant/configs/test',
+    { method: 'POST', body: JSON.stringify(cfg || {}) },
+    assistantTestLimit(cfg?.provider, timeoutS), TEST_UNKNOWN);
 
 export const discoverAssistantServers = () => call('/api/assistant/discover');
 
-export const testAssistantBackend = (cfg) =>
-  call('/api/assistant/test', { method: 'POST', body: JSON.stringify(cfg || {}) });
+export const testAssistantBackend = (cfg, timeoutS) =>
+  save('/api/assistant/test', { method: 'POST', body: JSON.stringify(cfg || {}) },
+    assistantTestLimit(cfg?.provider, timeoutS), TEST_UNKNOWN);
 
 // api/assistant.py MAX_MESSAGE_CHARS: a longer new message is refused.
 export const MAX_MESSAGE_CHARS = 8000;
@@ -77,8 +92,9 @@ export const assistantChat = (messages) =>
   call('/api/assistant/chat', { method: 'POST', body: JSON.stringify({ messages }) });
 
 // The assistant only proposes switches/stops; these run or drop one after the user decides.
+// Confirm answers once the switch or stop has been started, not when it is done.
 export const confirmAssistantAction = (id) =>
-  call('/api/assistant/confirm', { method: 'POST', body: JSON.stringify({ id }) });
+  save('/api/assistant/confirm', { method: 'POST', body: JSON.stringify({ id }) });
 
 export const dismissAssistantAction = (id) =>
-  call('/api/assistant/dismiss', { method: 'POST', body: JSON.stringify({ id }) });
+  save('/api/assistant/dismiss', { method: 'POST', body: JSON.stringify({ id }) });

@@ -5,6 +5,7 @@ import { setupAPI, clearWizardState } from '../utils/setupAPI';
 import { Unavailable } from './Unavailable';
 import { BusyButton } from './BusyButton';
 import { useDialogs } from '../hooks/useDialogs';
+import { errorNotice, noAnswer, noticeKind } from '../utils/apiErrors';
 import './PlatformSetupSection.css';
 
 // What the confirmation says. Checked against api/setup.py: DELETE /api/setup/completion-flag
@@ -44,9 +45,16 @@ export function PlatformSetupSection({ isAppliance }) {
       navigate('/setup');
     } catch (error) {
       console.error('Failed to reset the setup wizard:', error);
-      setResetError(error.message);
-      notifyIfGone(`Could not re-open the setup wizard: ${error.message}`, { kind: 'error' });
+      const said = errorNotice('re-opening the setup wizard', error, 'Could not re-open the setup wizard');
+      setResetError(noAnswer(error) ? said : error.message);
+      notifyIfGone(said, { kind: noticeKind(error) });
       setResetting(false);
+      // No answer: the marker may be gone. What the server says now; a read that
+      // fails leaves what was shown.
+      if (noAnswer(error)) {
+        const now = await getPlatformSetup();
+        if (!now.unavailable) setSetup(now);
+      }
     }
   };
 

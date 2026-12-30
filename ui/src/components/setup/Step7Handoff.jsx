@@ -151,11 +151,17 @@ export default function Step7Handoff({ profile }) {
         await setupAPI.markComplete();
       } catch (err) {
         console.error('Failed to mark setup complete:', err);
-        if (!cancelled) {
-          setError(err.message);
-          setPhase('failed');
+        // No answer: it may have been marked. The setup status says; when it
+        // cannot be read either, the step says it is not known.
+        const done = noAnswer(err) && await setupAPI.getStatus().then((s) => s.complete === true, () => false);
+        if (!done) {
+          if (!cancelled) {
+            setError(noAnswer(err) ? errorNotice('marking setup complete', err)
+              : `Could not mark setup complete: ${err.message}`);
+            setPhase('failed');
+          }
+          return;
         }
-        return;
       }
       // Done: forget the step and what the steps stored for resuming.
       clearWizardState();
@@ -182,7 +188,7 @@ export default function Step7Handoff({ profile }) {
     return (
       <div className="setup-step handoff" ref={stepRef}>
         <div><h2 tabIndex={-1}>Step 7: Finishing setup</h2></div>
-        <div className="step-error" role="alert">Could not mark setup complete: {error}</div>
+        <div className="step-error" role="alert">{error}</div>
         <div className="step-actions">
           <button className="btn-primary" onClick={() => setAttempt((n) => n + 1)}>Retry</button>
         </div>

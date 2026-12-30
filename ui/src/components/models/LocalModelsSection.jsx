@@ -4,7 +4,7 @@ import { Btn } from '../Btn';
 import { LiveStatus } from '../LiveStatus';
 import { distinctWarnings } from '../../utils/models';
 import { SkippedEntries, WarningLine, WarningNotes } from './ModelWarnings';
-import { errorNotice } from '../../utils/apiErrors';
+import { errorNotice, noAnswer, noticeKind } from '../../utils/apiErrors';
 import { useDialogs } from '../../hooks/useDialogs';
 import { useDeliveredFailure } from '../../hooks/useDeliveredFailure';
 
@@ -86,9 +86,18 @@ export function LocalModelsSection({ refreshKey, onScan }) {
       onScan?.();
       if (said) notifyIfGone(said, { kind: 'warning' });
     } catch (e) {
-      setError(e.message);
-      deliver('error');
-      notifyIfGone(errorNotice(`registering "${name}"`, e), { kind: 'error' });
+      const said = errorNotice(`registering "${name}"`, e);
+      notifyIfGone(said, { kind: noticeKind(e) });
+      if (!noAnswer(e)) {
+        setError(e.message);
+        deliver('error');
+        return;
+      }
+      // No answer: it may be registered. Said in amber, where a scan does not
+      // clear it, and the scan says whether it is there.
+      setWarning({ said });
+      await rescan();
+      onScan?.();
     } finally {
       setBusy(null);
     }
