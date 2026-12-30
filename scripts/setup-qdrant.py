@@ -2,7 +2,8 @@
 """
 Create the Qdrant collections used for RAG (documents, code, research, security).
 
-Idempotent: existing collections are left alone (their vector size is checked),
+Idempotent: existing collections are left alone, and checked to be usable by
+ingest-documents.py (one unnamed vector of 768, Cosine, float32 or float16),
 so deploy-phase09.sh runs it on every deploy. Uses only the standard library
 and Qdrant's REST API, so it runs on the host without `pip install`.
 
@@ -10,8 +11,9 @@ Usage: python3 scripts/setup-qdrant.py [--check] [--url URL]
   --check   report missing collections and exit 1 if any; change nothing
   --url     Qdrant REST URL (default $QDRANT_URL or http://localhost:6333)
 
-Exit: 0 ok, 1 missing (--check), a failed create or a vector-size mismatch,
-      2 usage, 3 Qdrant unreachable, at the start or on the way
+Exit: 0 ok, 1 missing (--check), a failed create or a collection that does not match,
+      2 usage, 3 Qdrant unreachable, at the start or on the way, or an answer
+      that is not Qdrant's
 """
 import argparse
 import http.client
@@ -25,6 +27,9 @@ import urllib.request
 
 EMBEDDING_DIM = 768  # nomic-embed-text
 DISTANCE = "Cosine"
+DATATYPES = (None, "float32", "float16")    # None: not given, which is float32
+NOT_QDRANT = "the answer doesn't look like Qdrant"
+BUSY_WAIT = 10.0    # seconds to ask again about a collection that answers 500
 
 # (name, description)
 COLLECTIONS = [
@@ -36,7 +41,11 @@ COLLECTIONS = [
 
 
 class NoAnswer(Exception):
-    """No usable answer: refused, dropped, timed out, or a 200 that isn't a JSON object."""
+    """No usable answer: refused, dropped, timed out, or a 200 that isn't Qdrant's."""
+
+
+class NotQdrant(NoAnswer):
+    """Something answered, but not as Qdrant does: the URL is probably wrong."""
 
 
 def request(method, url, body=None, timeout=10):
@@ -44,11 +53,14 @@ def request(method, url, body=None, timeout=10):
     try:
         status, answer = _request(method, url, body, timeout)
     except (OSError, http.client.HTTPException) as e:  # URLError is an OSError
-        raise NoAnswer(str(getattr(e, "reason", "") or e) or type(e).__name__) from e
+        # a first line that is not HTTP; a connection closed without one is also an OSError
+        garbled = isinstance(e, http.client.BadStatusLine) and not isinstance(e, OSError)
+        why = str(getattr(e, "reason", "") or e).strip() or type(e).__name__
+        raise (NotQdrant if garbled else NoAnswer)(why) from e
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise NoAnswer("the answer is not JSON; is this Qdrant?") from e
+        raise NotQdrant("the answer is not JSON; is this Qdrant?") from e
     if status == 200 and not isinstance(answer, dict):
-        raise NoAnswer("the answer is not a JSON object; is this Qdrant?")
+        raise NotQdrant("the answer is not a JSON object; is this Qdrant?")
     return status, answer
 
 
@@ -60,35 +72,75 @@ def _request(method, url, body, timeout):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read() or b"null")
     except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read() or b"null")
-        except ValueError:
-            return e.code, None
+        with e:     # an unclosed one is a warning on stderr with Python 3.14
+            try:
+                return e.code, json.loads(e.read() or b"null")
+            except ValueError:
+                return e.code, None
+
+
+def dig(answer, *keys):
+    """answer[key1][key2]...; NoAnswer when the answer is not shaped like that."""
+    for key in keys:
+        if not isinstance(answer, dict) or key not in answer:
+            raise NotQdrant(NOT_QDRANT)
+        answer = answer[key]
+    return answer
 
 
 def wait_for_qdrant(base, timeout):
-    """None once Qdrant answers, or what was wrong with the last try."""
+    """None once Qdrant answers, or what was wrong with the last try: a NoAnswer."""
     deadline = time.time() + timeout
     while True:
         try:
-            status, _ = request("GET", f"{base}/collections", timeout=5)
+            status, answer = request("GET", f"{base}/collections", timeout=5)
             if status == 200:
+                if not isinstance(dig(answer, "result", "collections"), list):
+                    raise NotQdrant(NOT_QDRANT)
                 return None
-            problem = f"HTTP {status}"
+            # a 5xx can be a Qdrant in trouble; below that, another server or the wrong path
+            problem = (NoAnswer if status >= 500 else NotQdrant)(f"HTTP {status}")
         except NoAnswer as e:
-            problem = str(e)
+            problem = e
         if time.time() >= deadline:
             return problem
         time.sleep(2)
 
 
-def vector_size(info):
-    """Vector size from a GET /collections/{name} result (single unnamed vector)."""
-    result = (info or {}).get("result") or {}
-    vectors = ((result.get("config") or {}).get("params") or {}).get("vectors")
-    if isinstance(vectors, dict) and "size" in vectors:
-        return vectors["size"]
-    return None  # named vectors or unknown layout
+def read_collection(url):
+    """(status, answer) of GET /collections/{name}. While another run is creating the
+    collection, Qdrant 1.20 answers 500 for a moment, so a 500 is asked about again."""
+    deadline = time.monotonic() + BUSY_WAIT
+    while True:
+        status, info = request("GET", url)
+        if status != 500 or time.monotonic() >= deadline:
+            return status, info
+        time.sleep(0.2)
+
+
+def differences(info):
+    """What keeps ingest-documents.py from using the collection that a
+    GET /collections/{name} answer describes; an empty list if nothing does."""
+    params = dig(info, "result", "config", "params")
+    vectors = params.get("vectors", {}) if isinstance(params, dict) else None
+    if not isinstance(vectors, dict):
+        raise NotQdrant(NOT_QDRANT)
+    if list(vectors) == [""] and isinstance(vectors[""], dict):
+        vectors = vectors[""]       # the unnamed vector, spelled out
+    if not vectors:
+        return ["no dense vector, expected one unnamed vector"]
+    size = vectors.get("size")
+    if not isinstance(size, int):   # {name: {size, ...}}, also for a vector named "size"
+        names = ", ".join(map(repr, sorted(vectors)))
+        return [f"named vectors ({names}), expected one unnamed vector"]
+    found = []
+    if size != EMBEDDING_DIM:
+        found.append(f"vector size {size}, expected {EMBEDDING_DIM}")
+    if vectors.get("distance") != DISTANCE:
+        found.append(f"distance {vectors.get('distance')}, expected {DISTANCE}")
+    if vectors.get("datatype") not in DATATYPES:
+        found.append(f"datatype {vectors['datatype']}, expected float32 or float16")
+    return found
 
 
 def usable_url(url):
@@ -117,7 +169,12 @@ def main(argv=None):
     problem = wait_for_qdrant(base, args.wait)
     if problem:
         print(f"ERROR: Qdrant not reachable at {base} after {args.wait}s: {problem}", file=sys.stderr)
-        print("Start it with: docker compose -f docker/compose.storage.yml up -d qdrant", file=sys.stderr)
+        if isinstance(problem, NotQdrant):
+            print("Something answers there, but not as Qdrant does: check the URL (--url or $QDRANT_URL).",
+                  file=sys.stderr)
+        else:
+            print("Start it with: docker compose -f docker/compose.storage.yml up -d qdrant",
+                  file=sys.stderr)
         return 3
 
     try:
@@ -131,35 +188,48 @@ def main(argv=None):
 
 def setup_collections(base, check):
     rc = 0
+    mismatch = missing = False
     for name, description in COLLECTIONS:
-        status, info = request("GET", f"{base}/collections/{name}")
-        if status == 200:
-            size = vector_size(info)
-            if size not in (None, EMBEDDING_DIM):
-                print(f"  MISMATCH {name}: vector size {size}, expected {EMBEDDING_DIM}")
-                rc = 1
-            else:
-                points = ((info or {}).get("result") or {}).get("points_count")
-                print(f"  ok       {name} ({points} points)")
-        elif status != 404:
-            print(f"  FAILED   {name}: GET returned {status} {info}")
-            rc = 1
-        elif check:
-            print(f"  MISSING  {name}")
-            rc = 1
-        else:
+        refused = ""    # why the create was refused, if it was with a 409
+        status, info = read_collection(f"{base}/collections/{name}")
+        if status == 404 and not check:
             status, body = request("PUT", f"{base}/collections/{name}",
                                    {"vectors": {"size": EMBEDDING_DIM, "distance": DISTANCE}})
             if status == 200:
+                if dig(body, "result") is not True:
+                    raise NotQdrant(NOT_QDRANT)
                 print(f"  created  {name} - {description}")
-            else:
+                continue
+            if status != 409:
                 print(f"  FAILED   {name}: PUT returned {status} {body}")
                 rc = 1
+                continue
+            # already exists: another run created it just now, so judge it like any other
+            refused = f" (after PUT returned 409 {body})"
+            status, info = read_collection(f"{base}/collections/{name}")
+
+        if status == 200:
+            found = differences(info)
+            if found:
+                print(f"  MISMATCH {name}: {'; '.join(found)}")
+                rc, mismatch = 1, True
+            else:
+                print(f"  ok       {name} ({dig(info, 'result').get('points_count')} points)")
+        elif status == 404 and check:
+            print(f"  MISSING  {name}")
+            rc, missing = 1, True
+        else:
+            print(f"  FAILED   {name}: GET returned {status} {info}{refused}")
+            rc = 1
 
     if rc == 0:
         print("Qdrant collections: OK")
-    elif check:
-        print("Qdrant collections: missing or mismatched (run without --check to create)")
+    if missing:
+        print("Qdrant collections: missing (run without --check to create)")
+    if mismatch:
+        print("Qdrant collections: running this again does not change a MISMATCH. The collection has to\n"
+              "be recreated and its documents ingested again; this deletes what is in it. Steps:\n"
+              'plan/deployment/phase09-storage-rag.md, "Recreating a collection"')
     return rc
 
 
