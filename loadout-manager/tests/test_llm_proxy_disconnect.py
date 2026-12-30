@@ -268,7 +268,7 @@ def test_a_streamed_answer_arrives_chunk_by_chunk_and_in_order(monkeypatch):
 
 
 @pytest.mark.parametrize("does, status, code", [("silent", 504, "upstream_timeout"),
-                                                ("hangs_up", 503, "model_not_ready")])
+                                                ("hangs_up", 502, "upstream_closed")])
 def test_a_model_server_that_does_not_answer_is_still_an_error_answer(monkeypatch, does, status, code):
     monkeypatch.setenv("LLM_PROXY_READ_TIMEOUT", "0.2")
 

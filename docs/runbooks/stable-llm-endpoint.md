@@ -45,11 +45,12 @@ running it answers 503. Errors are OpenAI-shaped
 | 503 | `loadout_switching` | a switch or stop is running (`Retry-After: 30`) |
 | 503 | `loadout_unknown` | right after a restart of loadout-manager, while it does not know yet what runs (`Retry-After: 30`): a switch the restart cut off, until the 30 s check finds its containers or gives up on them (that waits while Docker does not answer); or a state file that could not be read, while it is read again: at most 2 minutes after the start, and not after the manager has saved its state (a Stop, for example). Then it is the loadout served, or `no_active_model` |
 | 503 | `no_active_model` | no loadout active, or the loadout has no running vLLM chat server (training, image studio). No `Retry-After`, and `x-should-retry: false`: only activating a loadout ends it, so SDK clients show it at once |
-| 503 | `model_not_ready` | the server does not answer yet; vLLM takes minutes to load a model after a switch (`Retry-After: 30`) |
+| 503 | `model_not_ready` | the server does not answer yet (connection refused or connect timeout); vLLM takes minutes to load a model after a switch (`Retry-After: 30`) |
 | 503 | `access_settings_unavailable` | `docker/.env` cannot be read and never was since start. No `Retry-After`, and `x-should-retry: false` |
 | 404 | `model_not_found` | a model name the active loadout does not serve; the message lists what it does serve |
 | 404 | `not_found` | not a plain /v1 path: every segment must be letters, digits, `-` or `_`, with single dots only between them; no percent-encoding. `GET /v1/models/<id>` takes any id |
 | 413 | `request_too_large` | body over `LLM_PROXY_MAX_BODY_BYTES` (default 16 MiB) |
+| 502 | `upstream_closed` | the vLLM server took the request, then closed or reset the connection before its answer began: it stopped, or the request itself made it fail (out of memory on a long prompt, for example). No `Retry-After`, and `x-should-retry: false`, so SDK clients do not send the same generation again. A server that was never reached (connection refused, connect timeout) is `model_not_ready` |
 | 504 | `upstream_timeout` | no byte from vLLM for `LLM_PROXY_READ_TIMEOUT` seconds (default 600) |
 | 401 | `invalid_api_key` | `LLM_PROXY_API_KEY` is set and the request does not carry it; through Caddy: no valid `LLM_PROXY_LAN_API_KEY` / `LLM_PROXY_API_KEY`, or neither is set |
 
