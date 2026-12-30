@@ -43,9 +43,13 @@ The log of a review holds what the agent did since the last decision, in at most
   which makes a review due at once. Python cells, MCP tool calls (name and arguments) and
   browser actions are shown and listed the same way.
 - In a command, only values that look like credentials are masked (see below); YAML blocks
-  are not looked for there. When a mask takes more than a plain value, such as shell syntax
-  (`$(`, a backtick, `;`, `|`, `&`, a redirect), a line break or lines of a key, the command
-  is listed as `masked text in command holds more than a value`. The value stays masked.
+  are not looked for there. The command is listed as
+  `masked text in command holds more than a value` when a mask takes `$(` or a backtick,
+  lines of a key, or `;`, `|`, `&`, `<`, `>` or a line break. The last group is let through
+  when the value is one quoted word without blanks, such as `PASSWORD='a&b'`, with nothing
+  before it that can change what its quote does. Some ordinary values are listed too, a
+  placeholder `<your-token>` or a quoted URL with `&` in its password among them. The value
+  stays masked.
 - A file edit shows only its path and the number of lines added and removed. Read the
   change itself separately: in the workspace, or in the report's diffs when the run ends.
 - When the log does not fit, outputs are cut to about 100 characters first, the oldest

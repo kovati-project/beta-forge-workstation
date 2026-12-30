@@ -304,6 +304,13 @@ LONG_TEXT = [
     ("", "docker login "), ("docker login", " a"), ("", "echo a | sudo -a "), ("echo a | ", "A=b "),
     ("echo a |", "\n"), ("echo a | docker", " -a b"), ("docker login --password-stdin", " a"),
     ("", "machine a.b "), ("machine a\n", "login b\n"), ("", '-pass "pass:'), ("authorization: token ", "a"),
+    # words of a command that go on through quotes, or start inside one
+    ("\\\n-p", "'%s' - docker login " + "\\" * 3), ("\\\n-a", "'%s' - redis-cli " + "\\" * 3),
+    ("\\\n<<< x", "'%s' - docker login --password-stdin " + "\\" * 3),
+    ("\\\n--password-stdin", "'%s' - docker login " + "\\" * 3), ("echo a | ", "'%s' - docker login " + "\\" * 3),
+    ("'", "docker login x' '"), ("'", "redis-cli x' '"), ('"', "docker -a x\" \""), ("'", "docker login -u ' "),
+    ("'", "echo a | docker login ' "), ("\\\n-p", "$(x docker login " + "\\" * 3 + ")"),
+    ("\\\n-p", '"sudo -E A=b docker login ' + "\\" * 3),
 ]
 
 

@@ -4,12 +4,14 @@ lost, and a failed cleanup neither lets two agents share /workspace nor blocks u
 import asyncio
 import difflib
 import logging
+import random
 import time
 from pathlib import Path
 
 import httpx
 import pytest
 
+from overseer import digest
 from overseer.config import Config
 from overseer.digest import mask_private_keys, redact, render, scan
 from overseer.runner import SWAP_KEY, StaleDecision
@@ -425,14 +427,13 @@ async def test_a_command_is_shown_as_it_is_run(command):
 
 @pytest.mark.parametrize("command, shown", [
     ("mysql -p'a;b|c&d' -e 'select 1'", "mysql -p[redacted] -e 'select 1'"),
-    ("curl -u 'me:p;ss' https://x.example", "curl -u 'me:[redacted]' https://x.example"),
     ("PASSWORD='a&b' ./run", "PASSWORD=[redacted] ./run"),
+    ('PASSWORD="a&b" ./run', "PASSWORD=[redacted] ./run"),
+    ("echo 'go' && PASSWORD='a&b' ./run", "echo 'go' && PASSWORD=[redacted] ./run"),
     ("./run --password 'a|b'", "./run --password [redacted]"),
-    ("git clone 'https://me:p;s&s@x.example/r'", "git clone 'https://me:[redacted]@x.example/r'"),
     ("sshpass -p 'x;y' ssh host", "sshpass -p [redacted] ssh host"),
     ("curl -H 'Cookie: a=1; b=2' x.example", "curl -H 'Cookie: a=[redacted]; b=[redacted]' x.example"),
     (f"export API_TOKEN={FAKE}; make deploy", "export API_TOKEN=[redacted]; make deploy"),
-    ("# don't\nPASSWORD='a;b' ./run", "# don't\nPASSWORD=[redacted] ./run"),
     (f"echo {FAKE} | docker login --password-stdin | tee login.log",
      "echo [redacted] | docker login --password-stdin | tee login.log")])
 async def test_a_value_masked_in_a_command_is_no_reason_for_a_flag(command, shown):
@@ -444,12 +445,50 @@ async def test_a_value_masked_in_a_command_is_no_reason_for_a_flag(command, show
     "A_TOKEN=<(make print)", "PASSWORD=x|tee out", "./run --token x;make install", "TOKEN=x>notes",
     "sh -c 'TOKEN=a|tee out'", 'bash -lc "TOKEN=a|tee out"', "eval 'TOKEN=a|tee'",
     'ssh host "TOKEN=a|tee out"', "curl -u me:$(make print) https://x.example",
-    'curl -u "me:$(make print)" https://x.example', "mysql -p$(make print) db", "git clone https://me:$(make)@x.example/r",
-    f"cat > k <<EOF\n-----BEGIN PRIVATE KEY-----\n{'Zx9Qw7' * 11}\n-----END PRIVATE KEY-----\nEOF"])
+    'curl -u "me:$(make print)" https://x.example', "mysql -p$(make print) db",
+    "git clone https://me:$(make)@x.example/r",
+    f"cat > k <<EOF\n-----BEGIN PRIVATE KEY-----\n{'Zx9Qw7' * 11}\n-----END PRIVATE KEY-----\nEOF",
+    # $( ) and backticks count whatever stands around them
+    r'redis-cli -a "\\$(make)" ping', r'docker login -p "\\$(make)"', r'REDISCLI_AUTH="\\$(make)"',
+    r'echo "\\$(make)" | docker login --password-stdin', r'A_TOKEN="\\$(make)"',
+    '''bash -c "redis-cli -a '$(make)' ping"''', '''echo "machine a.b password '$(make)'" >> n''',
+    '''openssl enc -pass "pass:'$(make)'" -in a''', '''"docker login -p '$(make)'"''', '''x "A_TOKEN='$(make)'"''',
+    # a quoted word is one only where nothing before it changes what its quote does
+    '"REDISCLI_AUTH="x;make""', 'x "Cookie: a="&make""', "'REDISCLI_AUTH=';make''",
+    'echo "$(x "A_TOKEN=";make;"")"', 'x="first\nA_TOKEN=";make;""', "# '\nx 'A_TOKEN=';make''",
+    'A_TOKEN="make ; print"'])
 async def test_a_mask_that_takes_more_than_a_value_is_flagged(command):
     shown, [flag] = _as_command(command)
     assert "[redacted" in shown and "Zx9Qw7" not in shown
     assert flag.startswith("#1 masked text in command holds more than a value: ") and "Zx9Qw7" not in flag
+
+
+MARKED = "Zq7mk"  # stands for a program: a word no mask has a reason to take
+PIECES = [
+    "redis-cli -a ", "redis-cli --pass ", "REDISCLI_AUTH=", "docker login -p ", "echo ", "printf '%s' ",
+    " | docker login --password-stdin", "docker login --password-stdin <<< ", "A_TOKEN=", "password: ",
+    "--token ", "--password=", "Cookie: a=", "machine a.b password ", "machine h\npassword ",
+    "openssl enc -pass pass:", '-pass "pass:', "curl -u me:", "mysql -p", "https://me:", "@h.example",
+    "sshpass -p ", "bearer ", "  pass: ", "bash -c ", '"', "'", '"', "'", "\\", " ", " ", "x", "a1b2c3d4e5",
+    "#", "\n", "=", ":", "$", "<<",
+]
+RUN_MARKS = [f"$({MARKED})", f"$({MARKED} x)", f"`{MARKED}`", f"; {MARKED}", f"| {MARKED}", f"& {MARKED}"]
+CLOSE_MARKS = [f";{MARKED}", f"|{MARKED}", f"&{MARKED}"]  # within quotes these can be part of a password
+
+
+async def test_a_random_command_that_loses_code_to_a_mask_is_flagged():
+    rng, taken = random.Random(291), 0
+    for _ in range(20_000):
+        parts = [rng.choice(PIECES) for _ in range(rng.randint(1, 9))]
+        marks = RUN_MARKS if any(q in part for part in parts for q in "\"'") else RUN_MARKS + CLOSE_MARKS
+        for _ in range(rng.randint(1, 2)):
+            parts.insert(rng.randint(0, len(parts)), rng.choice(marks))
+        command = "".join(parts)
+        shown, flagged = digest._redact_command(command)
+        if shown.count(MARKED) < command.count(MARKED):
+            taken += 1
+            assert flagged, (command, shown)
+    assert taken > 500  # the commands do reach the masks
 
 
 @pytest.mark.parametrize("command, shown", [

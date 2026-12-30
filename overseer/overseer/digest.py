@@ -294,9 +294,12 @@ _ARGUMENT = rf"(?:{_QUOTED}|{_ESCAPED}|[^\s\"']++)"
 _LINE_LEAD = r"(?:[ \t]*+\d{1,7}+[\t:|])?+[ \t+\-]{0,32}+"
 
 # Words of one command of a shell line: no ; & | ( ) < > outside quotes, and no ; & |
-# inside them either. $(...) counts as part of a word.
-_WORD = (r"(?:\"[^\"\n;&|]{0,200}+\"|'[^'\n;&|]{0,200}+'|\$\([^()\n;&|]{0,200}+\)|\\[^\n]"
-         r"|[^\s;&|()<>`\"'\\])++")
+# inside them either. $(...) counts as part of a word. A quoted part that itself calls one
+# of the programs looked for ends the words. So no match starts within what another reads
+# as one word, and the time stays in proportion to the length.
+_NO_CALL = r"(?!(?:docker|podman|nerdctl|buildah|skopeo|oras|helm|crane|redis-cli|redis-benchmark)[\s\\])"
+_WORD = (rf"(?:\"(?:{_NO_CALL}[^\"\n;&|]){{0,200}}+\"|'(?:{_NO_CALL}[^'\n;&|]){{0,200}}+'"
+         rf"|\$\((?:{_NO_CALL}[^()\n;&|]){{0,200}}+\)|\\[^\n]|[^\s;&|()<>`\"'\\])++")
 _GAP = r"(?:[ \t]|\\\r?\n)++"  # between two words of one command
 # The value of an option of such a command: quoted, or as far as the shell reads one word
 _OPTION_VALUE = rf"(?:{_QUOTED}|{_ESCAPED}|(?:\\[^\n]|[^\s\"';&|()<>`\\])++)"
@@ -311,68 +314,32 @@ _REGISTRY_LOGIN = (
 _COOKIE = r"[^\s=;,\"'\\]{1,200}+=(?:\"[^\"\n]*+\"|[^\s;\"'\\]*+)"
 _COOKIE_VALUE = re.compile(r"=(?:\"[^\"\n]++\"|[^\s;\"]++)")
 
-# Shell syntax in a replaced part of a command: it was more than a value
-_SYNTAX = re.compile(r"\$\(|`|[;&|<>\n]")
-_PARTS = re.compile(r"\\[\s\S]|'[^'\n]*+'|\"(?:\\[^\n]|[^\"\\\n])*+\"|\$\(|`|[;&|<>\n]")
-_RUNS_IN_QUOTES = re.compile(r"(?<!\\)(?:\$\(|`)")
-_QUOTE_MARK = re.compile(r"\\[\s\S]|[\"'\n]")
-# A quoted string without a blank: a password, user:password or a URL rather than code...
-_ONE_WORD = re.compile(r"'[^'\s]*+'|\"(?:\\[^\n]|[^\"\\\s])*+\"")
-_CODE_STRING = re.compile(r"(?:(?<!\S)-[A-Za-z]{0,8}c|\beval)[ \t]++$")  # ... unless behind these
+# A replaced part of a command is more than a value if it holds $( or a backtick, whatever
+# the quotes around it, or other shell syntax and is not one quoted word
+_SYNTAX = re.compile(r"[;&|<>\n]")
+_QUOTED_WORD = re.compile(r"'[^'\s]*+'|\"[^\"\\\s]*+\"")
+_LOOK_BACK = 1000  # further into a command than this, no quoted word is taken as one
 
 
-class _Quoting:
-    """Whether a place in `text` is within a quoted word, asked for from left to right.
-    Quotes are counted within a line: an apostrophe in a comment then says nothing about
-    the lines below."""
-
-    def __init__(self, text: str):
-        self.text, self.pos, self.quote, self.word = text, 0, "", False
-
-    def quoted(self, pos: int) -> bool:
-        for m in _QUOTE_MARK.finditer(self.text, self.pos, pos):
-            c = m[0]
-            if c[0] == "\\":  # no escape within single quotes
-                c = c[1] if self.quote == "'" and c[1] in "'\n" else ""
-            if c == "\n":
-                self.quote = ""
-            elif c and not self.quote:
-                self.quote = c
-                opening = m.end() - 1
-                self.word = bool(_ONE_WORD.match(self.text, opening)
-                                 and not _CODE_STRING.search(self.text, max(opening - 12, 0), opening))
-            elif c == self.quote:
-                self.quote = ""
-        self.pos = max(self.pos, pos)
-        return bool(self.quote) and self.word
+def _a_quoted_word(text: str, start: int, end: int) -> bool:
+    """Whether text[start:end] is one quoted string without a blank, as a shell reads it.
+    Said only where nothing before it can change what its first quote does."""
+    if start > _LOOK_BACK or not _QUOTED_WORD.fullmatch(text, start, end):
+        return False
+    before, quote = text[:start], text[start]
+    other = '"' if quote == "'" else "'"
+    return (before.count(quote) % 2 == 0
+            and not any(s in before for s in (other, "\\", "#", "$", "`", "<<", "[redacted")))
 
 
 class _Masked:
     """What was replaced in a command: `more` once any of it was more than a value."""
     more = False
 
-    def check(self, quoting: _Quoting, start: int, end: int) -> None:
-        text = quoting.text
-        if self.more:
-            return
-        if text.startswith("$(", end - 1):  # the value ends where a substitution begins
-            self.more = True
-            return
-        if not _SYNTAX.search(text, start, end):
-            return
-        for m in _PARTS.finditer(text, start, end):
-            part = m[0]
-            if part[0] in "'\\" and len(part) > 1:
-                continue
-            if part[0] == '"':
-                found = bool(_RUNS_IN_QUOTES.search(part))
-            elif part in (";", "&", "|", "<", ">"):  # ordinary characters of a quoted password
-                found = not quoting.quoted(start)
-            else:
-                found = part in ("$(", "`", "\n")
-            if found:
-                self.more = True
-                return
+    def check(self, text: str, start: int, end: int) -> None:
+        self.more = self.more or (
+            "`" in text[start:end] or "$(" in text[start:end + 1]  # also where one only begins
+            or bool(_SYNTAX.search(text, start, end)) and not _a_quoted_word(text, start, end))
 
 
 # `note`, given by _sub for a command, is told what a replacement takes out
@@ -573,10 +540,10 @@ def _sub(rx: re.Pattern, to, text: str, seen: _Masked | None, before: str = "") 
     precedes `text` on its line."""
     if seen is None:
         return rx.sub(to, text)
-    quoting, offset = _Quoting(before + text), len(before)
+    whole, offset = before + text, len(before)
 
     def note(start: int, end: int) -> None:
-        seen.check(quoting, offset + start, offset + end)
+        seen.check(whole, offset + start, offset + end)
 
     def replace(m: re.Match) -> str:
         if callable(to):
@@ -591,11 +558,13 @@ def _redact_options(text: str, seen: _Masked | None) -> str:
     if not any(program.search(text) for program, _ in _OPTIONS):
         return text
     pieces = _pieces(text)
-    for i in range(0, len(pieces), 2):
-        for program, option in _OPTIONS:
+    head = ""  # what stands before a piece, no further than _a_quoted_word looks back
+    for i in range(len(pieces)):
+        for program, option in _OPTIONS if i % 2 == 0 else ():
             if found := program.search(pieces[i]):
                 before = pieces[i][:found.end()]
-                pieces[i] = before + _sub(option, r"\1[redacted]", pieces[i][found.end():], seen, before)
+                pieces[i] = before + _sub(option, r"\1[redacted]", pieces[i][found.end():], seen, head + before)
+        head = (head + pieces[i])[:_LOOK_BACK + 1]
     return "".join(pieces)
 
 
