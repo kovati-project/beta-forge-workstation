@@ -418,13 +418,14 @@ else
 fi
 ```
 
-Set aside three things before anything starts: the old active loadout and schedule (else the GPUs
-start before the models are there), Authentik's database files (step 8 loads the dump) and
+Set aside four things before anything starts: the old active loadout and schedule (else the GPUs
+start before the models are there), alert messages that were still to be sent (out of date by now),
+Authentik's database files (step 8 loads the dump) and
 Authentik's Redis (sessions and cache: do not restore it, everyone signs in again).
 
 ```bash
 # root shell
-for f in state.json schedule.json; do
+for f in state.json schedule.json alert-queue.json; do
   [ ! -f "/data/loadout-manager/$f" ] || mv -n "/data/loadout-manager/$f" "/data/loadout-manager/$f.from-backup"
 done
 [ ! -d /data/authentik/postgres ] || [ -e /data/authentik/postgres.filecopy ] ||

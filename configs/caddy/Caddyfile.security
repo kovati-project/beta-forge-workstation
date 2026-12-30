@@ -6,6 +6,137 @@
 # networks caddy joins (ai-workstation, ai-loadout; see docker/compose.caddy.yml),
 # so they do not depend on the host's IP or WORKSTATION_HOST (#51).
 
+# ── What the logs leave out ──
+# The access log and Caddy's own log (`docker logs caddy`, which repeats a request when
+# an upstream fails) take `log_filter`. Caddy blanks Authorization, Proxy-Authorization,
+# Cookie and Set-Cookie itself; this replaces other credentials with REDACTED:
+#   * the headers listed in (log_filter), of requests and of answers,
+#   * query and fragment values that are credentials, or that are or carry an escaped URL,
+#   * a user name and password written into an address,
+#   * the secret part of Dify's /e/, /triggers and /mcp URLs,
+# in the request URI and wherever a URL is repeated in a header. Method, host, the rest
+# of the path, status, size, duration and client address are logged as before. A new
+# credential header, or a parameter name the pattern does not cover, has to be added
+# here (docs/runbooks/caddy-subpaths.md, "What the logs leave out").
+
+# {args[0]}: a log field that holds a path or URL. The expressions run in this order.
+(log_redact_url) {
+	{args[0]} multi_regexp {
+		# parameters named like a credential: token, access_token, code, state, sign,
+		# key, keys, key[], api_key, client_secret, password, session_id, sid, otp,
+		# cookie, X-Amz-Signature, SAMLResponse, _xsrf, ... First line: found anywhere
+		# in the name. Second: the whole name, or its end after `-` or `_`. Keep each list in
+		# alphabetical order: Go shares the first letters of neighbours, so a long URL is
+		# filtered faster.
+		regexp `(?i)([?&;#](?:[^=&?;#/]*(?:access[-_]?key|api(?:[-_.+]|%(?:25)*(?:20|2e))?key|credential|csrf|passphrase|passport|passw|samlresponse|secret|signature|token|xsrf)[^=&?;#/]*|(?:[^=&?;#/]*[-_])?(?:auth|authorization|auth[-_]?(?:code|key)|bearer|client[-_]?key|code|cookie|hmac|jwt|keys?|otp|pass|private[-_]?key|pw|pwd|session(?:[-_]?id)?|sid|sig|sign|state|ticket)(?:(?:\[|%(?:25)*5b)[^=&?;#/]*)?|code_verifier)=)[^&]*` "${1}REDACTED"
+		# a name written with %-escaped letters (%74oken), which an app decodes
+		regexp `(?i)([?&;#][^=&?;#]*%(?:25)*(?:2d|3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9a])[^=&?;#]*=)[^&]*` "${1}REDACTED"
+		# a value that is, or carries, an escaped URL or query (next=, redirect_uri=,
+		# rd=, query=): what is inside can't be told apart here, so all of it
+		regexp `(?i)([?&;#][^=&?;#]*=)(?:(?:%(?:25)*2f|(?:dify(?:/|%(?:25)*2f))?(?:e|triggers|mcp)%(?:25)*2f)[^&]*|[^&]*(?:%(?:25)*(?:3d|3f)|%(?:25)*3a(?:/|%(?:25)*2f){2}|:/?%(?:25)*2f)[^&]*)` "${1}REDACTED"
+		# a user name and password written into an address (http://user:password@host). It
+		# starts with plain text, `://`, so that URLs without one cost next to nothing.
+		regexp `://[^/?#&]*(@|%(?:25)*40)` "://REDACTED${1}"
+		# a first path segment with escaped letters or slashes (/%74riggers, /e%2F...)
+		regexp `(?i)((?:^|=)(?:[a-z][a-z0-9+.-]*://[^/?#&]*)?/+(?:dify/+)?)[^/?#&]*%(?:25)*(?:2e|2f|4[1-9a-f]|5[0-9a]|6[1-9a-f]|7[0-9a])[^?#&]*` "${1}REDACTED"
+		# Dify URLs with escapes or dot segments after the prefix: all of the rest
+		regexp `(?i)((?:^|=)(?:[a-z][a-z0-9+.-]*://[^/?#&]*)?(?:[^?#&=]*/\.{1,2})?/+(?:dify/+)?(?:e|triggers|mcp)(?:/|%(?:25)*2f)+)[^?#&]*(?:%|\./)[^?#&]*` "${1}REDACTED"
+		# Dify's URL secrets: /e/<hook id>, /triggers/<kind>/<id>, /mcp/server/<code>
+		regexp `(?i)((?:^|=)(?:[a-z][a-z0-9+.-]*://[^/?#&]*)?(?:[^?#&=]*/\.{1,2})?/+(?:dify/+)?(?:e|triggers/+(?:webhook-debug|webhook|plugin)|triggers|mcp/+server|mcp)/+)[^/?#&]+` "${1}REDACTED"
+	}
+}
+
+# {args[0]}: a header whose whole value is a secret, in a request or in an answer
+(log_redact_header) {
+	request>headers>{args[0]} regexp .+ REDACTED
+	resp_headers>{args[0]} regexp .+ REDACTED
+	# an app's answer headers, as logged when `debug` is on
+	headers>{args[0]} regexp .+ REDACTED
+}
+
+(log_filter) {
+	format filter {
+		wrap json
+		fields {
+			import log_redact_url request>uri
+			import log_redact_url request>headers>Referer
+			import log_redact_url request>headers>X-Forwarded-Uri
+			import log_redact_url request>headers>X-Authentik-Redirect-Uri
+			import log_redact_url request>headers>Dify-Hook-Url
+			import log_redact_url resp_headers>Location
+			import log_redact_url request>headers>X-Original-Url
+			import log_redact_url request>headers>X-Original-Uri
+			import log_redact_url request>headers>X_forwarded_uri
+			import log_redact_url request>headers>X_authentik_redirect_uri
+			import log_redact_url request>headers>Dify_hook_url
+			import log_redact_url request>headers>X_original_url
+			import log_redact_url request>headers>X_original_uri
+			import log_redact_url resp_headers>Content-Location
+			import log_redact_url resp_headers>Refresh
+			# where the same URLs appear when `debug` is on
+			import log_redact_url uri
+			import log_redact_url headers>Location
+			import log_redact_url headers>Content-Location
+			import log_redact_url headers>Refresh
+
+			# Header names as Caddy logs them, whatever case the client sends
+			import log_redact_header X-Api-Key
+			import log_redact_header X-N8n-Api-Key
+			import log_redact_header Api-Key
+			import log_redact_header Apikey
+			import log_redact_header X-Api-Token
+			import log_redact_header X-Goog-Api-Key
+			import log_redact_header X-Auth-Token
+			import log_redact_header X-Access-Token
+			import log_redact_header Private-Token
+			import log_redact_header X-Gitlab-Token
+			import log_redact_header X-Webhook-Secret
+			import log_redact_header X-Session-Api-Key
+			import log_redact_header X-App-Passport
+			import log_redact_header X-Amz-Security-Token
+			import log_redact_header X-Csrf-Token
+			import log_redact_header X-Csrftoken
+			import log_redact_header X-Xsrf-Token
+			import log_redact_header X-Xsrftoken
+			import log_redact_header X-Authentik-Csrf
+			import log_redact_header Sec-Websocket-Protocol
+			# The same names written with `_`. Caddy drops such a header before the app
+			# sees it, but logs it.
+			import log_redact_header X_api_key
+			import log_redact_header X_n8n_api_key
+			import log_redact_header Api_key
+			import log_redact_header X_api_token
+			import log_redact_header X_goog_api_key
+			import log_redact_header X_auth_token
+			import log_redact_header X_access_token
+			import log_redact_header Private_token
+			import log_redact_header X_gitlab_token
+			import log_redact_header X_webhook_secret
+			import log_redact_header X_session_api_key
+			import log_redact_header X_app_passport
+			import log_redact_header X_amz_security_token
+			import log_redact_header X_csrf_token
+			import log_redact_header X_csrftoken
+			import log_redact_header X_xsrf_token
+			import log_redact_header X_xsrftoken
+			import log_redact_header X_authentik_csrf
+			import log_redact_header Sec_websocket_protocol
+			import log_redact_header Proxy_authorization
+		}
+	}
+}
+
+# The access log of every site with one (a site block: `import access_log`)
+(access_log) {
+	log {
+		import log_filter
+		output file /var/log/caddy/access.log {
+			roll_size 100mb
+			roll_keep 5
+		}
+	}
+}
+
 # Global options
 {
 	# TLS handshake fix (TASK-114 / #50): with `tls internal` Caddy only holds
@@ -21,6 +152,35 @@
 
 	# Per-request metrics (caddy_http_*), served by the :2021 site at the end.
 	metrics
+
+	# Caddy's own log, to stderr
+	log default {
+		import log_filter
+	}
+
+	# How long a client may stall while it sends a request body or takes an answer.
+	# Caddy's default for both is 1 minute, which cuts a paused browser download, or
+	# a large upload over a network that drops for a moment. Each limit starts again
+	# with every read or write that gets through, so it does not bound how long a
+	# transfer, an SSE stream, a WebSocket or a slow model answer lasts; a client
+	# that is gone or stuck is still let go when it runs out. Reading the request
+	# headers keeps the default (1 minute).
+	# docs/runbooks/caddy-subpaths.md, "Time limits".
+	servers {
+		timeouts {
+			# an upload has no pause button: a stall is the network (sleep, Wi-Fi)
+			read_body_idle 10m
+			# a download has one, in every browser
+			write_idle 1h
+		}
+	}
+
+	# On stop or restart, wait this long for open requests, then exit. Without it one
+	# open stream keeps Caddy running, refusing new connections, until Docker kills it
+	# (10 s). Keep it below that stop time. A reload is not affected: Caddy logs
+	# "server graceful shutdown 5s timeout", as an error, for the old config and lets
+	# its requests finish.
+	grace_period 5s
 }
 
 (authentik_forward_auth) {
@@ -31,6 +191,12 @@
 		trusted_proxies private_ranges
 		# Send original URI so Authentik can redirect post-auth
 		header_up X-Authentik-Redirect-Uri {http.request.uri}
+		# An Authentik that accepts the connection and never answers would leave every
+		# page loading for ever. After this the request gets an empty 504 and stays
+		# refused. Well above a slow check on a busy Authentik.
+		transport http {
+			response_header_timeout 90s
+		}
 	}
 }
 
@@ -285,13 +451,7 @@ ai.local, localhost {
 	}
 
 	# ────── Logging ────────────────────────────────────────────────────
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Open WebUI on its own hostname: its frontend is built with root-absolute URLs
@@ -309,13 +469,7 @@ webui.ai.local {
 	# socket.io (/ws/socket.io) upgrades pass through untouched.
 	reverse_proxy open-webui:8080
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Dify: dify-web is a Next.js app whose basePath is fixed when the image is built
@@ -431,13 +585,7 @@ dify.ai.local {
 		reverse_proxy dify-web:3000
 	}
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # OpenHands: the frontend is a single-page app built with root-absolute asset URLs and a
@@ -452,13 +600,7 @@ openhands.ai.local {
 	import authentik_forward_auth
 	reverse_proxy openhands:3000
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # OpenHands overseer API (#291): a JSON API for scripts (scripts/overseer.py, Claude Code),
@@ -499,13 +641,7 @@ overseer.ai.local {
 		reverse_proxy openhands-overseer:8080
 	}
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # ComfyUI: single-page app with root-absolute URLs, so its own hostname (like
@@ -518,13 +654,7 @@ comfyui.ai.local {
 	import authentik_forward_auth
 	reverse_proxy comfyui:8188
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # InvokeAI: single-page app with root-absolute URLs, so its own hostname (like
@@ -537,13 +667,7 @@ invokeai.ai.local {
 	import authentik_forward_auth
 	reverse_proxy invokeai:9090
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Kohya_ss GUI: single-page app with root-absolute URLs, so its own hostname (like
@@ -556,13 +680,7 @@ kohya.ai.local {
 	import authentik_forward_auth
 	reverse_proxy kohya:7860
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Unsloth Studio: single-page app with root-absolute URLs, so its own hostname (like
@@ -575,13 +693,7 @@ unsloth.ai.local {
 	import authentik_forward_auth
 	reverse_proxy unsloth:8000
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Langfuse (v2, Next.js): basePath is fixed when the image is built (NEXT_PUBLIC_BASE_PATH
@@ -633,13 +745,7 @@ langfuse.ai.local {
 		reverse_proxy langfuse:3000
 	}
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # Authentik itself (login, consent, admin UI and the OAuth2 authorize endpoint)
@@ -674,13 +780,7 @@ auth.ai.local {
 		header_up Host {host}
 	}
 
-	log {
-		format json
-		output file /var/log/caddy/access.log {
-			roll_size 100mb
-			roll_keep 5
-		}
-	}
+	import access_log
 }
 
 # HTTPS catch-all: a request whose Host header matches none of the names above

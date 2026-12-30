@@ -10,7 +10,8 @@ docker/compose.caddy.yml names.
 Every snippet is included. What is rewritten, and nothing else: the site address (plain
 http on a loopback port instead of the hostname with `tls internal`; the `https://`
 catch-all takes any other Host), `log` blocks (no /var/log/caddy), and upstream
-addresses (container names become loopback ports).
+addresses (container names become loopback ports). That is CaddySite; WholeFile, below,
+keeps the global options and the logs.
 """
 
 import http.client
@@ -121,6 +122,7 @@ class CaddySite:
         parts = [block(text, f"({s})") for s in snippets] + [block(text, h) for h in self.hostnames]
         cfg = "\n\n".join(parts)
         cfg = re.sub(r"\n\tlog \{.*?\n\t\}\n", "\n", cfg, flags=re.S)          # access log file
+        cfg = re.sub(r"^\timport access_log\n", "", cfg, flags=re.M)
         cfg = re.sub(r"^\ttls internal\n", "", cfg, flags=re.M)
         for host in self.hostnames:
             # "ai.local, localhost" runs as its first name only
@@ -133,19 +135,24 @@ class CaddySite:
         assert not left, f"unmapped upstreams: {left}"
         return "{\n\tadmin off\n\tauto_https off\n}\n\n" + cfg
 
+    def _env(self):
+        return {**os.environ, "XDG_DATA_HOME": str(self.dir / "data"), "XDG_CONFIG_HOME": str(self.dir / "cfg")}
+
     def __enter__(self):
         path = self.dir / "Caddyfile"
         path.write_text(self.config(), encoding="utf-8")
-        env = {**os.environ, "XDG_DATA_HOME": str(self.dir / "data"), "XDG_CONFIG_HOME": str(self.dir / "cfg")}
-        self.proc = subprocess.Popen([caddy_binary(), "run", "--config", str(path), "--adapter", "caddyfile"],
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        # a file, not a pipe: a pipe nobody reads fills up and blocks Caddy
+        self.stderr_log = self.dir / "stderr.log"
+        with open(self.stderr_log, "wb") as err:
+            self.proc = subprocess.Popen([caddy_binary(), "run", "--config", str(path), "--adapter", "caddyfile"],
+                                         stdout=subprocess.DEVNULL, stderr=err, env=self._env())
         for _ in range(100):
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
                 return self
             except OSError:
                 if self.proc.poll() is not None:
-                    raise RuntimeError("caddy exited: " + self.proc.stderr.read().decode()[-2000:])
+                    raise RuntimeError("caddy exited: " + self.stderr_log.read_text(errors="replace")[-2000:])
                 time.sleep(0.1)
         raise RuntimeError("caddy did not start")
 
@@ -179,3 +186,76 @@ class CaddySite:
             return r.status, body, r.headers
         finally:
             conn.close()
+
+
+class WholeFile(CaddySite):
+    """All of Caddyfile.security under a real Caddy, global options and `log` blocks included,
+    for what CaddySite leaves out. Rewritten: site addresses as above (`:80` and `:2021` get
+    loopback ports too), no `tls internal`, the access log goes to a file in the harness
+    directory, upstreams as above, and three global options that keep Caddy to loopback and
+    this run. `edits` are (old, new) pairs, each of which must be in the file: a test that
+    shortens a time limit says so there."""
+
+    # top-level lines that open a site block
+    SITE = r"^([^\s#({}][^\n]*?)[ \t]+\{[ \t]*(?:#[^\n]*)?$"
+
+    def __init__(self, upstreams, edits=(), admin=False, debug=False):
+        super().__init__([], upstreams)
+        self.edits, self.debug = list(edits), debug
+        self.http_port, self.metrics_port = free_port(), free_port()
+        self.admin_port = free_port() if admin else None
+        self.access_log = self.dir / "access.log"
+
+    def config(self):
+        cfg = CADDYFILE.read_text(encoding="utf-8")
+        for old, new in self.edits:
+            assert old in cfg, f"not in the Caddyfile: {old!r}"
+            cfg = cfg.replace(old, new)
+        admin = f"127.0.0.1:{self.admin_port}" if self.admin_port else "off"
+        options = f"\tadmin {admin}\n\tauto_https off\n\tpersist_config off\n" + ("\tdebug\n" if self.debug else "")
+        cfg, found = re.subn(r"^\{\n", lambda m: "{\n" + options, cfg, count=1, flags=re.M)
+        assert found, "no global options block"
+
+        def address(match):
+            header = match.group(1)
+            if header == ":80":
+                return f"http://:{self.http_port} {{"
+            if header == "http://:2021":
+                return f"http://:{self.metrics_port} {{"
+            names = [a.strip().removeprefix("https://") for a in header.split(",")]
+            return ", ".join(f"http://{n}:{self.port}" for n in names) + " {"
+
+        cfg = re.sub(self.SITE, address, cfg, flags=re.M)
+        cfg = re.sub(r"^\s*tls internal\n", "", cfg, flags=re.M)
+        cfg = cfg.replace("/var/log/caddy/access.log", str(self.access_log))
+        cfg = cfg.replace("authentik:9000", f"127.0.0.1:{self.authentik.port}")
+        for name, up in self.upstreams.items():
+            cfg = re.sub(rf"\b{re.escape(name)}:\d+\b", f"127.0.0.1:{up.port}", cfg)
+        left = [h for h in re.findall(r"reverse_proxy ([\w.-]+):\d+", cfg) if h != "127.0.0.1"]
+        assert not left, f"unmapped upstreams: {left}"
+        return cfg
+
+    def reload(self, edits=()):
+        """`caddy reload` with the file as it runs now plus `edits` (needs admin=True)."""
+        cfg = self.config()
+        for old, new in edits:
+            assert old in cfg, f"not in the running config: {old!r}"
+            cfg = cfg.replace(old, new)
+        path = self.dir / "Caddyfile"
+        path.write_text(cfg, encoding="utf-8")
+        subprocess.run([caddy_binary(), "reload", "--config", str(path), "--adapter", "caddyfile",
+                        "--address", f"127.0.0.1:{self.admin_port}"],
+                       check=True, capture_output=True, timeout=30, env=self._env())
+
+
+def containers():
+    """Every upstream Caddyfile.security names, Authentik aside."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    return sorted(set(re.findall(r"^\s*reverse_proxy ([a-z][\w-]*):\d+", text, re.M)) - {"authentik"})
+
+
+def adapted():
+    """Caddy's own reading of the real file, as JSON."""
+    out = subprocess.run([caddy_binary(), "adapt", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+                         capture_output=True, check=True, timeout=30).stdout
+    return json.loads(out)

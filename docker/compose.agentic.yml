@@ -886,11 +886,12 @@ services:
     # was bumped with #138 so an old, unauthenticated image is never reused,
     # with #376 for the hash-locked server venv, for a change to the launcher's
     # post-run cleanup, for the checked CODE_EXEC_* settings, for stricter
-    # setup of a run, and for the tool description naming the timeout limit.
+    # setup of a run, for the tool description naming the timeout limit, and
+    # for naming the limit that ended a run and dropping abandoned runs.
     build:
       context: ./mcp
       dockerfile: code-exec/Dockerfile
-    image: kovati/mcp-code-exec:9
+    image: kovati/mcp-code-exec:10
     container_name: mcp-code-exec
     restart: unless-stopped
     # Not published (#138): it runs arbitrary code, so only containers on

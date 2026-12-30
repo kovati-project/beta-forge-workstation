@@ -12,11 +12,12 @@ import pytest
 @pytest.fixture
 def paths(lm, monkeypatch, tmp_path):
     """Every state file the app keeps, under this test's folder."""
-    from api import alerts, keys, rotation_times, stack
+    from api import alert_queue, alerts, keys, rotation_times, stack
     files = {
         "keys": tmp_path / "api_keys.json",
         "assistant": lm.main.assistant_api.CONFIG_PATH,
         "alerts": tmp_path / "alert-history.json",
+        "alert queue": tmp_path / "alert-queue.json",
         "custom loadouts": lm.main.custom_loadouts.CUSTOM_PATH,
         "schedule marks": tmp_path / "schedule-checked.json",
         "state": lm.main.STATE_PATH,
@@ -28,6 +29,8 @@ def paths(lm, monkeypatch, tmp_path):
     monkeypatch.setattr(keys, "KEYS_FILE", str(files["keys"]))
     monkeypatch.setattr(alerts, "ALERT_HISTORY_PATH", files["alerts"])
     monkeypatch.setattr(alerts, "_loaded", True)
+    monkeypatch.setattr(alert_queue, "ALERT_QUEUE_PATH", files["alert queue"])
+    monkeypatch.setattr(alert_queue, "_loaded", True)
     monkeypatch.setattr(stack, "PREVIOUS_IMAGES_PATH", str(files["stack images"]))
     monkeypatch.setattr(rotation_times, "PATH", files["rotation times"])
     files["alert routing"].write_text("route: {}\n")        # it is only ever replaced
@@ -35,12 +38,13 @@ def paths(lm, monkeypatch, tmp_path):
 
 
 def _write(lm, paths, which):
-    from api import alerts, keys, operations, rotation_times, schedule_missed, stack
+    from api import alert_queue, alerts, keys, operations, rotation_times, schedule_missed, stack
     path = paths[which]
     {
         "keys": lambda: keys._save_keys({}),
         "assistant": lambda: lm.main.assistant_api._write_store({"configs": {}}, path),
         "alerts": lambda: alerts._save(),
+        "alert queue": lambda: alert_queue.save(),
         "custom loadouts": lambda: lm.main.custom_loadouts._save_specs({}, path),
         "schedule marks": lambda: schedule_missed._write(path, (1, {})),
         "state": lambda: lm.main.save_state(),
@@ -51,7 +55,7 @@ def _write(lm, paths, which):
     }[which]()
 
 
-FILES = ["keys", "assistant", "alerts", "custom loadouts", "schedule marks", "state",
+FILES = ["keys", "assistant", "alerts", "alert queue", "custom loadouts", "schedule marks", "state",
          "schedule", "stack images", "rotation times", "alert routing"]
 
 
