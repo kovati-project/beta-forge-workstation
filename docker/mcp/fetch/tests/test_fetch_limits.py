@@ -13,6 +13,8 @@ import gzip
 import http.server
 import json
 import os
+import shutil
+import socket
 import ssl
 import subprocess
 import sys
@@ -42,7 +44,7 @@ MB = 1024 * 1024
 # ── reading an answer ──────────────────────────────────────────────────────────
 
 class Answer(httpx.AsyncBaseTransport):
-    """An inner transport that answers with these headers and chunks, or raises."""
+    """An inner transport that answers with these headers and chunks (or what chunks() yields), or raises."""
 
     def __init__(self, chunks=(), headers=(), error=None, status=200):
         self.chunks, self.headers, self.error, self.status, self.closed = chunks, headers, error, status, False
@@ -54,6 +56,10 @@ class Answer(httpx.AsyncBaseTransport):
 
         class Stream(httpx.AsyncByteStream):
             async def __aiter__(self):
+                if callable(answer.chunks):
+                    async for chunk in answer.chunks():
+                        yield chunk
+                    return
                 for chunk in answer.chunks:
                     yield chunk
 
@@ -169,6 +175,59 @@ def test_no_answer_in_time_and_a_dead_proxy_are_told_apart():
         get(Answer(error=httpx.ConnectError("refused")))
 
 
+OWN_502 = b"mcp-egress egress proxy: upstream unreachable or invalid response\n"
+OWN_403 = b"Blocked by the mcp-egress egress policy (#272): site.test does not resolve. Only public internet addresses can be reached.\n"
+
+
+@pytest.mark.parametrize("status, body, said", [(502, OWN_502, fl.UNREACHABLE), (403, OWN_403, fl.NOT_PUBLIC)])
+def test_an_answer_of_the_egress_proxy_is_not_passed_off_as_the_site(status, body, said):
+    inner = Answer([body[:20], body[20:]], status=status)
+    with pytest.raises(fl.Refused) as refused:
+        get(inner, proxy_url="http://proxy.test:3128")
+    assert str(refused.value) == said.format(host="site.test") and inner.closed
+    assert get(Answer([body], status=status)).status_code == status                  # without a proxy it is the site
+    for own in (b"", b"Forbidden", bytes(MB)):
+        assert get(Answer([own], status=status), proxy_url="http://proxy.test:3128").status_code == status
+    with pytest.raises(fl.Refused) as refused:                                      # an https site
+        get(Answer(error=httpx.ProxyError(f"{status} Something")), proxy_url="http://proxy.test:3128")
+    assert str(refused.value) == said.format(host="site.test")
+    other = {502: 403, 403: 502}[status]                                            # the text belongs to the status
+    assert get(Answer([body], status=other), proxy_url="http://proxy.test:3128").status_code == other
+
+
+@pytest.mark.parametrize("status", [403, 502])
+@pytest.mark.parametrize("kind", ["endless", "slow", "cut off"])
+def test_an_odd_error_page_of_the_site_stays_an_error_of_the_site(monkeypatch, status, kind):
+    async def body():
+        yield b"no"
+        while kind == "endless":
+            await asyncio.sleep(0)
+            yield bytes(1000)
+        if kind == "slow":
+            await asyncio.sleep(60)
+        raise httpx.RemoteProtocolError("peer closed connection")
+
+    monkeypatch.setattr(fl, "EGRESS_TEXT_SECONDS", 0.5)
+    assert get(Answer(body, status=status), proxy_url="http://proxy.test:3128").status_code == status
+
+
+def test_another_answer_to_a_tunnel_is_named():
+    with pytest.raises(fl.Refused, match="the egress proxy answered 400 Bad Request"):
+        get(Answer(error=httpx.ProxyError("400 Bad Request")), proxy_url="http://proxy.test:3128")
+
+
+def test_a_refused_private_address_comes_without_the_advice_to_allow_it():
+    async def refuse(request):
+        if request:
+            raise ToolError("Refused to fetch x: it is not a public address. Start the server with --allow-private-ips to allow it.")
+    server = fake_server(_refuse_private_destination=refuse)
+    fl.install(server)
+    with pytest.raises(ToolError) as refused:
+        asyncio.run(server._refuse_private_destination("request"))
+    assert str(refused.value) == "Refused to fetch x: it is not a public address. This server only fetches public ones."
+    asyncio.run(server._refuse_private_destination(None))
+
+
 def test_only_a_few_large_answers_are_held_at_a_time():
     async def run():
         places = asyncio.Semaphore(1)
@@ -221,7 +280,7 @@ def fake_server(**changes):
     server = types.SimpleNamespace(
         httpx=httpx, ToolError=ToolError, make_client=lambda proxy_url: httpx.AsyncClient(proxy=proxy_url),
         check_may_autonomously_fetch_url=nothing, fetch_url=nothing, extract_content_from_html=lambda *a: "never",
-        get_robots_txt_url=lambda url: url + "robots.txt", Protego=Rules)
+        get_robots_txt_url=lambda url: url + "robots.txt", Protego=Rules, _refuse_private_destination=nothing)
     vars(server).update(changes)
     return server
 
@@ -229,6 +288,8 @@ def fake_server(**changes):
 def test_a_changed_package_stops_the_start():
     with pytest.raises(RuntimeError, match="does not fit"):
         fl.install(fake_server(fetch_url=None))
+    with pytest.raises(RuntimeError, match="does not fit"):
+        fl.install(fake_server(_refuse_private_destination=None))
     server = fake_server()
     del server.make_client
     with pytest.raises(AttributeError):
@@ -433,6 +494,7 @@ def stand_ins(tmp_path):
         "def make_client(proxy_url): pass\n"
         "def get_robots_txt_url(url): return url\n"
         "async def check_may_autonomously_fetch_url(url, user_agent): pass\n"
+        "async def _refuse_private_destination(request): pass\n"
         "def extract_content_from_html(html, use_readability_js=True): raise AssertionError('in the event loop')\n"
         "async def fetch_url(url):\n"
         "    await check_may_autonomously_fetch_url(url, 'bot')\n"
@@ -560,16 +622,16 @@ def site():
 
 
 @contextlib.asynccontextmanager
-async def client(site, entry=None):
+async def client(site, entry=None, private=True):
     """Calls the real fetch tool: `await fetch(path)` is (is it an error, its text)."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
-    command = [*(entry or [str(ENTRY)]), "--allow-private-ips"]
+    command = [*(entry or [str(ENTRY)]), *["--allow-private-ips"] * private]
     async with stdio_client(StdioServerParameters(command=FETCH_PYTHON, args=command)) as streams, ClientSession(*streams) as session:
         await session.initialize()
 
         async def fetch(path, **arguments):
-            url = f"http://127.0.0.1:{site.server_address[1]}{path}"
+            url = path if "://" in path else f"http://127.0.0.1:{site.server_address[1]}{path}"
             result = await session.call_tool("fetch", {"url": url, "max_length": 100000, **arguments})
             return result.isError, "\n".join(c.text for c in result.content)
         fetch.session = session
@@ -629,6 +691,50 @@ def test_no_page_stops_the_server_or_the_other_calls(site):
             failed, text = await fetch("/private")
             assert failed and "autonomous fetching of this page is not allowed" in text
     asyncio.run(run())
+
+
+@real
+def test_a_private_address_is_refused_without_a_way_around_it(site):
+    async def run():
+        async with client(site, private=False) as fetch:
+            return await fetch("/")
+    failed, text = asyncio.run(run())
+    assert failed and "resolves to 127.0.0.1, which is not a public address. This server only fetches public ones." in text
+    assert "allow-private" not in text
+
+
+EGRESS = """
+import { createEgressProxy } from %s;
+const open = process.argv.at(-1) === 'open';
+const server = createEgressProxy({ name: 'mcp-egress', log: () => {}, ...(open ? { isBlocked: () => false } : {}) });
+server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+"""
+
+
+@real
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is not installed")
+@pytest.mark.parametrize("policy, said", [("open", fl.UNREACHABLE), ("strict", fl.NOT_PUBLIC)])
+def test_the_real_egress_proxy_is_understood(site, tmp_path, policy, said):
+    """`open`: it may connect to this machine, where nothing listens. `strict`: its own rules, which refuse that."""
+    script = tmp_path / "egress.mjs"
+    script.write_text(EGRESS % json.dumps((HERE.parents[1] / "browser" / "egress-proxy.mjs").as_uri()), encoding="utf-8")
+    proxy = subprocess.Popen(["node", str(script), policy], stdout=subprocess.PIPE, text=True)
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))           # bound, but it does not listen
+        try:
+            address = f"http://127.0.0.1:{int(proxy.stdout.readline())}"
+
+            async def run():
+                async with client(site, [str(ENTRY), f"--proxy-url={address}"]) as fetch:
+                    for scheme in ("http", "https"):
+                        failed, text = await fetch(f"{scheme}://127.0.0.1:{unused.getsockname()[1]}/")
+                        assert failed and said.format(host="127.0.0.1") in text, text
+                    if policy == "open":
+                        assert not (await fetch("/"))[0]
+            asyncio.run(run())
+        finally:
+            proxy.kill()
+            proxy.communicate()
 
 
 @real
