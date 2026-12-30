@@ -109,7 +109,7 @@ echo ""
 
 # Wait for Authentik to initialize (the first start runs its database migrations)
 echo "Waiting for Authentik to initialize (up to ${AUTHENTIK_TIMEOUT}s)..."
-if wait_for_url http://localhost:9080/-/health/live/ "$AUTHENTIK_TIMEOUT" 5; then
+if wait_for_url http://localhost:9080/-/health/ready/ "$AUTHENTIK_TIMEOUT" 5; then
     echo "✓ Authentik ready"
 else
     echo "ERROR: Authentik is not answering on :9080 after ${AUTHENTIK_TIMEOUT}s — check: docker logs authentik"

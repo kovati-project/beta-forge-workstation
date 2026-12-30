@@ -71,7 +71,7 @@ The script:
 1. Checks that `docker/.env` exists
 2. Creates `/data/authentik/` directories
 3. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
-4. Polls `http://localhost:9080/-/health/live/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
+4. Polls `http://localhost:9080/-/health/ready/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
 5. Copies `configs/caddy/Caddyfile.security` to `/data/caddy/Caddyfile` (backing up a different one) and starts or reloads Caddy. A Caddy that cannot be started is reported and does not fail the phase. A `Caddyfile.security` that fails `caddy validate`, or a non-empty directory at `/data/caddy/Caddyfile`, does stop the script with an error
 6. Prints the next steps (Authentik setup, firewall, security audit)
 
@@ -175,7 +175,7 @@ The audit checks: container privilege levels, Docker daemon configuration, SSH h
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase13.sh"
 ```
 
-Expected: automated checks pass (Authentik API on `:9080`, secrets in `docker/.env`, networks present, compose files valid, storage directories ready).
+Expected: automated checks pass (Authentik and Caddy containers, Authentik API on `:9080`, the deployed Caddyfile, secrets in `docker/.env`, networks present, compose files valid, storage directories ready). Until forward auth is set up in Authentik, the two lines about the sign-in are warnings.
 
 ---
 

@@ -9,13 +9,15 @@ usage() {
 Usage: bash scripts/validate-phase13.sh [-h|--help]
 
 Checks Phase 13: the Authentik containers and API, the Docker networks, the
-Authentik secrets in docker/.env, the Caddyfile, UFW and SSH, logging, the Caddy
-CA, the compose files and the Authentik directories. Changes nothing and never
+Authentik secrets in docker/.env, Caddy (its container, the Caddyfile it reads,
+and that it asks for a sign-in), UFW and SSH, logging, the Caddy CA, the compose
+files and the Authentik directories. Changes nothing and never
 asks for a password (sudo -n); run `sudo -v` first for what needs root.
 
 Environment:
   WORKSTATION_HOST  address in the printed setup link (default: the value in
                     docker/.env, else a built-in one)
+  CADDYFILE         the deployed Caddyfile (default /data/caddy/Caddyfile)
   SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
 
 Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
@@ -31,6 +33,8 @@ source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+# shellcheck source=lib/boot-services.sh
+source "$REPO_ROOT/scripts/lib/boot-services.sh"     # caddy_disabled
 source "$REPO_ROOT/scripts/lib/docker-logs.sh"       # log size limits
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule, sshd_password_login
 # shellcheck source=lib/caddy-ca.sh
@@ -71,24 +75,38 @@ docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
 COMPOSE_ANSWERS=1
 docker compose version >/dev/null 2>&1 || COMPOSE_ANSWERS=0
 
-# check_authentik <container> <name>
-check_authentik() {
+# check_container <container> <name>: running, and healthy if it has a healthcheck.
+check_container() {
+    local state
     if [ "$DOCKER_ANSWERS" -eq 0 ]; then
         check_fail "$2 not checked: cannot query docker"
-    elif container_running "$1"; then
-        check_pass "$2 running"
-    else
+        return
+    elif ! container_running "$1"; then     # also lists one that keeps restarting
         check_fail "$2 not running"
+        return
     fi
+    state=$(docker inspect --type container \
+        -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1" 2>/dev/null) || state=""
+    case "$state" in
+        "running "|"running healthy") check_pass "$2 running" ;;
+        "running starting") check_warn "$2 is starting: its healthcheck has not passed yet" ;;
+        "running unhealthy") check_fail "$2 is running but unhealthy (see: docker logs --tail 50 $1)" ;;
+        "restarting "*) check_fail "$2 keeps restarting (see: docker logs --tail 50 $1)" ;;
+        *) check_fail "$2 not checked: docker did not give its state" ;;
+    esac
 }
 
-# 1-3. Authentik server, PostgreSQL and Redis containers running
-check_authentik authentik "Authentik server"
-check_authentik authentik-postgres "Authentik PostgreSQL"
-check_authentik authentik-redis "Authentik Redis"
+# 1-3. Authentik server, worker, PostgreSQL and Redis
+check_container authentik "Authentik server"
+check_container authentik-worker "Authentik worker"
+check_container authentik-postgres "Authentik PostgreSQL"
+check_container authentik-redis "Authentik Redis"
 
-# 4. Authentik API health check
-if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
+# 4. Authentik API: ready, which it is after its database migrations (deploy-phase13.sh
+# waits for the same)
+AUTHENTIK_READY=0
+if curl -sf --max-time 10 http://localhost:9080/-/health/ready/ > /dev/null 2>&1; then
+    AUTHENTIK_READY=1
     check_pass "Authentik API responding on :9080"
 else
     check_fail "Authentik API not responding on :9080"
@@ -209,46 +227,104 @@ fi
 
 echo ""
 
-# ========== CADDY CONFIGURATION ==========
-echo "Caddy Security Configuration:"
+# ========== CADDY ==========
+echo "Caddy:"
 echo ""
 
-# 1. Caddyfile.security exists
-if [ -f "configs/caddy/Caddyfile.security" ]; then
-    check_pass "Caddy security configuration exists"
+CADDY_SRC=configs/caddy/Caddyfile.security
+CADDYFILE="${CADDYFILE:-/data/caddy/Caddyfile}"   # what Caddy reads, as in start-all.sh
+
+# config_lines <regex> <text>: how many lines of a Caddyfile match, comments aside.
+config_lines() { grep -cE "^[[:space:]]*$1" <<< "$2" || true; }
+
+# site_lines <regex> <text>: "<matching lines><tab><address>" of each site block.
+site_lines() {
+    awk -v re="^[[:space:]]*$1" '
+        /^[^[:space:]#({}].*[{][[:space:]]*$/ { site = $0; sub(/[[:space:]]*[{][[:space:]]*$/, "", site); n[site] = 0; next }
+        /^[}]/ { site = "" }
+        site != "" && $0 ~ re { n[site]++ }
+        END { for (s in n) print n[s] "\t" s }' <<< "$2"
+}
+
+# expect_lines <what> <regex>: has each deployed site what the checkout's has? A site
+# that was removed from the deployed file needs nothing.
+expect_lines() {
+    local want have site line live found=0 short=""
+    live=$(site_lines "$2" "$LIVE_TEXT")
+    while IFS=$'\t' read -r want site; do
+        [ "${want:-0}" -gt 0 ] || continue
+        have=""
+        while IFS= read -r line; do
+            if [ "${line#*$'\t'}" = "$site" ]; then have=${line%%$'\t'*}; fi
+        done <<< "$live"
+        [ -n "$have" ] || continue
+        found=$(( found + 1 ))
+        if [ "$have" -lt "$want" ]; then short="$short${short:+; }$site ($have of $want)"; fi
+    done <<< "$(site_lines "$2" "$SRC_TEXT")"
+    if [ "$found" -eq 0 ]; then
+        check_fail "$1 not configured in $CADDYFILE"
+    elif [ -n "$short" ]; then
+        check_fail "$1 incomplete in $CADDYFILE: $short"
+    else
+        check_pass "$1 configured ($found sites)"
+    fi
+}
+
+# check_sign_in <host> <path>: what the running Caddy answers a request without a session.
+check_sign_in() {
+    local url="https://$1$2" answer code to
+    answer=$(curl -sk --noproxy '*' --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --resolve "$1:443:127.0.0.1" "$url" 2>/dev/null) || true
+    code=${answer%% *} to=${answer#* }
+    case "$code" in
+        ""|000) check_fail "$url does not answer" ;;
+        401) check_pass "$url asks for a sign-in" ;;
+        30?) case "$to" in
+                 */outpost.goauthentik.io/*|*/application/o/authorize*|*/if/flow/*)
+                     check_pass "$url asks for a sign-in" ;;
+                 *) check_fail "$url redirects, but not to the Authentik sign-in" ;;
+             esac ;;
+        2??) check_fail "$url answers without asking for a sign-in" ;;
+        502|504) if [ "$AUTHENTIK_READY" -eq 1 ]; then
+                     check_fail "$url: Caddy gets no answer from Authentik (HTTP $code, see: docker logs --tail 50 caddy)"
+                 else
+                     check_warn "$url: sign-in not confirmed (HTTP $code: Authentik is not ready, see above)"
+                 fi ;;
+        *) check_warn "$url: sign-in not confirmed (HTTP $code). Expected before step 2 below; after it, Caddy may run with another configuration (docker logs --tail 50 caddy)" ;;
+    esac
+}
+
+# CADDY_ENABLED=false keeps the boot from starting it; one that runs is checked.
+if caddy_disabled && [ "$DOCKER_ANSWERS" -eq 1 ] && ! container_running caddy; then
+    check_warn "Caddy is switched off in docker/.env: not checked"
 else
-    check_fail "Caddyfile.security not found"
-fi
+    check_container caddy "Caddy"
 
-# 2. Authentik forward auth configured
-# grep: 1 is "not in the file", more than 1 "the file could not be read".
-rc=0
-grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Caddy Authentik forward auth configured" ;;
-    1) check_fail "Caddy forward auth not configured" ;;
-    *) check_fail "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
+    # cat: a file only root can read is read with sudo -n, as the CA is.
+    SRC_TEXT="" LIVE_TEXT=""
+    if ! SRC_TEXT=$(cat "$CADDY_SRC" 2>/dev/null); then
+        check_fail "Caddy configuration not checked: cannot read $CADDY_SRC"
+    elif ! LIVE_TEXT=$(cat "$CADDYFILE" 2>/dev/null || sudo -n cat -- "$CADDYFILE" 2>/dev/null); then
+        check_fail "Caddy configuration not checked: cannot read $CADDYFILE (run 'sudo -v' first; if it does not exist: sudo bash scripts/deploy-phase13.sh)"
+    else
+        if [ "$LIVE_TEXT" = "$SRC_TEXT" ]; then
+            check_pass "$CADDYFILE is the same as $CADDY_SRC"
+        else
+            check_warn "$CADDYFILE differs from $CADDY_SRC (compare: sudo diff $CADDYFILE $CADDY_SRC)"
+        fi
+        expect_lines "Caddy Authentik forward auth" 'import[[:space:]]+authentik_forward_auth([[:space:]]|$)'
+        expect_lines "TLS" 'tls[[:space:]]'          # internal, or a certificate of your own
+        SERVICE_ROUTES=$(config_lines 'handle[[:space:]]+/' "$LIVE_TEXT")
+        if [ "$SERVICE_ROUTES" -gt 5 ]; then
+            check_pass "Caddy routes configured ($SERVICE_ROUTES routes)"
+        else
+            check_warn "Only $SERVICE_ROUTES Caddy routes found"
+        fi
+    fi
 
-# 3. Internal TLS configured
-rc=0
-grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Internal TLS configured" ;;
-    1) check_fail "Internal TLS not configured" ;;
-    *) check_fail "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
-
-# 4. Caddy config has service routes
-# grep -c prints 0 and exits 1 when there is none.
-rc=0
-SERVICE_ROUTES=$(grep -c "handle /" configs/caddy/Caddyfile.security 2>/dev/null) || rc=$?
-if [ "$rc" -gt 1 ]; then
-    check_warn "Caddy routes not counted: cannot read configs/caddy/Caddyfile.security"
-elif [ "$SERVICE_ROUTES" -gt 5 ]; then
-    check_pass "Caddy routes configured ($SERVICE_ROUTES routes)"
-else
-    check_warn "Only $SERVICE_ROUTES Caddy routes found"
+    # The file says what Caddy should do; these ask Caddy itself.
+    check_sign_in webui.ai.local /
+    check_sign_in ai.local /prometheus/
 fi
 
 echo ""

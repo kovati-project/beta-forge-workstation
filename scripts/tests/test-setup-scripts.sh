@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Stub tests for three scripts that had none: migrate-network.sh,
-# pull-voice-models.sh and setup-phase08.sh. docker, sudo, wget and the
-# Hugging Face Python are stubs, and /data is a temp directory (the scripts run
-# from a copy with that path replaced). No daemon, network or root needed.
+# pull-voice-models.sh and setup-phase08.sh, and how setup-minio-buckets.sh fails
+# (a login that does not work, a hang). docker, sudo, wget, mc and the Hugging Face
+# Python are stubs, and /data is a temp directory (the scripts run from a copy with
+# that path replaced). No daemon, network or root needed.
 #
 # At the end: every script that is run uses `set -u`, and the branches of the
 # scripts that got it which no other harness runs, in an environment without HOME
@@ -10,6 +11,7 @@
 #
 # Usage: bash scripts/tests/test-setup-scripts.sh   (exit 0 = all passed)
 
+# shellcheck disable=SC2016  # the single-quoted words after `eval` are expanded by eval
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -61,19 +63,51 @@ case "$1 $2" in
 *) echo "stub docker: unhandled: $*" >&2; exit 99 ;;
 esac
 EOF
-# chown to another user needs root: only recorded.
+# chown to another user needs root: only recorded. With STUB_ROOT_GID, a group stands
+# in for root's ownership: "-uid 0" and "-user root" then mean that group, and an owner
+# U:G is the group G. STUB_FIND_FAIL: a search below a folder fails.
 cat > "$STUB/sudo" <<'EOF'
 #!/usr/bin/env bash
 echo "sudo $*" >> "$STUB_LOG"
+[[ -z "${STUB_FIND_FAIL:-}" || "$1" != find || "$*" != *-mindepth* ]] || exit 1
+if [ -n "${STUB_ROOT_GID:-}" ] && { [ "$1" = chown ] || [ "$1" = find ]; }; then
+    [[ "$*" != *911:911* ]] || exit 0   # Piper's directory: not looked at
+    args=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+            chown) args+=(chgrp) ;;
+            -uid | -user) args+=(-gid "$STUB_ROOT_GID"); shift ;;
+            [0-9]*:[0-9]*) args+=("${1#*:}") ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    exec "${args[@]}"
+fi
 [ "$1" = chown ] || exec "$@"
 EOF
-# wget -q -O FILE URL. With STUB_WGET_FAIL=<part of a URL> it leaves a partial file, as
-# an interrupted download does.
+# wget [options] -O FILE URL. With STUB_WGET_FAIL=<part of a URL> it leaves a partial
+# file, as an interrupted download does, and exits STUB_WGET_RC (4), after printing
+# STUB_WGET_SAY, or after sending STUB_WGET_SIGNAL to its process group (setsid only).
+# STUB_WGET_HANDLES=1: it handles that signal itself and goes on to exit, as wget2 does.
+# STUB_WGET_NOTHING=1: exit 0 with no file, as wget2 does when it cannot connect.
 cat > "$STUB/wget" <<'EOF'
 #!/usr/bin/env bash
 echo "wget ${*: -1}" >> "$STUB_LOG"
+echo "wget-options ${*:1:$#-3}" >> "$STUB_LOG"
 while [ $# -gt 1 ]; do [ "$1" != -O ] || out=$2; shift; done
-if [ -n "${STUB_WGET_FAIL:-}" ] && [[ "$1" == *"$STUB_WGET_FAIL"* ]]; then printf 'half' > "$out"; exit 4; fi
+[ -z "${STUB_WGET_NOTHING:-}" ] || exit 0
+if [ -n "${STUB_WGET_FAIL:-}" ] && [[ "$1" == *"$STUB_WGET_FAIL"* ]]; then
+    printf 'half' > "$out"
+    if [ -n "${STUB_WGET_SIGNAL:-}" ]; then
+        [ -z "${STUB_WGET_HANDLES:-}" ] || trap '' "$STUB_WGET_SIGNAL"
+        kill -s "$STUB_WGET_SIGNAL" 0
+        [ -n "${STUB_WGET_HANDLES:-}" ] || sleep 5
+    fi
+    [ -z "${STUB_WGET_SAY:-}" ] || echo "$STUB_WGET_SAY" >&2
+    exit "${STUB_WGET_RC:-4}"
+fi
+echo "quiet unless it fails" >&2
 echo "content of $1" > "$out"
 EOF
 # The system Python that has huggingface_hub: records the model and the cache.
@@ -83,20 +117,22 @@ cat > "$STUB/python3" <<'EOF'
 [ "$1" = - ] || { echo "stub python3: unhandled: $*" >&2; exit 99; }
 cat > /dev/null
 echo "hf $2 cache=$HF_HUB_CACHE" >> "$STUB_LOG"
+[ "${STUB_HF_RC:-0}" = 0 ] || echo "PermissionError: [Errno 13] Permission denied (stub)" >&2
 exit "${STUB_HF_RC:-0}"
 EOF
 printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/huggingface-cli"
 chmod +x "$STUB"/*
 
+RUN_IN=()   # (setsid -w): a process group of its own, for the cases that send a signal
 run() { # SCRIPT [VAR=value...] [-- ARGS...]
     local script=$1 vars=()
     shift
     while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
     [ $# -eq 0 ] || shift
     : > "$WORK/log"
-    OUT=$(env -u WHISPER_MODEL -u PIPER_VOICE -u WORKSTATION_HOST PATH="$STUB:$PATH" HOME="$WORK/home" \
+    OUT=$(env -u WHISPER_MODEL -u PIPER_VOICE -u WORKSTATION_HOST -u SUDO_UID -u SUDO_GID PATH="$STUB:$PATH" HOME="$WORK/home" \
         STUB_LOG="$WORK/log" STUB_NETS="$WORK/nets" "${vars[@]}" \
-        bash "$COPY/scripts/$script.sh" "$@" 2>&1)
+        ${RUN_IN[@]+"${RUN_IN[@]}"} bash "$COPY/scripts/$script.sh" "$@" 2>&1)
     RC=$?
 }
 nets() { # "container ..." on docker_default, then on ai-workstation ("-": no such network)
@@ -198,6 +234,257 @@ rm -rf "$DATA"
 run pull-voice-models STUB_HF_RC=1
 check "a failed Whisper download: exit is not 0" [ "$RC" -ne 0 ]
 check "...does not claim success" hasnt "cached (large-v3"
+
+rm -rf "$DATA"
+run pull-voice-models
+check "wget gets time limits, and prints its errors to stderr also after a HUP" \
+    logged "wget-options -nv --timeout=60 --tries=3 -o /dev/stderr"
+check "...and nothing on a download that works" hasnt "quiet unless it fails"
+
+no_part() { [ -z "$(find "$P" -name '*.part')" ]; }
+for case in "8|the server answered with an error (404" "3|is the disk full?" "4|network: no connection" \
+    "5|TLS certificate" "7|wget exit 7"; do
+    rm -rf "$DATA"
+    run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx "STUB_WGET_RC=${case%%|*}" \
+        "STUB_WGET_SAY=wget says why ${case%%|*}"
+    check "wget exit ${case%%|*}: exit 1 and the reason" eval '[ "$RC" -eq 1 ] && has "${case#*|}"'
+    check "...with what wget printed" has "wget says why ${case%%|*}"
+    check "...and no unfinished file is left" no_part
+done
+rm -rf "$DATA"
+run pull-voice-models STUB_WGET_NOTHING=1
+check "wget exits 0 with nothing written: a network failure" eval '[ "$RC" -eq 1 ] && has "network: no connection"'
+check "...and no voice is there" [ -z "$(find "$P" -type f)" ]
+
+rm -rf "$DATA"; mkdir -p "$P"
+echo keep > "$P/en_US-lessac-high.onnx"
+run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx.json
+check "a failed config download: exit 1" [ "$RC" -eq 1 ]
+check "...leaves the model that was there" grep -qx keep "$P/en_US-lessac-high.onnx"
+check "...and no unfinished file" no_part
+
+RUN_IN=(setsid -w)
+for sig in INT:130 TERM:143; do
+    rm -rf "$DATA"
+    run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx "STUB_WGET_SIGNAL=${sig%:*}"
+    check "SIG${sig%:*} during a download: exit ${sig#*:}" [ "$RC" -eq "${sig#*:}" ]
+    check "...and no unfinished file is left" eval 'no_part && logged "sudo rm -f $P/en_US-lessac-high.onnx.part"'
+done
+rm -rf "$DATA"
+run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx STUB_WGET_SIGNAL=INT STUB_WGET_HANDLES=1 STUB_WGET_RC=7
+check "Ctrl-C to a wget that handles it itself: exit 130, not a download error" \
+    eval '[ "$RC" -eq 130 ] && hasnt "could not download" && no_part'
+# 8 times: without a trap of its own bash loses the cleanup only now and then
+left=0
+for _ in 1 2 3 4 5 6 7 8; do
+    rm -rf "$DATA"
+    run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx STUB_WGET_SIGNAL=HUP
+    [ "$RC" -eq 129 ] && no_part || left=$((left + 1))
+done 2>/dev/null
+check "SIGHUP during a download, 8 times: exit 129, nothing unfinished left" [ "$left" -eq 0 ]
+RUN_IN=()
+rm -rf "$DATA"
+# sudo can run wget on a terminal of its own: Ctrl-C then reaches wget and not the script
+run pull-voice-models STUB_WGET_FAIL=lessac-high.onnx STUB_WGET_RC=130
+check "wget stopped by a signal: that status, not a download error" eval '[ "$RC" -eq 130 ] && hasnt "could not download"'
+check "...and no unfinished file is left" no_part
+
+for bad in en_US-lessac a/b; do
+    rm -rf "$DATA"
+    run pull-voice-models "PIPER_VOICE=$bad"
+    check "PIPER_VOICE=$bad: refused" eval '[ "$RC" -eq 2 ] && has "check the voice name" && has "en_US-lessac-high"'
+    check "...before anything is downloaded or changed" eval 'not_logged "wget" && not_logged "hf " && not_logged "sudo "'
+done
+for good in pt_PT-tugão-medium zh_CN-huayan-x_low en_US-libritts_r-medium; do
+    rm -rf "$DATA"
+    # LC_ALL=C, as under cron: there a letter like ã is no [a-z]
+    run pull-voice-models "PIPER_VOICE=$good" LC_ALL=C
+    check "PIPER_VOICE=$good is a voice name" [ "$RC" -eq 0 -a -s "$P/$good.onnx" ]
+done
+rm -rf "$DATA"; mkdir -p "$P"
+echo mine > "$P/my-voice.onnx"; echo mine > "$P/my-voice.onnx.json"
+run pull-voice-models PIPER_VOICE=my-voice
+check "a voice of your own that is in place: kept, whatever its name" eval '[ "$RC" -eq 0 ] && grep -qx mine "$P/my-voice.onnx"'
+
+echo "pull-voice-models.sh: what root owns in the Whisper cache"
+H="$DATA/models/whisper/hub"
+MORE="$WORK/more"
+ME="$(id -u):$(id -g)"
+SUDOER=(SUDO_UID=4242 SUDO_GID=4343)   # the same lines whoever runs the tests
+TAKE="sudo find $H -maxdepth 0 -type d -uid 0 -exec chown -h 4242:4343 {} +"
+LOOK="sudo find $H -mindepth 1 -uid 0 -print -quit"
+LINK_NOTE="NOTE: a cache folder that is a link is left to you: $H"
+times() { [ "$(grep -cxF -- "$1" <<<"$2")" -eq "$3" ]; }   # LINE TEXT COUNT
+chowns() { [ "$(grep -F -- "$H" "$WORK/log" | grep -c chown)" -eq "$1" ]; }   # sudo lines that change owners there
+rm -rf "$DATA"
+run pull-voice-models "${SUDOER[@]}"
+check "of the cache, only the folder itself is given to the user, and only from root" \
+    eval 'logged "$TAKE" && chowns 1'
+check "...and below it, root's entries are looked for" logged "$LOOK"
+run pull-voice-models
+[ "$(id -u)" -eq 0 ] || check "without sudo, the user is the one who runs it" \
+    logged "sudo find $H -maxdepth 0 -type d -uid 0 -exec chown -h $ME {} +"
+run pull-voice-models SUDO_UID=0 SUDO_GID=0 STUB_HF_RC=1
+check "as plain root, owners are left alone, also after a failed download" \
+    eval '[ "$RC" -eq 1 ] && chowns 0 && not_logged "sudo find"'
+run pull-voice-models "${SUDOER[@]}" STUB_FIND_FAIL=1
+check "a search that fails: one line, and the download goes on" eval \
+    '[ "$RC" -eq 0 ] && has "NOTE: could not check $H for files of root." && logged "hf Systran/faster-whisper-large-v3 cache=$H"'
+run pull-voice-models "${SUDOER[@]}" STUB_HF_RC=1
+check "a failed download: what root owns is looked for again" \
+    eval '[ "$RC" -eq 1 ] && times "$LOOK" "$(cat "$WORK/log")" 2'
+rm -rf "$DATA" "$MORE"
+mkdir -p "$MORE/hub" "${H%/*}"
+ln -s "$MORE/hub" "$H"
+run pull-voice-models "${SUDOER[@]}"
+check "a hub that is a link: says that it is left to you, and goes on" eval \
+    '[ "$RC" -eq 0 ] && has "$LINK_NOTE" && logged "hf Systran/faster-whisper-large-v3 cache=$H"'
+check "...with no owner step on it" eval 'chowns 0 && not_logged "sudo find"'
+run pull-voice-models "${SUDOER[@]}" STUB_HF_RC=1
+check "...and says it again after a failed download" eval '[ "$RC" -eq 1 ] && times "$LINK_NOTE" "$OUT" 2'
+
+# chown needs root: of this user's groups, one stands in for root and one for another owner.
+read -r ROOT_GID OTHER_GID _ <<<"$(id -G | tr ' ' '\n' | grep -vx "$(id -g)" | tr '\n' ' ')"
+# group PATH...: the group of each (of a link itself), if they all have the same
+group() { stat -c %g -- "$@" | sort -u | tr '\n' ' ' | sed 's/ $//'; }
+# the group of all below the two folders
+owners() { find "$H/" "$MORE" -mindepth 1 -printf '%p %G\n' | sort; }
+cache() { # a cache as the container leaves it, all of it "root's", but for others/
+    rm -rf "$DATA" "$MORE"
+    mkdir -p "$H/models--x/blobs" "$H/models--x/snapshots" "$H/others" "$MORE/folder"
+    : > "$H/models--x/blobs/aaa"
+    : > "$H/others/of-root"
+    : > "$MORE/file"
+    : > "$MORE/folder/file"
+    ln -s ../blobs/aaa "$H/models--x/snapshots/a"
+    ln -s ../blobs/gone "$H/models--x/snapshots/dangling"
+    ln -s "$MORE/file" "$H/models--x/snapshots/b"
+    ln -s "$MORE/folder" "$H/models--x/snapshots/c"
+    chgrp -Rh "$ROOT_GID" "$H" "$MORE"
+    chgrp "$OTHER_GID" "$H/others"
+}
+if [ -z "${OTHER_GID:-}" ] || [ "$(id -u)" -eq 0 ]; then
+    echo "  skip owners (needs a normal user with two more groups to stand in for them)"
+else
+    MINE=$(id -g)
+    CMD="sudo find $H -user root -exec chown -h $ME {} +"
+    NOTE="NOTE: root owns files or folders in $H"
+    cache
+    before=$(owners)
+    run pull-voice-models "STUB_ROOT_GID=$ROOT_GID"
+    check "root's entries in the cache: the download goes on" \
+        eval '[ "$RC" -eq 0 ] && logged "hf Systran/faster-whisper-large-v3 cache=$H"'
+    check "...the cache folder is the user's" [ "$(group "$H")" = "$MINE" ]
+    check "...and nothing below it changes owner" [ "$(owners)" = "$before" ]
+    check "...what root owns is named, with the command" eval 'times "$NOTE" "$OUT" 1 && times "  $CMD" "$OUT" 1'
+    cmd=$(sed -n 's/^  \(sudo find .*\)/\1/p' <<<"$OUT")
+    if [ "$cmd" = "$CMD" ]; then   # nothing but the expected command, with the stub sudo
+        # shellcheck disable=SC2086  # the printed command, split into words as a shell would
+        env PATH="$STUB:/usr/bin:/bin" STUB_LOG="$WORK/log" STUB_ROOT_GID="$ROOT_GID" $cmd
+    fi
+    check "the printed command gives the user what root had, links themselves too" eval \
+        '[ "$(group "$H/models--x" "$H/models--x/blobs/aaa" "$H/others/of-root" "$H/models--x/snapshots"/*)" = "$MINE" ]'
+    check "...and nothing else" eval \
+        '[ "$(group "$MORE/file" "$MORE/folder" "$MORE/folder/file")" = "$ROOT_GID" ] && [ "$(group "$H/others")" = "$OTHER_GID" ]'
+    cache
+    chgrp -Rh "$MINE" "$H"
+    chgrp "$ROOT_GID" "$H"
+    run pull-voice-models "STUB_ROOT_GID=$ROOT_GID"
+    check "nothing of root's below the folder: no note" \
+        eval '[ "$RC" -eq 0 ] && hasnt "root owns" && [ "$(group "$H")" = "$MINE" ]'
+    cache
+    chgrp "$OTHER_GID" "$H"
+    run pull-voice-models "STUB_ROOT_GID=$ROOT_GID"
+    check "a cache folder of another owner stays theirs" [ "$(group "$H")" = "$OTHER_GID" ]
+    cache
+    mv "$H" "$MORE/hub"
+    ln -s "$MORE/hub" "$H"
+    before=$(owners; group "$H"; group "$MORE/hub")
+    run pull-voice-models "STUB_ROOT_GID=$ROOT_GID"
+    check "a hub that is a link: nothing changes owner" \
+        eval '[ "$RC" -eq 0 ] && [ "$(owners; group "$H"; group "$MORE/hub")" = "$before" ]'
+    check "...and no command is printed for it" eval 'has "$LINK_NOTE" && hasnt "sudo find"'
+    cache
+    run pull-voice-models "STUB_ROOT_GID=$ROOT_GID" STUB_HF_RC=1
+    check "a failed download: exit 1, and the note again after the error" eval \
+        '[ "$RC" -eq 1 ] && [[ "${OUT#*PermissionError}" == *"$NOTE"*"then run this again:"*"  $CMD"* ]] && times "$NOTE" "$OUT" 2'
+fi
+
+echo "setup-minio-buckets.sh: a login that does not work, a hang"
+cp "$REPO/scripts/setup-minio-buckets.sh" "$COPY/scripts/"
+echo 'MINIO_ROOT_PASSWORD=fake-test-value' > "$COPY/docker/.env"
+M="$WORK/minio-bin"
+mkdir -p "$M"
+# docker: `exec` runs the command here. STUB_HANG=inspect|exec never answers.
+cat > "$M/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "docker $1" >> "$STUB_LOG"
+[ "${STUB_HANG:-}" != "$1" ] || exec /bin/sleep 30
+case "$1" in
+    inspect) echo true ;;
+    exec)
+        shift
+        while [ "$1" = -e ]; do shift 2; done
+        shift
+        exec "$@" ;;
+esac
+EOF
+# mc: the first STUB_LOGIN_FAILS logins fail with STUB_LOGIN_ERROR, worded as the pinned
+# release words them. Every bucket and the 90-day rule are there.
+cat > "$M/mc" <<'EOF'
+#!/usr/bin/env bash
+echo "mc $*" >> "$STUB_LOG"
+case "$1 ${2:-}" in
+    "alias set")
+        cat > /dev/null
+        [ -z "${STUB_LOGIN_SLOW:-}" ] || /bin/sleep "$STUB_LOGIN_SLOW"
+        if (( $(grep -c '^mc alias set' "$STUB_LOG") <= ${STUB_LOGIN_FAILS:-0} )); then
+            echo "mc: <ERROR> Unable to initialize new alias from the provided credentials. $STUB_LOGIN_ERROR" >&2
+            exit 1
+        fi ;;
+    "ilm rule") echo '{"status":"success","config":{"Rules":[{"Expiration":{"Days":90},"ID":"x","Status":"Enabled"}]}}' ;;
+esac
+EOF
+printf '#!/usr/bin/env bash\necho "sleep $*" >> "$STUB_LOG"\n' > "$M/sleep"
+chmod +x "$M"/*
+minio() { run setup-minio-buckets "PATH=$M:/usr/bin:/bin" "$@"; }
+logins() { [ "$(grep -c '^mc alias set' "$WORK/log")" -eq "$1" ]; }
+
+for why in "Server not initialized yet, please try again." \
+    'Get "http://localhost:9000/": dial tcp 127.0.0.1:9000: connect: connection refused.'; do
+    minio STUB_LOGIN_FAILS=99 "STUB_LOGIN_ERROR=$why"
+    check "no login, ${why%% *}...: exit 3, not answering yet" eval '[ "$RC" -eq 3 ] && has "MinIO is not answering yet"'
+    check "...with mc's reason and where to look" eval 'has "$why" && has "docker logs minio"'
+    check "...without blaming the password" hasnt "MINIO_ROOT_PASSWORD"
+    check "...after 5 tries, 2 s apart" eval 'logins 5 && [ "$(grep -cx "sleep 2" "$WORK/log")" -eq 4 ]'
+done
+minio STUB_LOGIN_FAILS=2 "STUB_LOGIN_ERROR=Server not initialized yet, please try again."
+check "MinIO ready at the third try: exit 0" eval '[ "$RC" -eq 0 ] && has "MinIO buckets: OK" && logins 3'
+for why in "The request signature we calculated does not match the signature you provided. Check your key and signing method." \
+    "The Access Key Id you provided does not exist in our records."; do
+    minio STUB_LOGIN_FAILS=99 "STUB_LOGIN_ERROR=$why"
+    check "refused keys (${why%% we*}): exit 3 with the password advice" \
+        eval '[ "$RC" -eq 3 ] && has "$why" && has "Check MINIO_ROOT_PASSWORD"'
+    check "...tried once" logins 1
+done
+minio STUB_LOGIN_FAILS=99 'STUB_LOGIN_ERROR=Invalid secret key `fake-test-value`.'
+check "a password mc calls too short: says so, exit 3" eval '[ "$RC" -eq 3 ] && has "too short" && has "Check MINIO_ROOT_PASSWORD"'
+check "...in the script's own words" hasnt "fake-test-value"
+minio MINIO_ROOT_USER=ab STUB_LOGIN_FAILS=99 'STUB_LOGIN_ERROR=Invalid access key `ab`.'
+check "a user name mc calls too short: says so, exit 3, tried once" \
+    eval '[ "$RC" -eq 3 ] && has "too short" && has "Check MINIO_ROOT_PASSWORD" && logins 1'
+# 5 tries of 0.8 s take longer than the limit of one docker call
+minio STUB_LOGIN_FAILS=99 STUB_LOGIN_SLOW=0.8 DOCKER_CALL_TIMEOUT=3 \
+    "STUB_LOGIN_ERROR=Server not initialized yet, please try again."
+check "logins that fail slowly: still not answering yet, with mc's reason" \
+    eval '[ "$RC" -eq 3 ] && has "MinIO is not answering yet: " && has "not initialized" && logins 5'
+
+minio STUB_HANG=inspect DOCKER_CALL_TIMEOUT=1
+check "a Docker that hangs: exit 1 and says so" eval '[ "$RC" -eq 1 ] && has "Docker does not answer (docker inspect"'
+check "...not that the container is stopped" hasnt "is not running"
+minio STUB_HANG=exec DOCKER_CALL_TIMEOUT=2
+check "a login that hangs: exit 1, MinIO is not answering" eval '[ "$RC" -eq 1 ] && has "MinIO is not answering" && has "docker logs minio"'
+rm "$COPY/docker/.env"
 
 echo "setup-phase08.sh"
 C="$DATA/n8n-credentials/README.md"

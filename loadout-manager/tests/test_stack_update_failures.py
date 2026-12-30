@@ -139,3 +139,27 @@ def test_a_stopped_container_is_listed_with_the_running_ones(stack, monkeypatch)
     r = stack.client.get("/api/stack/images")
     assert r.status_code == 200, r.text
     assert {row["service"] for row in r.json()["images"]} == {"grafana", "n8n"}
+
+
+def test_a_record_file_that_cannot_be_opened_is_a_500_not_nothing_recorded(stack):
+    """A record path that is not a file (an OSError other than not-found) is not "no record"."""
+    stack.record_path.mkdir(parents=True)
+    r = _rollback(stack)
+    assert r.status_code == 500 and "Cannot read the recorded previous images" in r.text
+    assert stack.exec.calls == []
+
+
+def test_a_database_without_the_compose_hash_label_is_not_called_changed(stack):
+    """`docker inspect` prints "<no value>" for a label the container does not have."""
+    stack.exec.on(lambda a: "config-hash" in " ".join(a) and a[-1] == "postgres", lines=["<no value>"])
+    _database_runs(stack)
+    stack.exec.on(lambda a: "--hash" in a and a[-1] == "postgres", lines=["postgres h1"])
+    (note,) = _about(_post_update(stack))
+    assert note.startswith("Note: ") and "could not be checked" in note
+
+
+def test_a_database_whose_pulled_image_id_is_not_read_is_not_called_behind(stack):
+    _database_runs(stack, latest="")
+    stack.exec.on(lambda a: "--hash" in a and a[-1] == "postgres", lines=["postgres h1"])
+    (note,) = _about(_post_update(stack))
+    assert note.startswith("Note: ") and "could not be checked" in note

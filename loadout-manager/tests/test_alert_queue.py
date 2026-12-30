@@ -313,6 +313,26 @@ async def test_a_full_queue_drops_an_end_before_a_start(q):
     assert [m.alerts[0]["labels"]["gpu"] for m in q.queue.waiting("webhook")][:2] == ["on", "1"]
 
 
+async def test_a_full_queue_counts_a_message_with_a_firing_alert_as_a_start(q):
+    q.queue.load()
+    q.queue.add("webhook", _payload(_alert(gpu="first")))
+    q.queue.add("webhook", _payload(_alert(gpu="mixed", status="resolved"), _alert(gpu="on")))
+    for n in range(q.queue.MAX_WAITING - 1):
+        q.queue.add("webhook", _payload(_alert(gpu=str(n))))
+    assert [m.alerts[0]["labels"]["gpu"] for m in q.queue.waiting("webhook")][:2] == ["mixed", "0"]
+
+
+async def test_an_unexpected_error_writing_the_file_does_not_stop_the_message(q, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise RuntimeError("not an OSError")
+    monkeypatch.setattr(q.queue.state_files, "replace_durably", broken)
+    _down(q, 0)
+    q.mod.schedule(_payload(_alert()))
+    await _finish(q)
+    assert len(q.sent) == 1 and "Could not write the waiting alert messages" in caplog.text
+    assert "(RuntimeError)" in caplog.text and "not an OSError" not in caplog.text
+
+
 async def test_a_full_disk_does_not_stop_the_message(q, monkeypatch, caplog):
     def full(*args, **kwargs):
         raise OSError(28, "No space left on device")
@@ -491,6 +511,20 @@ async def test_a_mail_is_not_sent_after_its_time(notify, monkeypatch):  # noqa: 
             if thread.name == "alert-mail-limit":
                 thread.join()
     monkeypatch.setattr(notify.mod.smtplib.SMTP, "starttls", slow)
+    result = await notify.mod.deliver(_payload(_alert()), attempts=1)
+    assert result["email"]["error"] == "TimeoutError" and notify.net.smtp[0]["messages"] == []
+
+
+async def test_a_mail_whose_login_outlasts_the_limit_is_not_sent(notify, monkeypatch):  # noqa: F811
+    """The real _cut_off, with no connection to end: the limit alone stops the mail."""
+    _email_env(monkeypatch, ALERT_SMTP_USER="me@example.org", ALERT_SMTP_PASSWORD="pw")
+    monkeypatch.setattr(notify.mod, "ATTEMPT_LIMIT_S", 0.05)
+    real = notify.mod.smtplib.SMTP.login
+
+    def slow(self, user, password):
+        real(self, user, password)
+        time.sleep(0.5)
+    monkeypatch.setattr(notify.mod.smtplib.SMTP, "login", slow)
     result = await notify.mod.deliver(_payload(_alert()), attempts=1)
     assert result["email"]["error"] == "TimeoutError" and notify.net.smtp[0]["messages"] == []
 
@@ -725,6 +759,13 @@ async def test_an_empty_file_holds_nothing(q, text):
     assert q.queue._loaded and q.queue.waiting("webhook") == []
 
 
+async def test_a_file_of_blanks_is_not_kept_as_damaged(q, caplog):
+    path = q.queue.ALERT_QUEUE_PATH
+    path.write_text(" \n")
+    assert q.queue.load()
+    assert list(path.parent.glob(path.name + ".*")) == [] and "damaged" not in caplog.text
+
+
 async def test_a_file_that_cannot_be_read_is_not_written_over(q, monkeypatch, caplog):
     """The alerts with newer news are taken out of it once it can be read."""
     path = q.queue.ALERT_QUEUE_PATH
@@ -763,6 +804,15 @@ async def test_an_alert_without_a_fingerprint_is_known_by_its_labels(q):
     q.queue.add("webhook", _payload(alert(gpu="0"), alert(gpu="1")))
     q.queue.supersede(_payload(alert(gpu="1", status="resolved")))
     assert [a["labels"]["gpu"] for a in q.queue.waiting("webhook")[0].alerts] == ["0"]
+
+
+async def test_an_alert_without_a_fingerprint_is_known_by_its_labels_in_any_order(q):
+    start = {**_alert(), "fingerprint": ""}
+    end = {**start, "status": "resolved", "labels": dict(reversed(start["labels"].items()))}
+    q.queue.load()
+    q.queue.add("webhook", _payload(start))
+    q.queue.supersede(_payload(end))
+    assert q.queue.waiting("webhook") == []
 
 
 async def test_the_real_pause_ends_with_the_time_or_a_new_message(notify):  # noqa: F811
