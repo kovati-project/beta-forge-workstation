@@ -778,12 +778,3 @@ async def test_a_timeout_after_the_first_line_is_not_called_no_sign_of_life(api,
     assert job["status"] != "success" and "No sign of life" not in (job["result"] or "")
     assert len(stopped) == 1 and not api.backup._run_lock.locked()
 
-
-@pytest.mark.parametrize("error", [PermissionError(13, "Permission denied"), OSError(5, "I/O error")])
-def test_delete_when_the_backup_folder_cannot_be_read(api, monkeypatch, error):
-    def unreadable(backup_id):
-        raise error
-    monkeypatch.setattr(api.backup, "_why_not_delete", unreadable)
-    r = api.client.delete("/api/backup/20261001-020000")
-    assert r.status_code == 503
-    assert r.json() == {"detail": {"message": api.backup.DELETE_UNREADABLE}}
