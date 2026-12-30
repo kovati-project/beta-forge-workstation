@@ -21,14 +21,17 @@ import time
 import wave
 from typing import Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, File, UploadFile
+from fastapi import APIRouter, HTTPException, File, Request, UploadFile
 from fastapi.responses import Response
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 import httpx
 import os
 
 from . import limits
 from .env_number import env_number
+from .errors import DISK_FULL_ADVICE, disk_full
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +237,14 @@ async def get_voice_status():
 MAX_UPLOAD_BYTES = int(env_number("VOICE_MAX_UPLOAD_MB", 25, minimum=0.001,
                                   maximum=1_000_000) * 1024 * 1024)
 _READ_CHUNK = 1024 * 1024
+# Room in the request body for the form around the audio: the boundaries, the
+# part headers and the file name.
+_FORM_OVERHEAD = 64 * 1024
+
+
+def _too_large(limit: int) -> HTTPException:
+    return HTTPException(status_code=413, detail=(
+        f"Audio file too large (limit {limit / (1024 * 1024):g} MB)"))
 
 
 async def _read_capped(file: UploadFile, limit: int) -> bytes:
@@ -246,11 +257,55 @@ async def _read_capped(file: UploadFile, limit: int) -> bytes:
             return bytes(buf)
         buf += chunk
         if len(buf) > limit:
-            raise HTTPException(status_code=413, detail=(
-                f"Audio file too large (limit {limit // (1024 * 1024)} MB)"))
+            raise _too_large(limit)
 
 
-@router.post("/voice/transcribe")
+class _UploadSizeRoute(APIRoute):
+    """Checks the upload size while receiving. The form is read, and its file
+    stored in a temp file, before the route runs, so the route's own check
+    (_read_capped) comes too late to keep an oversized upload from being
+    stored. Here a Content-Length over the limit is refused before the body is
+    read, and a body that passes the limit is cut off there: what came past it
+    is never handed to the form parser. The parser removes its partial temp
+    file when reading stops.
+
+    A temp disk that fills while the form is stored is reported as such, not
+    as the framework's "There was an error parsing the body" (400)."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def checked(request: Request) -> Response:
+            limit = MAX_UPLOAD_BYTES
+            body_limit = limit + _FORM_OVERHEAD
+            length = request.headers.get("content-length", "")
+            if length.isdigit() and int(length) > body_limit:
+                raise _too_large(limit)
+            received = 0
+            receive = request.receive
+
+            async def counted():
+                nonlocal received
+                message = await receive()
+                if message["type"] == "http.request":
+                    received += len(message.get("body", b""))
+                    if received > body_limit:
+                        raise _too_large(limit)
+                return message
+
+            try:
+                return await handler(Request(request.scope, counted))
+            except StarletteHTTPException as e:
+                # The framework's 400 for a form it could not store keeps the
+                # write error as its cause.
+                if e.status_code == 400 and disk_full(e.__cause__):
+                    raise HTTPException(status_code=507, detail=(
+                        f"The audio upload could not be stored. {DISK_FULL_ADVICE}")) from e
+                raise
+
+        return checked
+
+
 async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
@@ -274,6 +329,10 @@ async def transcribe_audio(file: UploadFile = File(...)):
     result = _json_object("Whisper", resp)
     record_transcription(True)
     return result
+
+
+router.add_api_route("/voice/transcribe", transcribe_audio, methods=["POST"],
+                     route_class_override=_UploadSizeRoute)
 
 
 def _too_long(length: int, limit: int) -> HTTPException:
