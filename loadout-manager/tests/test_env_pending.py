@@ -913,6 +913,8 @@ LAUNCHES = {
         (1, "a thread in this process that closes a mail connection after a time limit"),
     ("api/notify.py", "_in_a_thread", "threading.Thread(target=run, name='alert-mail').start"):
         (1, "a thread in this process that sends one alert mail"),
+    ("main.py", "_start_job_watch", "job_watch.start"):
+        (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_container_watch", "container_watch.start"):
         (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),

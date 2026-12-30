@@ -45,7 +45,8 @@ export function isSwitchedOn(status) {
   return SWITCHED_ON.has(status);
 }
 
-const WITH_DETAIL = new Set(['degraded', 'crash_loop']);
+// stopped, error: a training job that has ended, and how; other services have no detail then.
+const WITH_DETAIL = new Set(['degraded', 'crash_loop', 'stopped', 'error']);
 
 /** Why a service is degraded or in a crash loop, from /api/services'
  *  status_detail: a functional probe turned "running" into "degraded" (#246,
