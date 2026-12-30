@@ -329,6 +329,13 @@ def test_prometheus_unreachable(prom, path):
     assert "unreachable" in _unavailable(r)
 
 
+def test_no_http_client_is_a_503(prom, monkeypatch):
+    def broken(**_kwargs):
+        raise ValueError("bad proxy address")
+    monkeypatch.setattr(httpx, "AsyncClient", broken)
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus query failed (ValueError)"
+
+
 def test_prometheus_timeout(prom):
     prom.fail = httpx.ReadTimeout("slow")
     assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history"))

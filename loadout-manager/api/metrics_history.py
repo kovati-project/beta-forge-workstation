@@ -9,10 +9,11 @@ caller input reaches PromQL) and returns one line per GPU / mount point.
 
 * The range is one of RANGES and the step is fixed per range, so a series is at
   most 289 points however Prometheus is configured.
-* Every upstream call has a timeout. When Prometheus cannot be reached, answers
-  with an error, or has no data, the response is 503 {"detail": {"message": ...}}
-  (until #289 it was 200 {"available": false, "reason": ...}). Nothing is filled
-  in or made up.
+* Every upstream call has a timeout. When no metric has data (Prometheus cannot be
+  reached, answers with errors, or has none), the response is 503
+  {"detail": {"message": ...}} (until #289 it was 200 {"available": false,
+  "reason": ...}). When only some queries fail, those metrics carry `error`.
+  Nothing is filled in or made up.
 * Because the data comes from Prometheus (dcgm-exporter every 5 s, 90 days of
   retention, docker/compose.monitoring.yml), history exists for times when the
   Monitor page was closed and survives a loadout-manager restart.
@@ -53,7 +54,7 @@ RANGES: Dict[str, Tuple[int, int]] = {
 }
 RangeName = Literal["1h", "4h", "8h", "12h", "24h"]
 
-# Per-query timeout (connect + read), and a ceiling for one whole request.
+# Both per query: the connect and each read, and a ceiling for all of it.
 QUERY_TIMEOUT_S = 5.0
 REQUEST_TIMEOUT_S = 10.0
 # Never relay more series than this per metric. The chart has four line colours
@@ -229,7 +230,12 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
     span, step = RANGES[range_name]
     end = int(_now())
     start = end - span
-    async with httpx.AsyncClient(timeout=QUERY_TIMEOUT_S) as client:
+    try:
+        client = httpx.AsyncClient(timeout=QUERY_TIMEOUT_S)
+    except Exception as e:   # e.g. a malformed proxy variable
+        logger.warning("%s history: no HTTP client: %s", what, type(e).__name__)
+        raise unavailable(f"Prometheus query failed ({type(e).__name__})")
+    async with client:
         answers = await asyncio.gather(*(_answer(client, spec, start, end, step, what)
                                          for spec in metrics.values()))
     if not any(a["series"] for a in answers):

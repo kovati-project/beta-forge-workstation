@@ -1,6 +1,6 @@
 // The history graphs when something is missing: a failed refresh, one failed query,
 // a series that stopped, and more series than there are line colours.
-import { act, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fakePollTimers, renderPage, settle } from './helpers.jsx';
 import * as d from '../../tools/mock-api/data.js';
@@ -18,15 +18,24 @@ describe('a refresh that fails', () => {
   // Counts the GPU requests; `state.down` makes them fail.
   const monitor = async () => {
     fakePollTimers();
-    const state = { down: false, asked: 0, answer: () => d.gpuHistory('1h', Date.now()) };
+    const state = {
+      down: false, asked: 0, answer: () => d.gpuHistory('1h', Date.now()), host: () => d.systemHistory('1h', Date.now()),
+    };
     const { container, api } = await renderPage('/monitor', { overrides: {
       'GET /api/metrics/gpu/history': () => {
         state.asked += 1;
         return state.down ? { available: false, reason: 'Prometheus is unreachable (ConnectError)' } : state.answer();
       },
+      'GET /api/metrics/system/history': () => state.host(),
     } });
     const group = container.querySelector('.rh-group');
-    return { state, api, group, graphs: () => group.querySelectorAll('.hc-svg').length };
+    const said = () => [...container.querySelectorAll('.rh [role="status"], .rh [role="alert"]')]
+      .map((el) => el.textContent).filter(Boolean);
+    return { state, api, container, group, said, graphs: () => group.querySelectorAll('.hc-svg').length };
+  };
+  const failing = (body, ...keys) => {
+    keys.forEach((k) => Object.assign(body.metrics[k], { series: {}, error: 'Prometheus timed out' }));
+    return body;
   };
 
   it('keeps the graphs, says so, and tries again after 10 seconds', async () => {
@@ -40,6 +49,7 @@ describe('a refresh that fails', () => {
     expect(group.textContent).toContain('Prometheus is unreachable');
     expect(group.textContent).toContain(`The graphs show the last answer, from ${shownAt}.`);
     expect(group.querySelector('.hc-svg').getAttribute('aria-label')).not.toMatch(/ now /);
+    expect(group.querySelector('.hc-legend-value').textContent).toContain(`(${shownAt})`);
     state.down = false;
     await later(api, 10000);
     expect(graphs()).toBe(4);
@@ -76,11 +86,7 @@ describe('a refresh that fails', () => {
 
   it('is tried again early too when only one query failed', async () => {
     const { state, api, group, graphs } = await monitor();
-    state.answer = () => {
-      const body = d.gpuHistory('1h', Date.now());
-      Object.assign(body.metrics.temperature, { series: {}, error: 'Prometheus timed out' });
-      return body;
-    };
+    state.answer = () => failing(d.gpuHistory('1h', Date.now()), 'temperature');
     await later(api, 60000);
     expect(graphs()).toBe(3);
     expect(group.querySelector('.hc-empty').textContent).toBe('Could not be read: Prometheus timed out');
@@ -88,6 +94,62 @@ describe('a refresh that fails', () => {
     state.answer = () => d.gpuHistory('1h', Date.now());
     await later(api, 10000);
     expect(graphs()).toBe(4);
+  });
+
+  it('names the graphs that failed, once, in a region that was there before', async () => {
+    const { state, api, group, said } = await monitor();
+    const regions = [...group.querySelectorAll('[role="status"]')];
+    expect(said()).toEqual([]);
+    state.answer = () => failing(d.gpuHistory('1h', Date.now()), 'temperature', 'power');
+    await later(api, 60000);
+    expect(said()).toEqual(['GPU history could not be read for: '
+      + 'GPU temperature (Prometheus timed out), GPU power draw (Prometheus timed out)']);
+    expect([...group.querySelectorAll('[role="status"]')]).toEqual(regions);
+    state.answer = () => d.gpuHistory('1h', Date.now());
+    await later(api, 10000);
+    expect(said()).toEqual([]);
+  });
+
+  it('names them after another range was picked too', async () => {
+    const { state, api, container, said } = await monitor();
+    state.answer = () => failing(d.gpuHistory('4h', Date.now()), 'temperature');
+    fireEvent.click([...container.querySelectorAll('.rh-range-btn')].find((b) => b.textContent === '4h'));
+    await later(api, 100);
+    expect(said()).toEqual(['GPU history could not be read for: GPU temperature (Prometheus timed out)']);
+  });
+
+  it('is tried again early in a group that always lacks a graph', async () => {
+    const { state, api, said } = await monitor();
+    const lacking = () => failing(d.systemHistory('1h', Date.now()), 'storage');
+    state.host = lacking;
+    await later(api, 60000);
+    await later(api, 10000);
+    state.down = true;
+    state.host = () => ({ available: false, reason: 'Prometheus is unreachable (ConnectError)' });
+    await later(api, 50000);
+    state.down = false;
+    state.host = lacking;
+    await later(api, 10000);
+    expect(said()).toEqual(['Host history could not be read for: Storage used (Prometheus timed out)']);
+  });
+
+  it('is not tried again early once another range was picked or the page is left', async () => {
+    const { state, api, container } = await monitor();
+    state.down = true;
+    await later(api, 60000);
+    fireEvent.click([...container.querySelectorAll('.rh-range-btn')].find((b) => b.textContent === '4h'));
+    await later(api, 100);
+    let before = state.asked;
+    await later(api, 15000);
+    expect(state.asked).toBe(before);
+    state.down = false;
+    await later(api, 45000);
+    state.down = true;
+    await later(api, 60000);
+    before = state.asked;
+    cleanup();
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+    expect(state.asked).toBe(before);
   });
 });
 

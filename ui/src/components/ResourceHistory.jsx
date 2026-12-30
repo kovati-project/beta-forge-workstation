@@ -8,8 +8,8 @@ import { useSeen } from '../hooks/useSeen';
 import './ResourceHistory.css';
 
 const REFRESH_MS = 60000;
-// A refresh that failed after a good one is tried again once this soon: a Prometheus
-// that restarts is back within seconds.
+// A refresh that went worse than the one before is tried again once this soon: a
+// Prometheus that restarts is back within seconds.
 const RETRY_MS = 10000;
 // How long graphs stay while the refreshes fail.
 const KEEP_MS = 10 * 60000;
@@ -31,6 +31,14 @@ const systemLabel = (k) => (k === 'host' ? 'Host' : k);
 
 const isDownData = (data) => !data || data.available === false;
 const hasFailedMetric = (data) => Object.values(data.metrics || {}).some((m) => m.error);
+// How much of an answer is missing: nothing, single graphs, everything.
+const COMPLETE = 0;
+const PARTIAL = 1;
+const DOWN = 2;
+const missing = (data) => {
+  if (isDownData(data)) return DOWN;
+  return hasFailedMetric(data) ? PARTIAL : COMPLETE;
+};
 
 // Loads one history endpoint for `range` and refreshes it every minute. The result
 // is stored with the range it answers, so a stale answer is never shown for the
@@ -60,7 +68,7 @@ function useHistory(load, range, picked, held = false) {
     let cancelled = false;
     let sent = 0;
     let taken = 0;
-    let good = false;
+    let before = DOWN; // a first answer that fails is not tried again early
     let retry = null;
     const run = async () => {
       const request = ++sent;
@@ -70,11 +78,11 @@ function useHistory(load, range, picked, held = false) {
       // The first answer is what the pick got, also when a refresh brings it.
       const byPick = picked && taken === 0;
       taken = request;
-      const down = isDownData(data);
-      const trouble = down || hasFailedMetric(data);
+      const level = missing(data);
+      const down = level === DOWN;
       clearTimeout(retry);
-      if (trouble && good) retry = setTimeout(run, RETRY_MS);
-      good = !trouble;
+      if (level > before) retry = setTimeout(run, RETRY_MS);
+      before = level;
       const now = Date.now();
       const unraised = heldRef.current;
       setResult((prev) => {
@@ -120,6 +128,10 @@ function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeC
   // After a pick it is an alert; found by a refresh, it goes in the status region.
   const alert = down && state.asked && !quiet && !nowCovered;
   const polled = news && !alert;
+  // Single graphs that failed: each says so in its place, this names them for a screen
+  // reader. Also after a pick in the status region: the other graphs did arrive.
+  const failed = data && !down ? charts.filter((c) => data.metrics?.[c.key]?.error) : [];
+  const partNews = useSeen((!loading && !down && !failed.length) || rangeChanged) && failed.length > 0;
   const notice = down && (
     <Unavailable
       key={alert ? 'alert' : 'plain'}
@@ -133,6 +145,10 @@ function ChartGroup({ heading, state, charts, floors, labelFor, colorFor, rangeC
       <div className="rh-group-heading">{heading}</div>
       <LiveStatus>{polled && notice}</LiveStatus>
       {!polled && notice}
+      <LiveStatus className="visually-hidden">
+        {partNews && `${heading} history could not be read for: ${
+          failed.map((c) => `${c.title} (${data.metrics[c.key].error})`).join(', ')}`}
+      </LiveStatus>
       {loading && <div className="rh-loading">Loading history...</div>}
       {down && data && (
         <div className="rh-note">

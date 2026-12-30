@@ -81,7 +81,7 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     return (
       <div className="hc">
         {header}
-        <div className="hc-empty" role="status">
+        <div className="hc-empty">
           {metric?.error ? `Could not be read: ${metric.error}` : 'No data for this window'}
         </div>
       </div>
@@ -164,7 +164,7 @@ export function HistoryChart({ title, metric, start, end, step, labelFor, floor 
     const value = formatValue(point[1], unit);
     const at = formatTime(point[0], withDate);
     if (end - point[0] > step * STALE_STEPS) return { legend: `— (last ${at})`, words: `no data since ${at}` };
-    return { legend: value, words: old ? `${value} at ${at}` : `now ${value}` };
+    return old ? { legend: `${value} (${at})`, words: `${value} at ${at}` } : { legend: value, words: `now ${value}` };
   };
 
   const summary = `${title}: ${keys.map((k) => `${labelFor(k)} ${latest(k).words}`).join(', ')}`;
