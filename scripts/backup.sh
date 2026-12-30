@@ -14,7 +14,10 @@
 #                 state): a renamed or deleted volume must not make the nightly
 #                 run look green with that data missing. If the service was
 #                 never created on this host, there is nothing to back up and
-#                 the source is SKIPPED, with that reason. Leftover copies of
+#                 the source is SKIPPED, with that reason. The SQL dumps of
+#                 postgres and authentik-postgres are judged the same way: a
+#                 container that exists but is not running is a failure.
+#                 Leftover copies of
 #                 label-studio-data (none mounted) and of invokeai-db are not
 #                 guessed between: each is archived as <name>.<volume>.tar.gz
 #                 and listed under "## Volume copies" in the manifest.
@@ -1007,15 +1010,33 @@ backup_checkpoints() {
 
 # Consistent logical dump of a running PostgreSQL container. A file-level copy
 # of a live data directory is not guaranteed to be restorable on its own.
+# Judged like a volume (backup_volume): a container that exists but is not running, or
+# that docker cannot say anything about, is a FAILURE, so a run without this dump never
+# removes older backups. One that was never created is SKIPPED, and so is any that is not
+# running when the fourth argument is "optional" (Dify, which is not always deployed).
 backup_postgres() {
     local container=$1
     local pguser=$2
     local name=$3
+    local kind=${4:-core}
     local file="$BACKUP_DIR/${name}.sql.gz"
+    local deployed=0
 
     if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null || true)" != "true" ]; then
-        log_warn "Container not running: $container (skipping SQL dump)"
-        SKIPPED+=("SKIPPED $name: container $container not running")
+        container_exists_any "$container" || deployed=$?
+        if [ "$deployed" -eq 1 ]; then
+            log_warn "No container '$container' exists: $name was never deployed on this host (skipping SQL dump)"
+            SKIPPED+=("SKIPPED $name: container $container never created (service not deployed)")
+        elif [ "$kind" = "optional" ]; then
+            log_warn "Container not running: $container (skipping SQL dump)"
+            SKIPPED+=("SKIPPED $name: container $container not running")
+        elif [ "$deployed" -eq 2 ]; then
+            log_error "docker could not say whether '$container' is running, so there is no SQL dump of it ($name marked FAILED)"
+            FAILED+=("$name")
+        else
+            log_error "Container '$container' exists but is not running, so there is no SQL dump of it ($name marked FAILED). Start it and run the backup again: docker start $container"
+            FAILED+=("$name")
+        fi
         return 0
     fi
 
@@ -1147,7 +1168,7 @@ if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ]; then
         # dify_plugin database that the dump below covers (pg_dumpall).
         backup_volume "dify-plugin-storage" "dify-plugin-storage" optional
         backup_postgres "postgres" "admin" "postgres-dump"
-        backup_postgres "dify-db" "dify" "dify-db-dump"
+        backup_postgres "dify-db" "dify" "dify-db-dump" optional
         backup_postgres "authentik-postgres" "authentik" "authentik-db-dump"
 
         # Observability data (can be regenerated but useful). The Prometheus
