@@ -1247,4 +1247,12 @@ async def stream_logs(name: str, request: Request, tail: Optional[int] = None):
             else:
                 _release_log_stream()
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    class Closing(StreamingResponse):
+        # ended while a send waits, the generator is left suspended: close it now
+        async def __call__(self, scope, receive, send):
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                await self.body_iterator.aclose()
+
+    return Closing(event_generator(), media_type="text/event-stream")
