@@ -361,6 +361,35 @@ if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     fi
 fi
 
+# The code that makes this run, for the manifest: a restore checks out the same
+# (docs/runbooks/restore-new-machine.md). Only reads. The timer runs as root on a
+# checkout of another user, which git refuses without safe.directory (given for these
+# calls only); --no-optional-locks: else 'status' can write a root-owned index.
+# What cannot be said is "unknown", and the backup goes on.
+COMMIT=unknown
+CHANGED=unknown     # do tracked files differ from COMMIT: yes, no or unknown
+APPLIED=""          # what update.sh last applied, when that is not COMMIT
+read_commit() {
+    local root head status state=${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit} applied=""
+    root=$(cd "$REPO_ROOT" && pwd -P) || return 0    # git compares the real path
+    git_here() {
+        timeout 60 git -c safe.directory="$root" -c core.fsmonitor=false --no-optional-locks \
+            -C "$root" "$@" 2>/dev/null
+    }
+    # without its own .git, git would answer for a repository further up
+    if [ -e "$root/.git" ] && head=$(git_here rev-parse --verify HEAD); then
+        COMMIT=$head
+        if status=$(git_here status --porcelain --untracked-files=no); then
+            if [ -n "$status" ]; then CHANGED=yes; else CHANGED=no; fi
+        fi
+    fi
+    if [ -f "$state" ] && [ -r "$state" ]; then
+        read -r applied < "$state" || true
+    fi
+    if [[ "$applied" =~ ^[0-9a-f]{40,64}$ && "$applied" != "$COMMIT" ]]; then APPLIED=$applied; fi
+}
+read_commit
+
 # MANIFEST.txt is what the loadout-manager API reads to tell a good run from a
 # bad one: no manifest = "incomplete", a "## FAILED" section (one name per
 # line) = "fail". It is written on every exit path past this point.
@@ -371,6 +400,9 @@ manifest_body() {
         echo "# Backup Manifest"
         echo "Date: $(date)"
         echo "Mode: $BACKUP_MODE"
+        echo "Commit: $COMMIT"
+        echo "Tracked files changed: $CHANGED"
+        if [ -n "$APPLIED" ]; then echo "Last applied commit: $APPLIED"; fi
         echo ""
         echo "## Files"
         # Said aloud, because `set -e` is off in the $(...) this runs in

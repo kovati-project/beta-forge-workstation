@@ -132,8 +132,20 @@ Only when every run says `copied`: `umount /mnt/usb` and wait until it returns, 
 
 ### Note the commit the old host ran
 
-**A run does not record which version of the code made it.** Find out now, and write the
-commit down for step 2.
+Find out now, and write the commit down for step 2. A run records it. In the run's folder:
+
+```bash
+# root shell. Replace the run name
+grep -E '^(Commit|Tracked files changed|Last applied commit):' /mnt/usb/backups/YYYYMMDD-HHMMSS/MANIFEST.txt
+```
+
+Take `Last applied commit` (what `update.sh` last put into service) if there is such a line, else
+`Commit` (the checkout). `Tracked files changed: yes` means that the checkout also had edits that
+are in no commit: your restored code will lack them. Then go on with step 2.
+
+No output (the run was made by an older `backup.sh`), or `Commit: unknown` and no
+`Last applied commit` (no `git` or no checkout where the backup ran, as with a backup started
+from the UI)? Then:
 
 - If you wrote it down somewhere off the lost machine (for example before an update), use that.
 - If the old disk is readable, ask it, while it is still mounted at `/mnt/old`:

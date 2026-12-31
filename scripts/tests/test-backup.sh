@@ -2700,6 +2700,98 @@ STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "names the timer and how to see its time" grep -q "^Nightly runs: .*list-timers ai-workstation-backup.timer" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
+# the manifest's lines on the code that made the run
+code_lines() { grep -E '^(Commit|Tracked files changed|Last applied commit):' "$RUN/MANIFEST.txt"; }
+# commit_run [VAR=value...]: a configs run of the case's repo, by a git that sees it as
+# another user's (as root's timer does) and has no config that would allow that
+commit_run() {
+    stamp
+    (
+        export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/case$N/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        BACKUP_SH="${BACKUP_SH:-$REPO/scripts/backup.sh}"
+        local a
+        for a in "$@"; do export "${a?}"; done
+        run_backup configs
+        declare -p RC RUN OUT | sed "s/^declare /declare -g /" > "$WORK/case$N/res"
+    )
+    # shellcheck disable=SC1090,SC1091
+    source "$WORK/case$N/res"
+}
+git_repo() { # make_repo as a checkout with one commit; sets HEAD_SHA
+    make_repo
+    printf 'docker/.env\nscripts/.last-applied-commit\n' > "$REPO/.gitignore"
+    git -C "$REPO" init -q
+    git -C "$REPO" add -A
+    git -C "$REPO" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m one
+    HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+}
+
+echo "backup.sh: the manifest records the commit of a checkout that belongs to another user"
+new_env
+git_repo
+check "(git alone refuses that checkout)" \
+    bash -c '! GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$1" rev-parse HEAD >/dev/null 2>&1' _ "$REPO"
+touch -d '2020-01-01 00:00:00' "$REPO/configs/a.yml"    # makes 'status' want to refresh the index
+index=$(stat -c '%i %y' "$REPO/.git/index")
+commit_run
+check "exits 0" [ "$RC" -eq 0 ]
+check "records it, unchanged" [ "$(code_lines)" = "Commit: $HEAD_SHA"$'\n'"Tracked files changed: no" ]
+check "does not rewrite the index" [ "$(stat -c '%i %y' "$REPO/.git/index")" = "$index" ]
+check "changes no git config" [ ! -s "$WORK/case$N/gitconfig" ]
+
+echo "backup.sh: a changed tracked file -> yes, without its name; an untracked one -> no"
+echo untracked > "$REPO/notes-untracked"
+commit_run
+check "an untracked file is no change" grep -qx "Tracked files changed: no" "$RUN/MANIFEST.txt"
+echo "x: 2" > "$REPO/configs/a.yml"
+sleep 1; commit_run
+check "a changed one is" grep -qx "Tracked files changed: yes" "$RUN/MANIFEST.txt"
+check "and no file is named" bash -c '! grep -qE "a\.yml|notes-untracked" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a checkout reached through a link"
+new_env
+git_repo
+ln -s "$REPO" "$WORK/case$N/link"
+commit_run BACKUP_SH="$WORK/case$N/link/scripts/backup.sh"
+check "records the commit" grep -qx "Commit: $HEAD_SHA" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: what update.sh last applied is recorded when it differs"
+new_env
+git_repo
+applied=0123456789abcdef0123456789abcdef01234567
+echo "$HEAD_SHA" > "$REPO/scripts/.last-applied-commit"
+commit_run
+check "not when it is the checkout's commit" bash -c '! grep -q "^Last applied" "$1"' _ "$RUN/MANIFEST.txt"
+echo "$applied" > "$REPO/scripts/.last-applied-commit"
+sleep 1; commit_run
+check "when it is another" grep -qx "Last applied commit: $applied" "$RUN/MANIFEST.txt"
+echo "not a commit" > "$REPO/scripts/.last-applied-commit"
+sleep 1; commit_run
+check "not when the file holds something else" bash -c '! grep -q "^Last applied" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: git fails or is missing -> unknown, and the backup goes on"
+new_env
+git_repo
+echo "$applied" > "$REPO/scripts/.last-applied-commit"
+mkdir -p "$WORK/case$N/nogit"
+printf '#!/bin/sh\nexit 127\n' > "$WORK/case$N/nogit/git"
+chmod +x "$WORK/case$N/nogit/git"
+# shellcheck disable=SC2031  # PATH as this shell has it
+commit_run PATH="$WORK/case$N/nogit:$PATH"
+check "exits 0" [ "$RC" -eq 0 ]
+check "says unknown, and still gives the record" \
+    [ "$(code_lines)" = "Commit: unknown"$'\n'"Tracked files changed: unknown"$'\n'"Last applied commit: $applied" ]
+
+echo "backup.sh: not a checkout, inside another repository -> unknown"
+new_env
+make_repo
+git -C "$WORK/case$N" init -q
+git -C "$WORK/case$N" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m outer
+commit_run GIT_TEST_ASSUME_DIFFERENT_OWNER=0
+check "exits 0" [ "$RC" -eq 0 ]
+check "does not take that one's commit" [ "$(code_lines)" = "Commit: unknown"$'\n'"Tracked files changed: unknown" ]
+
 echo "== the .env copy the restore steps save is ignored by git"
 # The repo is public: a saved copy of docker/.env must never be committable.
 saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
