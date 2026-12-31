@@ -19,6 +19,9 @@
 #     through sudo too (see find_operator).
 #   * Idempotent: rules that already exist in `ufw status` are skipped, and the
 #     after.rules block is replaced in place, never duplicated.
+#   * Checks before changing anything: rules that come before the SSH allow,
+#     overlap with the Docker subnets, free space and whole rule files.
+#   * "Done" only after the loaded rules match the request.
 #
 # WHAT IT CONFIGURES
 #   1. SSH allow rules from each management CIDR (port auto-detected, default 22)
@@ -158,6 +161,7 @@ SSHD_CONFIG="${SSHD_CONFIG:-/etc/ssh/sshd_config}"
 UFW_PROC_DIR="${UFW_PROC_DIR:-/proc}"             # process tree, to find your SSH session
 UFW_MGMT_CIDRS="${UFW_MGMT_CIDRS:-}"              # comma/space separated
 UFW_DOCKER_SUBNETS="${UFW_DOCKER_SUBNETS:-172.16.0.0/12}"
+UFW_DEFAULT_FILE="${UFW_DEFAULT_FILE:-/etc/default/ufw}"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UFW_COMPOSE_DIR="${UFW_COMPOSE_DIR:-$REPO_ROOT/docker}"                       # --check reads compose.*.yml here
 UFW_CADDYFILE="${UFW_CADDYFILE:-$REPO_ROOT/configs/caddy/Caddyfile.security}" # --check: which services Caddy fronts
@@ -176,6 +180,12 @@ DO_CHECK=0
 DOCKER_USER=0
 DOCKER_SUBNETS_ON=1
 ALLOW_CLIENT_OUTSIDE=0
+ALLOW_SUBNET_OVERLAP=0
+REMOVE_LEFTOVERS=0
+RULES=(); RULES_READ=0
+LEFTOVERS=(); OPEN_RULES=()
+HOST_NETS=()
+SAVED_FILES=()
 CLI_CIDRS=()
 CLI_SSH_PORTS=()
 MGMT_CIDRS=()
@@ -226,7 +236,11 @@ Modes:
   --apply                  make the changes (root/sudo required)
   --status                 read-only report of firewall / Docker-integration state
   --check                  read-only audit: UFW active + default policy, expected
-                           allow rules present (needs a CIDR), and every port
+                           allow rules present (needs a CIDR), earlier deny or
+                           limit rules before the SSH allow, overlap with the
+                           Docker subnets, leftover rules and rules open to
+                           everyone, ufw's rule files, the Docker
+                           filter in after.rules and in the kernel, and every port
                            published in docker/compose.*.yml classified against
                            PORT_TABLE (unknown / internal-only / also fronted by
                            Caddy). Exit 1 on findings, 3 when nothing was found
@@ -247,6 +261,13 @@ Options:
                            ports (default: allow, so container-to-host-IP
                            traffic keeps working); subnets from
                            UFW_DOCKER_SUBNETS, default 172.16.0.0/12
+  --remove-leftovers       with --apply: delete the rules this script added
+                           earlier (comment "beta-ws: ...") that this request
+                           does not ask for; without it they are only reported.
+                           Rules of others are never deleted
+  --allow-subnet-overlap   proceed although a management network or one of this
+                           host's networks overlaps a Docker subnet (everyone
+                           in the overlap may reach every port)
   --allow-client-outside-mgmt
                            proceed with --apply even though the SSH client you
                            are connected from is not inside any management CIDR
@@ -255,6 +276,11 @@ Options:
                            (tmux, screen, a VS Code terminal, ...) it refuses if
                            ANY established SSH peer is outside; this flag
                            overrides that too.
+
+--apply stops before changing anything when a deny, reject or limit rule comes
+before the SSH allow for your network, when a management or host network overlaps
+the Docker subnets, when there is little free space or a ufw rule file is not
+whole. It says "Done" only after the loaded rules match the request.
 
 Exit codes: 0 ok, 1 refused/failed (--check: findings), 2 usage error,
             3 --check could not read some state (unverified).
@@ -412,12 +438,17 @@ parse_args() {
             --docker-user)              DOCKER_USER=1; shift ;;
             --no-docker-subnets)        DOCKER_SUBNETS_ON=0; shift ;;
             --allow-client-outside-mgmt) ALLOW_CLIENT_OUTSIDE=1; shift ;;
+            --allow-subnet-overlap)     ALLOW_SUBNET_OVERLAP=1; shift ;;
+            --remove-leftovers)         REMOVE_LEFTOVERS=1; shift ;;
             -h|--help)                  usage; exit 0 ;;
             *)                          usage_error "unknown argument: $1" ;;
         esac
     done
     if (( APPLY && (DO_STATUS || DO_CHECK) )); then
         usage_error "--status/--check are read-only and cannot be combined with --apply"
+    fi
+    if (( REMOVE_LEFTOVERS && (DO_STATUS || DO_CHECK) )); then
+        usage_error "--status/--check are read-only and cannot be combined with --remove-leftovers"
     fi
     if (( DO_STATUS && DO_CHECK )); then
         usage_error "--status and --check are separate reports; pick one"
@@ -598,6 +629,14 @@ find_operator() {
     return 0
 }
 
+# The port of a ListenAddress value: "host:port" or "[address]:port". A bare
+# address (IPv6 ones have several colons) has none.
+add_listen_port() {
+    local v=${1%%[[:space:]#]*}
+    v=${v//\"/}
+    if [[ $v =~ ^\[[^]]*\]:([0-9]+)$ || $v =~ ^[^:]+:([0-9]+)$ ]]; then add_ssh_port "${BASH_REMATCH[1]}"; fi
+}
+
 # Union of every source we can find. Over-allowing an extra SSH port from the
 # management CIDRs is harmless; missing the real one is a lockout.
 detect_ssh_ports() {
@@ -613,7 +652,10 @@ detect_ssh_ports() {
     [[ -x /usr/sbin/sshd ]] && sshd_bin=/usr/sbin/sshd
     if [[ -n $sshd_bin ]] && is_root; then
         while IFS= read -r line; do
-            [[ $line == "port "* ]] && add_ssh_port "${line#port }"
+            case $line in
+                "port "*)          add_ssh_port "${line#port }" ;;
+                "listenaddress "*) add_listen_port "${line#listenaddress }" ;;
+            esac
         done < <("$sshd_bin" -T 2>/dev/null || true)
     fi
 
@@ -628,17 +670,30 @@ detect_ssh_ports() {
         while IFS= read -r p; do
             add_ssh_port "$p"
         done < <(grep -hiE '^[[:space:]]*Port[[:space:]]+[0-9]+' "${conf_files[@]}" 2>/dev/null | awk '{print $2}' || true)
+        while IFS= read -r line; do
+            add_listen_port "$line"
+        done < <(grep -hiE '^[[:space:]]*ListenAddress[[:space:]=]' "${conf_files[@]}" 2>/dev/null | sed -E 's/^[[:space:]]*[A-Za-z]+[[:space:]=]+//' || true)
     fi
 
-    # 4. live listeners owned by sshd (also covers systemd ssh.socket, where
-    #    sshd_config's Port is ignored). Needs root to see process names.
+    # 4. a systemd socket in front of sshd: systemd holds the listener, and its
+    #    ports can differ from sshd_config
+    if command -v systemctl >/dev/null 2>&1; then
+        for f in ssh.socket sshd.socket; do
+            systemctl is-active --quiet "$f" 2>/dev/null || continue
+            while IFS= read -r p; do
+                add_ssh_port "$p"
+            done < <(systemctl show -p Listen --value "$f" 2>/dev/null | sed -n -E 's/.*:([0-9]+) \(Stream\).*/\1/p; s/^([0-9]+) \(Stream\).*/\1/p' || true)
+        done
+    fi
+
+    # 5. live listeners owned by sshd. Needs root to see process names.
     if command -v ss >/dev/null 2>&1; then
         while IFS= read -r p; do
             add_ssh_port "$p"
         done < <(ss -Hltnp 2>/dev/null | grep -F '"sshd"' | awk '{n=split($4,a,":"); print a[n]}' || true)
     fi
 
-    # 5. explicit --ssh-port
+    # 6. explicit --ssh-port
     for p in ${CLI_SSH_PORTS[@]+"${CLI_SSH_PORTS[@]}"}; do
         if ! [[ $p =~ ^[0-9]+$ ]] || (( 10#$p < 1 || 10#$p > 65535 )); then
             usage_error "--ssh-port: not a valid port: '$p'"
@@ -772,7 +827,7 @@ ssh_session_checks() {
 # Normalize `ufw status verbose` text: strip comments, squeeze whitespace, drop
 # the "IN" of "ALLOW IN" so lines look like "3000/tcp ALLOW 192.168.1.0/24".
 normalize_status() {
-    sed -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]\{1,\}/ /g' -e 's/ ALLOW IN / ALLOW /'
+    sed -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]\{1,\}/ /g' -e 's/ ALLOW IN / ALLOW /' -e 's/ (log\(-all\)\{0,1\})$//'
 }
 
 load_existing() {
@@ -795,9 +850,10 @@ rule_present() {  # normalized "TO ALLOW FROM" key as printed by `ufw status`
 }
 
 # add_allow LABEL PORT PROTO FROM   (PORT empty = any port; FROM "any" = anywhere)
-# Skips rules already shown by `ufw status`; otherwise runs/prints the command.
+# Skips rules already there (`ufw status`, and `ufw show added` for an inactive
+# ufw), so their comments stay; otherwise runs/prints the command.
 add_allow() {
-    local label=$1 port=$2 proto=$3 from=$4 key to from_key
+    local label=$1 port=$2 proto=$3 from=$4 key to from_key have=0 r
     [[ $from == any ]] || from=$(ufw_addr "$from")
     local -a cmd=(ufw allow from "$from" to any)
     if [[ $from == any ]]; then from_key="Anywhere"; else from_key=$from; fi
@@ -809,10 +865,18 @@ add_allow() {
     fi
     cmd+=(comment "$COMMENT_PREFIX: $label")
     key="$to ALLOW $from_key"
-    if rule_present "$key"; then
+    for r in ${RULES[@]+"${RULES[@]}"}; do
+        [[ $r != "allow||$from|any|$port|${port:+$proto}|"* ]] || have=1
+    done
+    if (( have )) || rule_present "$key"; then
         printf '  [skip] already present: %s\n' "$key"
         return 0
     fi
+    # ufw puts an allow in place of a deny, reject or limit for the same source
+    # and port. Without the action, such a rule starts "||" (no interface).
+    for r in ${RULES[@]+"${RULES[@]}"}; do
+        [[ $r == allow* || ${r#*|} != "|$from|any|$port|${port:+$proto}|"* ]] || say "  note: replaces the rule: ufw ${r##*|}"
+    done
     run_cmd "${cmd[@]}"
 }
 
@@ -831,6 +895,445 @@ verify_ssh_rule_exists() {
         done
     done
     return 1
+}
+
+# ---------------------------------------------------------------------------
+# Rules that are already there
+# ---------------------------------------------------------------------------
+# One line per `ufw show added` rule, in ufw's order:
+#   action|interface|source|destination|ports|proto|own|rule
+# source/destination: "any" or an address; ports: "" (all), a list/range, an
+# application name, or "sport"; own: 1 = carries this script's comment; rule:
+# what `ufw delete` takes. own is 2 for this script's SSH rules. Outgoing and
+# route rules are left out.
+parse_rules() {
+    awk -v mark="$COMMENT_PREFIX: " '
+        $1 != "ufw" || $2 !~ /^(allow|limit|deny|reject)$/ { next }
+        {
+            own = index($0, " comment \047" mark) ? 1 : 0
+            if (index($0, " comment \047" mark "ssh ")) own = 2
+            sub(/ comment \047.*$/, "")
+            rule = $0; sub(/^ufw /, "", rule)
+            src = "any"; dst = "any"; iface = ""; proto = ""; side = ""
+            dport = ""; target = ""; sport = 0; out = 0
+            for (i = 3; i <= NF; i++) {
+                word = $i
+                if (word == "in" || word == "log" || word == "log-all") continue
+                else if (word == "out") out = 1
+                else if (word == "on") iface = $(++i)
+                else if (word == "from") { side = "from"; src = $(++i) }
+                else if (word == "to")   { side = "to";   dst = $(++i) }
+                else if (word == "proto") proto = $(++i)
+                else if (word == "port") { if (side == "to") dport = $(++i); else { sport = 1; i++ } }
+                else {
+                    if (word == "app") word = $(++i)
+                    if (word ~ /^\047/) while (word !~ /\047$/ && i < NF) word = word " " $(++i)
+                    gsub(/\047/, "", word)
+                    if (side == "from") sport = 1
+                    else if (side == "to") dport = word
+                    else target = word
+                }
+            }
+            if (out) next
+            if (target != "") dport = target
+            if (dport ~ /\/(tcp|udp)$/) { proto = dport; sub(/^.*\//, "", proto); sub(/\/(tcp|udp)$/, "", dport) }
+            if (dport == "" && sport) dport = "sport"
+            print $2 "|" iface "|" src "|" dst "|" dport "|" proto "|" own "|" rule
+        }
+    '
+}
+
+# Fills RULES from `ufw show added`, which also lists the rules of an inactive
+# ufw. Status 1: it cannot be read.
+load_rules() {
+    local added line
+    RULES=(); RULES_READ=0
+    command -v ufw >/dev/null 2>&1 || return 1
+    added=$(ufw_ro show added 2>/dev/null) || return 1
+    RULES_READ=1
+    while IFS= read -r line; do
+        [[ -z $line ]] || RULES+=("$line")
+    done < <(parse_rules <<<"$added")
+}
+
+# Does a rule's port list cover port $2? $3 is the rule's action: an application
+# name that is not known here counts for a deny and not for an allow.
+rule_has_port() {
+    local spec=$1 port=$2 action=$3 item
+    local -a items
+    case $spec in
+        "") return 0 ;;
+        sport) return 1 ;;
+        ssh|OpenSSH) [[ $port == 22 ]]; return ;;
+    esac
+    if [[ ! $spec =~ ^[0-9]+([:,][0-9]+)*$ ]]; then [[ $action != allow ]]; return; fi
+    IFS=, read -r -a items <<<"$spec"
+    for item in "${items[@]}"; do
+        if port_in_spec "${port%%:*}" "$item"; then return 0; fi
+    done
+    return 1
+}
+
+# source_covers SRC CIDR: every address of CIDR is in SRC.
+source_covers() {
+    local src
+    [[ $1 == any ]] && return 0
+    src=$(normalize_cidr "$1") || return 1
+    (( ${src#*/} <= ${2#*/} )) && ip_in_cidr "${2%/*}" "$src"
+}
+
+# overlaps SRC CIDR: they share an address.
+overlaps() {
+    local a
+    [[ $1 == any ]] && return 0
+    a=$(normalize_cidr "$1") || return 1       # IPv6
+    ip_in_cidr "${a%/*}" "$2" || ip_in_cidr "${2%/*}" "$a"
+}
+
+# Loopback, Docker's (its bridges are br-<12 hex digits>) and VM interfaces.
+LOCAL_IFACES='^(lo$|docker|br-[0-9a-f]{12}$|veth|virbr)'
+
+# The IPv4 networks of this host's own interfaces, not Docker's: "address/prefix".
+host_networks() {
+    local out
+    command -v ip >/dev/null 2>&1 || return 1
+    out=$(ip -o -4 addr show 2>/dev/null) || return 1
+    awk '$2 !~ /^(lo$|docker|veth|virbr)/ && !($2 ~ /^br-[0-9a-f]+$/ && length($2) == 15) && $3 == "inet" { print $4 }' <<<"$out"
+}
+
+to_this_host() {   # a rule's destination
+    local net
+    [[ $1 == any || ${#HOST_NETS[@]} -eq 0 ]] && return 0
+    for net in "${HOST_NETS[@]}"; do
+        overlaps "$1" "${net%/*}/32" && return 0
+    done
+    return 1
+}
+
+# blocking_rules PORT CIDR: the deny, reject and limit rules that ufw reaches
+# before any rule that lets all of CIDR in to tcp PORT (it takes the first match).
+# Prints one rule per line.
+blocking_rules() {
+    local port=$1 cidr=$2 line action iface src dst ports proto own rule
+    for line in ${RULES[@]+"${RULES[@]}"}; do
+        IFS='|' read -r action iface src dst ports proto own rule <<<"$line"
+        [[ $proto == "" || $proto == tcp ]] || continue
+        rule_has_port "$ports" "$port" "$action" || continue
+        if [[ $action == allow ]]; then
+            if [[ -z $iface && $dst == any ]] && source_covers "$src" "$cidr"; then return 0; fi
+        elif [[ ! $iface =~ $LOCAL_IFACES ]] && overlaps "$src" "$cidr" && to_this_host "$dst"; then
+            printf '%s\n' "$rule"
+        fi
+    done
+    return 0
+}
+
+# What this request allows: "source|ports|proto", as parse_rules names them.
+wanted_rules() {
+    local c p s i
+    for c in "${MGMT_CIDRS[@]}"; do
+        for p in "${SSH_PORTS[@]}"; do printf '%s|%s|tcp\n' "$(ufw_addr "$c")" "$p"; done
+        for i in "${!TBL_PORT[@]}"; do
+            [[ ${TBL_SCOPE[$i]} == any ]] || printf '%s|%s|%s\n' "$(ufw_addr "$c")" "${TBL_PORT[$i]}" "${TBL_PROTO[$i]}"
+        done
+    done
+    for s in ${DOCKER_SUBNETS[@]+"${DOCKER_SUBNETS[@]}"}; do printf '%s||\n' "$(ufw_addr "$s")"; done
+    for i in "${!TBL_PORT[@]}"; do
+        [[ ${TBL_SCOPE[$i]} != any ]] || printf 'any|%s|%s\n' "${TBL_PORT[$i]}" "${TBL_PROTO[$i]}"
+    done
+}
+
+# Fills LEFTOVERS (this script's rules that this request does not ask for) and
+# OPEN_RULES (rules that let everyone in), both as `ufw delete` takes them.
+find_leftovers() {
+    local line action iface src dst ports proto own rule wanted
+    LEFTOVERS=(); OPEN_RULES=()
+    wanted=$(wanted_rules)
+    for line in ${RULES[@]+"${RULES[@]}"}; do
+        IFS='|' read -r action iface src dst ports proto own rule <<<"$line"
+        [[ $action == allow || $action == limit ]] || continue
+        if [[ $action == allow && $iface == "" && $dst == any ]] && grep -Fxq -- "$src|$ports|$proto" <<<"$wanted"; then
+            continue
+        fi
+        if (( own )); then
+            LEFTOVERS+=("$line")
+        elif [[ $src == any || $src == */0 ]] && [[ ! $iface =~ $LOCAL_IFACES ]]; then
+            OPEN_RULES+=("$rule")
+        fi
+    done
+}
+
+# An SSH rule of an earlier run is removed only when its port is one that was
+# found now (so only its network is out of date) and you are inside the request.
+keep_ssh_leftover() {   # own, ports
+    local p
+    (( $1 == 2 )) || return 1
+    (( CLIENT_OUTSIDE )) && return 0
+    for p in "${SSH_PORTS[@]}"; do [[ $p == "$2" ]] && return 1; done
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# What stops --apply before it changes anything
+# ---------------------------------------------------------------------------
+check_overlap() {
+    local s net c found=""
+    (( DOCKER_SUBNETS_ON )) || return 0
+    for s in ${DOCKER_SUBNETS[@]+"${DOCKER_SUBNETS[@]}"}; do
+        for c in "${MGMT_CIDRS[@]}"; do
+            if overlaps "$c" "$s"; then found+=" management network $c and Docker subnet $s;"; fi
+        done
+        for net in ${HOST_NETS[@]+"${HOST_NETS[@]}"}; do
+            if overlaps "$net" "$s"; then found+=" this host's network $net and Docker subnet $s;"; fi
+        done
+    done
+    [[ -n $found ]] || return 0
+    printf '%s' "these overlap:${found%;}. Addresses in a Docker subnet may reach every port of this host, so that whole part of your network would be let in. Name the subnets Docker really uses in UFW_DOCKER_SUBNETS (docker network inspect), or use --no-docker-subnets. If everyone there may reach everything, pass --allow-subnet-overlap."
+}
+
+# Free space where ufw keeps its rules; ufw overwrites its files in place.
+check_space() {
+    local avail
+    avail=$(df -Pk "$UFW_ETC_DIR" 2>/dev/null | awk 'NR == 2 { print $4 }') || true
+    [[ $avail =~ ^[0-9]+$ ]] || { printf 'cannot read the free space of %s (df).' "$UFW_ETC_DIR"; return 1; }
+    (( avail >= 1024 )) || { printf 'only %s KB free where %s is: free some space first.' "$avail" "$UFW_ETC_DIR"; return 1; }
+}
+
+# Does iptables-restore ($1) accept the rules on stdin? Only root can ask.
+restore_accepts() {
+    is_root && command -v "$1" >/dev/null 2>&1 || return 0
+    "$1" --test --noflush >/dev/null 2>&1
+}
+
+# Prints the ufw rule files that are not whole or that iptables-restore rejects.
+# It is asked only about what stands alone: ufw's user rules and our own block.
+# before.rules and after.rules jump to chains that exist only while ufw runs.
+damaged_rule_files() {
+    local name f bad block
+    for name in user.rules user6.rules before.rules before6.rules after.rules after6.rules; do
+        f="$UFW_ETC_DIR/$name"
+        [[ -r $f ]] || continue
+        bad=0
+        awk '/^[[:space:]]*(#|$)/ { next } { last = $0 } END { exit last != "COMMIT" }' "$f" || bad=1
+        case $name in
+            user.rules) restore_accepts iptables-restore <"$f" || bad=1 ;;
+            user6.rules)
+                if grep -qsi '^IPV6=yes' "$UFW_DEFAULT_FILE"; then restore_accepts ip6tables-restore <"$f" || bad=1; fi ;;
+            after.rules)
+                block=$(extract_docker_block "$f")
+                [[ -z $block ]] || restore_accepts iptables-restore <<<"$block" || bad=1 ;;
+        esac
+        (( ! bad )) || printf '%s\n' "$f"
+    done
+}
+
+# Where the copy of rule file $1 goes: next to the file itself, so that putting
+# it back is a rename, also when the name in the ufw dir is a symlink.
+saved_copy() {
+    local real
+    real=$(readlink -f -- "$UFW_ETC_DIR/$1")
+    printf '%s/.setup-ufw-saved.%s' "${real%/*}" "$1"
+}
+
+# The damaged files $1 in words, each with the copy an earlier run left behind.
+describe_damaged() {
+    local f saved
+    printf '%s' "${1//$'\n'/ }"
+    while IFS= read -r f; do
+        saved=$(saved_copy "${f##*/}")
+        [[ ! -f $saved ]] || printf "\n       A copy from before an earlier run is there; put it back with: sudo cp %s %s" "$saved" "$f"
+    done <<<"$1"
+}
+
+# The rule files as they are before this run, put back if a write damages one.
+save_rule_files() {
+    local name
+    for name in user.rules user6.rules after.rules; do
+        [[ -f $UFW_ETC_DIR/$name ]] || continue
+        SAVED_FILES+=("$name")
+        cp -p -- "$UFW_ETC_DIR/$name" "$(saved_copy "$name")" ||
+            die "could not save a copy of $UFW_ETC_DIR/$name; nothing was changed"
+    done
+}
+
+# On every exit of --apply: put a damaged file back (a rename needs no space),
+# then drop the copies.
+restore_damaged_files() {
+    local name f damaged saved
+    (( ${#SAVED_FILES[@]} )) || return 0
+    damaged=$(damaged_rule_files)
+    for name in "${SAVED_FILES[@]}"; do
+        f="$UFW_ETC_DIR/$name"
+        saved=$(saved_copy "$name")
+        if grep -Fxq -- "$f" <<<"$damaged"; then
+            if mv -f -- "$saved" "$(readlink -f -- "$f")"; then
+                warn "$f was not written whole: put back as it was before this run. Free some space, then run this again."
+            else
+                warn "$f is damaged; before any reload or reboot: sudo cp $saved $f"
+            fi
+        else
+            rm -f -- "$saved"
+        fi
+    done
+    SAVED_FILES=()
+}
+
+require_whole_rule_files() {
+    local damaged
+    damaged=$(damaged_rule_files)
+    [[ -z $damaged ]] || die "these ufw rule files are not whole or not valid: ${damaged//$'\n'/ }
+       Nothing was loaded. Check the free space, then run this again. Do not reload or reboot before."
+}
+
+# ---------------------------------------------------------------------------
+# Loaded rules against the request
+# ---------------------------------------------------------------------------
+# iptables lines in a form that does not depend on the order of their options.
+canon_rules() {
+    awk '
+        $1 != "-A" { next }
+        {
+            sub(/ --log-prefix "[^"]*"/, "")
+            n = 0; neg = ""
+            for (i = 3; i <= NF; i++) {
+                if ($i == "!") { neg = "!"; continue }
+                if ($i == "-m" || $i == "--limit" || $i == "--limit-burst") { i++; continue }
+                value = $(i + 1); i++
+                if ($(i - 1) == "--ctstate") {
+                    m = split(value, part, ",")
+                    for (a = 2; a <= m; a++) for (b = a; b > 1 && part[b] < part[b - 1]; b--) { t = part[b]; part[b] = part[b - 1]; part[b - 1] = t }
+                    value = part[1]; for (a = 2; a <= m; a++) value = value "," part[a]
+                }
+                opt = $(i - 1); if (opt == "--dports") opt = "--dport"
+                item[++n] = neg opt " " value; neg = ""
+            }
+            for (a = 2; a <= n; a++) for (b = a; b > 1 && item[b] < item[b - 1]; b--) { t = item[b]; item[b] = item[b - 1]; item[b - 1] = t }
+            line = $2; for (a = 1; a <= n; a++) line = line " " item[a]
+            print line
+        }
+    '
+}
+
+# The same, with the allow rules of the Docker filter sorted: their order among
+# themselves does not matter, their place between the first and last rules does.
+canon_filter() {
+    canon_rules | awk '
+        function flush(    a, b, t) {
+            for (a = 2; a <= n; a++) for (b = a; b > 1 && run[b] < run[b - 1]; b--) { t = run[b]; run[b] = run[b - 1]; run[b - 1] = t }
+            for (a = 1; a <= n; a++) print run[a]
+            n = 0
+        }
+        /-j RETURN( |$)/ && /(--ctorigdstport | -s )/ { run[++n] = $0; next }
+        { flush(); print }
+        END { flush() }
+    '
+}
+
+list_differences() {   # wanted, found (canonical lines)
+    local out
+    [[ $1 != "$2" ]] || return 0
+    out=$( { grep -Fvx -f <(printf '%s\n' "$2") <<<"$1" | sed 's/^/missing: /'
+             grep -Fvx -f <(printf '%s\n' "$1") <<<"$2" | sed 's/^/not asked for: /'; } || true)
+    printf '%s\n' "${out:-the same rules in another order}"
+}
+
+# Rules of others in DOCKER-USER: a reload of the Docker filter removes them.
+docker_user_foreign() {
+    ro_iptables -S DOCKER-USER |
+        grep -E '^-A DOCKER-USER ' | grep -Evx -- "-A DOCKER-USER (-j ${DOCKER_CHAIN}|-j RETURN)" || true
+}
+
+# live_filter_diff WANTED_BLOCK: how the loaded Docker filter differs from it.
+# Prints nothing when they match. Status 2: the chains cannot be read.
+live_filter_diff() {
+    local user chain deny before found
+    user=$(ro_iptables -S DOCKER-USER) || return 2
+    if ! grep -qx -- "-A DOCKER-USER -j $DOCKER_CHAIN" <<<"$user"; then
+        printf 'no jump to %s in DOCKER-USER\n' "$DOCKER_CHAIN"
+        return 0
+    fi
+    before=$(sed -n -- "/-j ${DOCKER_CHAIN}\$/q; /-j \(ACCEPT\|RETURN\)/p" <<<"$user")
+    [[ -z $before ]] || printf 'comes before the filter: %s\n' "${before//$'\n'/$'\n'comes before the filter: }"
+    chain=$(ro_iptables -S "$DOCKER_CHAIN") || return 2
+    deny=$(ro_iptables -S "$DOCKER_CHAIN-deny") || return 2
+    found=$(printf '%s\n%s\n' "$chain" "$deny" | canon_filter)
+    list_differences "$(canon_filter <<<"$1")" "$found"
+}
+
+# Do ufw's own loaded chains hold this request? Prints what is missing.
+live_host_diff() {
+    local chain found src ports proto want v6
+    ! enabled_no || echo "ufw.conf says ENABLED=no: the firewall would not start at boot"
+    chain=$(ro_iptables -S ufw-user-input) || { echo "the ufw-user-input chain is not loaded"; return 0; }
+    found=$(canon_rules <<<"$chain")
+    while IFS='|' read -r src ports proto; do
+        want="-A ufw-user-input -j ACCEPT"
+        [[ $src == any ]] || { [[ $src == */* ]] || src+=/32; want+=" -s $src"; }
+        [[ -z $ports ]] || want+=" -p $proto --dport $ports"
+        grep -Fxq -- "$(canon_rules <<<"$want")" <<<"$found" || echo "not loaded: allow from $src ${ports:+port $ports/$proto}"
+    done < <(wanted_rules)
+    local input
+    input=$(ro_iptables -S INPUT) || input=""
+    grep -qx -- '-P INPUT DROP' <<<"$input" || echo "incoming IPv4 is not denied by default"
+    if command -v ip6tables >/dev/null 2>&1 && grep -qsi '^IPV6=yes' "$UFW_DEFAULT_FILE"; then
+        if v6=$(ip6tables -S INPUT 2>/dev/null) && ! grep -qx -- '-P INPUT DROP' <<<"$v6"; then
+            echo "incoming IPv6 is not denied by default"
+        fi
+    fi
+    return 0
+}
+
+# All loaded rules against the request. The Docker filter only with --docker-user.
+loaded_differences() {
+    live_host_diff
+    (( DOCKER_USER )) || return 0
+    live_filter_diff "$(build_docker_block)" || echo "the DOCKER-USER chains cannot be read"
+}
+
+# ENABLED=no makes `ufw reload` do nothing: enable first.
+enabled_no() { grep -qsi '^ENABLED=no' "$UFW_ETC_DIR/ufw.conf"; }
+
+# `ufw <args>` that goes on when the terminal goes away: HUP, INT and TERM
+# ignored, output to a file. A Ctrl-C or TERM meanwhile stops the script once ufw
+# is done.
+ufw_to_the_end() {
+    local log rc=0 sig=""
+    printf '  + ufw %s\n' "$*"
+    log=$(mktemp) || die "cannot create a temporary file; 'ufw $*' was not run"
+    trap 'sig=INT' INT
+    trap 'sig=TERM' TERM
+    ( trap '' HUP INT TERM PIPE; exec ufw "$@" ) </dev/null >"$log" 2>&1 || rc=$?
+    trap - INT TERM
+    cat -- "$log" || true
+    rm -f -- "$log"
+    if [[ -n $sig ]]; then
+        warn "stopped by SIG$sig; 'ufw $*' was completed first. Run this command again."
+        kill -"$sig" $$
+    fi
+    return "$rc"
+}
+
+# A reload that the Docker filter alone does not call for must not delete rules
+# that others put into DOCKER-USER.
+reload_loaded_rules() {   # the differences that call for it
+    local foreign
+    # first, so that the reload below, or one by hand, is not skipped
+    if enabled_no; then
+        ufw_to_the_end --force enable || die "ufw enable failed. Not done. Keep this session open, fix the
+       error, then run this command again."
+    fi
+    if (( ! DOCKER_BLOCK_CHANGED )); then
+        foreign=$(docker_user_foreign)
+        [[ -z $foreign ]] || die "the loaded rules do not match this request:
+$1
+       The reload that loads them would delete these rules of others in DOCKER-USER:
+$foreign
+       Note them, run 'sudo ufw reload', add the ones you need again with 'iptables -A'
+       (after the filter), then run this again."
+    fi
+    ufw_to_the_end reload || die "ufw reload failed: the rules are written but not all of them are loaded.
+       Not done. Run 'sudo ufw --force enable && sudo ufw reload', and when that succeeds
+       run this command again."
 }
 
 # ---------------------------------------------------------------------------
@@ -879,6 +1382,16 @@ EOF
     printf '%s\n' "$DOCKER_END"
 }
 
+# Says what is wrong with the managed-block markers of a file, or nothing.
+marker_problem() {
+    local nb ne
+    [[ -r $1 ]] || return 0
+    nb=$(grep -cxF -- "$DOCKER_BEGIN" "$1" || true)
+    ne=$(grep -cxF -- "$DOCKER_END" "$1" || true)
+    [[ $nb == "$ne" && $nb -le 1 ]] ||
+        printf '%s' "$1 has unbalanced or duplicate managed-block markers (begin=$nb end=$ne); fix it by hand before re-running"
+}
+
 # Print the existing managed block (markers included) from a file, or nothing.
 extract_docker_block() {
     awk -v b="$DOCKER_BEGIN" -v e="$DOCKER_END" '
@@ -898,7 +1411,7 @@ strip_docker_block() {
 }
 
 install_docker_block() {
-    local rules="$UFW_ETC_DIR/after.rules" new_block cur_block stripped tmp backup nb ne
+    local rules="$UFW_ETC_DIR/after.rules" new_block cur_block stripped tmp backup why
 
     new_block=$(build_docker_block)
     say "  target file : $rules"
@@ -910,11 +1423,8 @@ install_docker_block() {
         say "  ($rules not readable here; assuming block is not yet present)"
         cur_block=""
     else
-        nb=$(grep -cxF -- "$DOCKER_BEGIN" "$rules" || true)
-        ne=$(grep -cxF -- "$DOCKER_END" "$rules" || true)
-        if [[ $nb != "$ne" || $nb -gt 1 ]]; then
-            die "$rules has unbalanced or duplicate managed-block markers (begin=$nb end=$ne); fix it by hand before re-running"
-        fi
+        why=$(marker_problem "$rules")
+        [[ -z $why ]] || die "$why"
         cur_block=$(extract_docker_block "$rules")
     fi
 
@@ -1111,16 +1621,24 @@ internal_specs() {
 cmd_check() {
     local hard=0 soft=0 unknown=0 i c p a key f line svc spec bind host cont proto n
     local in_table is_internal fronted upstream ti rules_verified=0 present tag note after_rules
+    local wanted differs status
     local -a parts=() internal=()
     local -A seen=()
 
     parse_port_table
     detect_ssh_ports
+    resolve_docker_subnets
     while IFS= read -r p; do [[ -n $p ]] && internal+=("$p"); done < <(internal_specs)
     load_existing
+    mapfile -t HOST_NETS < <(host_networks || true)
 
     say "=== UFW check (read-only) ==="
     say ""
+    line=$(check_overlap)
+    if [[ -n $line ]]; then
+        if (( ALLOW_SUBNET_OVERLAP )); then say "note: $line"
+        else say "FINDING: $line"; hard=$(( hard + 1 )); fi
+    fi
     say "-- ufw state --"
     if ! command -v ufw >/dev/null 2>&1; then
         say "FINDING: ufw is not installed"; hard=$(( hard + 1 ))
@@ -1156,22 +1674,76 @@ cmd_check() {
         else
             say "note: no CIDR given (--allow-from / UFW_MGMT_CIDRS); per-port allow rules not verified"
         fi
+        if ! load_rules; then
+            say "UNKNOWN: cannot read 'ufw show added'; rule order and leftover rules not checked"
+            unknown=$(( unknown + 1 ))
+        elif (( ${#MGMT_CIDRS[@]} )); then
+            for c in "${MGMT_CIDRS[@]}"; do
+                for p in "${SSH_PORTS[@]}"; do
+                    while IFS= read -r line; do
+                        [[ -n $line ]] || continue
+                        say "FINDING: 'ufw $line' comes before the SSH allow for $c (port $p)"; hard=$(( hard + 1 ))
+                    done < <(blocking_rules "$p" "$c")
+                done
+            done
+            while IFS= read -r line; do
+                [[ -n $line ]] || continue
+                say "FINDING: 'ufw $line' comes before the allow rule for a port in PORT_TABLE"; hard=$(( hard + 1 ))
+            done < <(blocked_table_ports)
+            find_leftovers
+            for line in ${LEFTOVERS[@]+"${LEFTOVERS[@]}"}; do
+                say "FINDING: leftover rule of this script, not part of this request: ufw ${line##*|}"; hard=$(( hard + 1 ))
+            done
+            for line in ${OPEN_RULES[@]+"${OPEN_RULES[@]}"}; do
+                say "FINDING: rule open to any source: ufw $line"; hard=$(( hard + 1 ))
+            done
+            if (( UFW_ACTIVE )); then
+                if ro_iptables -S INPUT >/dev/null; then
+                    while IFS= read -r line; do
+                        [[ -n $line ]] || continue
+                        say "FINDING: loaded rules: $line"; hard=$(( hard + 1 ))
+                    done < <(live_host_diff)
+                else
+                    say "UNKNOWN: loaded rules not readable (needs root or passwordless sudo for iptables)"
+                    unknown=$(( unknown + 1 ))
+                fi
+            fi
+        fi
     fi
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        say "FINDING: not whole or not valid: $line"; hard=$(( hard + 1 ))
+    done < <(damaged_rule_files)
     # after.rules is root-only: read it through `sudo -n cat` when not root
     if after_rules=$(ro_cat "$UFW_ETC_DIR/after.rules"); then
         if grep -qxF -- "$DOCKER_BEGIN" <<<"$after_rules"; then
             say "ok: DOCKER-USER block present in after.rules"
-            # The file alone proves nothing: the chain must be loaded in the kernel
-            if live_chain=$(ro_iptables -S DOCKER-USER); then
-                if grep -Eq -- "-j ${DOCKER_CHAIN}\$" <<<"$live_chain"; then
-                    say "ok: live DOCKER-USER chain jumps to $DOCKER_CHAIN"
-                else
-                    say "FINDING: DOCKER-USER block is in after.rules but NOT loaded (no jump to $DOCKER_CHAIN in 'iptables -S DOCKER-USER'): ufw reload / restart docker, then re-check"
+            # what is asked for; without a CIDR, what the file itself holds
+            wanted=$(awk -v b="$DOCKER_BEGIN" -v e="$DOCKER_END" '$0 == b { i = 1 } i { print } $0 == e { i = 0 }' <<<"$after_rules")
+            if (( ${#MGMT_CIDRS[@]} )); then
+                differs=$(list_differences "$(build_docker_block | canon_filter)" "$(canon_filter <<<"$wanted")")
+                if [[ -n $differs ]]; then
+                    say "FINDING: the DOCKER-USER block in after.rules does not match this request:"
+                    printf '    %s\n' "${differs//$'\n'/$'\n'    }"
                     hard=$(( hard + 1 ))
                 fi
-            else
+            fi
+            # The file alone proves nothing: what it holds must be loaded in the kernel
+            status=0
+            differs=$(live_filter_diff "$wanted") || status=$?
+            if (( status )); then
                 say "UNKNOWN: live DOCKER-USER chain not readable (needs root or passwordless sudo for iptables); block not verified as loaded"
                 unknown=$(( unknown + 1 ))
+            elif [[ $differs == "no jump to"* ]]; then
+                say "FINDING: DOCKER-USER block is in after.rules but NOT loaded (no jump to $DOCKER_CHAIN in 'iptables -S DOCKER-USER'): ufw reload / restart docker, then re-check"
+                hard=$(( hard + 1 ))
+            else
+                say "ok: live DOCKER-USER chain jumps to $DOCKER_CHAIN"
+                if [[ -n $differs ]]; then
+                    say "FINDING: the loaded Docker rules do not match: run 'sudo ufw reload', then re-check"
+                    printf '    %s\n' "${differs//$'\n'/$'\n'    }"
+                    hard=$(( hard + 1 ))
+                fi
             fi
         else
             say "FINDING: no DOCKER-USER block: Docker-published ports bypass UFW (setup-ufw.sh --docker-user)"
@@ -1242,7 +1814,8 @@ cmd_check() {
                         rule_present "${TBL_PORT[$ti]}/${TBL_PROTO[$ti]} ALLOW $(ufw_addr "$c")" || present=0
                     done
                     if [[ ${TBL_SCOPE[$ti]} == any ]]; then present=1; fi
-                    if (( present )); then tag=ok; note="allow rule present for the management CIDRs only"
+                    if (( present )); then
+                        tag=ok; note="allow rule present for the management CIDRs"
                     else tag=note; note="in PORT_TABLE but the live allow rule is MISSING (counted above)"; fi
                 fi
                 printf '  %-8s %-8s %-18s %s: %s\n' "$tag" "$host/$proto" "$svc" "$n" "$note"
@@ -1258,6 +1831,116 @@ cmd_check() {
         return 3
     fi
     return 0
+}
+
+# Everything that stops --apply, found before it changes anything. A dry run
+# says it and goes on.
+preflight() {
+    local c p line why cmds="" inserts="" blocked=0
+    local -a refusals=()
+
+    why=$(check_overlap)
+    if [[ -n $why ]]; then
+        if (( ALLOW_SUBNET_OVERLAP )); then warn "continuing because --allow-subnet-overlap was given: $why"
+        else refusals+=("$why"); fi
+    fi
+    if (( DOCKER_SUBNETS_ON && ${#HOST_NETS[@]} == 0 && APPLY && ! ALLOW_SUBNET_OVERLAP )); then
+        refusals+=("cannot list this host's networks (ip), so an overlap with the Docker subnets cannot be ruled out. Use --no-docker-subnets or --allow-subnet-overlap.")
+    fi
+
+    if (( DOCKER_USER )); then
+        why=$(marker_problem "$UFW_ETC_DIR/after.rules")
+        [[ -z $why ]] || refusals+=("$why")
+    fi
+
+    if load_rules; then
+        for c in "${MGMT_CIDRS[@]}"; do
+            for p in "${SSH_PORTS[@]}"; do
+                while IFS= read -r line; do
+                    [[ -n $line ]] || continue
+                    blocked=1
+                    [[ $cmds == *"sudo ufw delete $line"$'\n'* ]] || cmds+="         sudo ufw delete $line"$'\n'
+                    [[ $line != limit* || $inserts == *"from $(ufw_addr "$c") to any port $p "* ]] ||
+                        inserts+="         sudo ufw insert 1 allow from $(ufw_addr "$c") to any port $p proto tcp"$'\n'
+                done < <(blocking_rules "$p" "$c")
+            done
+        done
+        if (( blocked )); then
+            why="these rules come before the SSH allow for your network, and ufw takes the first match. If you do not need them, delete them and run this again:"$'\n'
+            [[ -z $inserts ]] || why+="       first, so that SSH stays allowed:"$'\n'"$inserts       then:"$'\n'
+            refusals+=("$why${cmds%$'\n'}")
+        fi
+    elif (( APPLY )); then
+        refusals+=("cannot read the existing rules ('ufw show added').")
+    fi
+
+    if (( APPLY )) || is_root; then
+        if ! why=$(check_space); then refusals+=("$why"); fi
+        why=$(damaged_rule_files)
+        [[ -z $why ]] || refusals+=("these ufw rule files are not whole or not valid: $(describe_damaged "$why")
+       Repair or restore them first; do not reload or reboot before.")
+    fi
+
+    (( ${#refusals[@]} )) || return 0
+    for why in "${refusals[@]}"; do warn "$why"; done
+    (( ! APPLY )) || die "refusing to --apply for the reason(s) above; nothing was changed."
+    say "(--apply would REFUSE here)"
+    say ""
+}
+
+# --remove-leftovers: this script's own rules that the request does not ask for.
+remove_leftovers() {
+    local line action iface src dst ports proto own rule
+    local -a words
+    (( REMOVE_LEFTOVERS )) || return 0
+    load_rules || die "cannot read the existing rules ('ufw show added'); no leftover rule was deleted"
+    find_leftovers
+    for line in ${LEFTOVERS[@]+"${LEFTOVERS[@]}"}; do
+        IFS='|' read -r action iface src dst ports proto own rule <<<"$line"
+        if keep_ssh_leftover "$own" "$ports"; then
+            warn "kept, because it may be how you get in (delete it by hand): ufw delete $rule"
+            continue
+        fi
+        read -r -a words <<<"$rule"
+        run_cmd ufw delete "${words[@]}"
+    done
+}
+
+# Deny and limit rules that come before an allow for a service port.
+blocked_table_ports() {
+    local c i
+    for c in "${MGMT_CIDRS[@]}"; do
+        for i in "${!TBL_PORT[@]}"; do
+            [[ ${TBL_PROTO[$i]} != tcp ]] || blocking_rules "${TBL_PORT[$i]}" "$c"
+        done
+    done | awk '!seen[$0]++'
+}
+
+report_leftovers() {
+    local line blocked
+    (( RULES_READ )) || return 0
+    if (( APPLY )); then load_rules || return 0; fi
+    find_leftovers
+    blocked=$(blocked_table_ports)
+    if [[ -n $blocked ]]; then
+        warn "these rules come before an allow rule for a service port, so that port may stay closed to you:"
+        while IFS= read -r line; do warn "  sudo ufw delete $line"; done <<<"$blocked"
+    fi
+    if (( ${#LEFTOVERS[@]} )); then
+        warn "rules this script added earlier that this request does not ask for are still in force (--apply --remove-leftovers deletes them):"
+        for line in "${LEFTOVERS[@]}"; do warn "  sudo ufw delete ${line##*|}"; done
+    fi
+    if (( ${#OPEN_RULES[@]} )); then
+        warn "these rules are open to any source, not only to ${MGMT_CIDRS[*]}; delete the ones you do not need:"
+        for line in "${OPEN_RULES[@]}"; do warn "  sudo ufw delete $line"; done
+    fi
+    if (( ! DOCKER_USER )) && grep -qxF -- "$DOCKER_BEGIN" "$UFW_ETC_DIR/after.rules" 2>/dev/null; then
+        line=$(list_differences "$(build_docker_block | canon_filter)" "$(extract_docker_block "$UFW_ETC_DIR/after.rules" | canon_filter)")
+        [[ -z $line ]] || warn "the Docker filter from an earlier run does not match this request: published ports follow that one. Re-run with --docker-user to update it."
+        if is_root && [[ -n $(live_filter_diff "$(extract_docker_block "$UFW_ETC_DIR/after.rules")" || echo unreadable) ]]; then
+            warn "the Docker filter in after.rules is not what is loaded: run 'sudo ufw reload' and check 'sudo iptables -S DOCKER-USER'."
+        fi
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -1290,6 +1973,7 @@ main() {
     fi
 
     load_existing
+    mapfile -t HOST_NETS < <(host_networks || true)
 
     say "=== beta-workstation UFW setup: $( (( APPLY )) && echo APPLY || echo 'DRY RUN - nothing will be changed') ==="
     say ""
@@ -1335,8 +2019,13 @@ EOF
         (( APPLY )) || say "(--apply would REFUSE here unless --allow-client-outside-mgmt is given)"
     fi
     (( ${#NOTICES[@]} )) && say ""
+    preflight
 
     # ---- 1. SSH first: lockout protection ---------------------------------
+    if (( APPLY )); then
+        trap restore_damaged_files EXIT
+        save_rule_files
+    fi
     say "[1/6] SSH access from management CIDRs (added first, before anything else)"
     for c in "${MGMT_CIDRS[@]}"; do
         for p in "${SSH_PORTS[@]}"; do
@@ -1416,15 +2105,31 @@ EOF
         die "internal check failed: no SSH allow rule from a management CIDR is planned; refusing to enable ufw"
     fi
     if (( APPLY )); then
+        # nothing is loaded from a file that was not written whole
+        require_whole_rule_files
+        local reloaded=0 differs
         if (( UFW_ACTIVE )); then
-            if (( DOCKER_BLOCK_CHANGED )); then
-                run_cmd ufw reload
+            differs=$(loaded_differences)
+            if (( DOCKER_BLOCK_CHANGED )) || [[ -n $differs ]]; then
+                reload_loaded_rules "$differs"; reloaded=1
             else
                 say "  [skip] ufw already active; rules above are live"
             fi
         else
             run_cmd ufw --force enable
         fi
+        differs=$(loaded_differences)
+        if [[ -n $differs ]] && (( ! reloaded )); then
+            reload_loaded_rules "$differs"
+            differs=$(loaded_differences)
+        fi
+        [[ -z $differs ]] || die "the loaded rules do not match this request. Not done.
+$differs
+       Keep this session open. Run 'sudo ufw --force enable && sudo ufw reload', then this
+       command again."
+        say "  [ok] the loaded rules match this request"
+        remove_leftovers
+        require_whole_rule_files
         say ""
         say "Done. Verify:  sudo ufw status verbose"
         if (( DOCKER_USER )); then
@@ -1439,7 +2144,8 @@ EOF
         fi
     else
         if (( UFW_ACTIVE )); then
-            if (( DOCKER_BLOCK_CHANGED )); then
+            if (( DOCKER_BLOCK_CHANGED )) || { (( DOCKER_USER )) && is_root &&
+                    [[ -n $(live_filter_diff "$(build_docker_block)" || true) ]]; }; then
                 run_cmd ufw reload
             else
                 say "  [skip] ufw already active; rules above would be live immediately"
@@ -1447,10 +2153,12 @@ EOF
         else
             run_cmd ufw --force enable
         fi
+        remove_leftovers
         say ""
         say "DRY RUN complete - nothing was changed."
         say "Review the list above, keep a second SSH session open, then re-run with --apply (as root)."
     fi
+    report_leftovers
     # again, last: the first copy is far up by now
     if [[ -n $OUTSIDE_WARNING ]]; then
         warn "$OUTSIDE_WARNING"
