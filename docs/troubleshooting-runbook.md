@@ -326,8 +326,29 @@ can become its owner, so do these at once:
 | Dify | Open `https://dify.ai.local/install` and create the admin account. If `DIFY_INIT_PASSWORD` was set in `docker/.env` when `dify-api` started, the page asks for that password first |
 | Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
 
+**Authentik:** both scripts also check that it has an owner account, and `healthcheck.sh` fails
+while it has none. Open `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` (Authentik 2026.5
+or newer: `http://<WORKSTATION_HOST>:9080/setup`) and create the admin account.
+
+If that page refuses you (access denied, or it leads to a sign-in instead) while the check still
+reports no owner, create a one-time sign-in link for `akadmin` on the workstation. The number is
+how long the link stays valid, and its unit depends on the version (`AUTHENTIK_TAG`):
+
+| Authentik | Command | Valid for |
+|---|---|---|
+| 2025.2 to 2025.8 | `docker exec authentik ak create_recovery_key 1 akadmin` | 1 year |
+| 2025.10 and newer | `docker exec authentik ak create_recovery_key 10 akadmin` | 10 minutes |
+
+It prints a path that starts with `/recovery/use-token/`. Use it at once: open
+`http://<WORKSTATION_HOST>:9080` followed by that path, which signs you in as `akadmin`, then set a
+password at `http://<WORKSTATION_HOST>:9080/if/flow/default-password-change/`. Anyone who has the
+link can sign in with it, so do not paste it anywhere.
+
 **"cannot tell":** the app answered with something else, for example while it starts. Run the check
 again after a minute. If it stays, open the app and look: an update may have changed its answer.
+Authentik is asked through its database (`authentik-postgres`) instead. It also stays "cannot
+tell" when no active admin has a password and the check cannot rule out an owner who signs in
+another way, for example with another account or through another sign-in service.
 
 ---
 
