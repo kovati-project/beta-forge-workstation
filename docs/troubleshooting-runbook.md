@@ -42,6 +42,40 @@ journalctl -u ai-workstation -n 100 --no-pager   # the start at boot
 | `file not found` | Compose file missing | Check `docker/` directory exists |
 | `port already in use` | Service already running or port conflict | Find the holder: `docker ps --filter publish=<port>`, else `sudo ss -ltnp`; stop that one (`docker stop <name>`) |
 | `image not found` | Image pull failed (network) | `docker pull <image>` manually; MinIO, the MCP servers and Loadout Manager are built here: `docker compose -f docker/compose.<stack>.yml build <service>` |
+| `docker/.env is incomplete` (or `is missing`) | The file lacks settings that a database on this machine needs | [below](#start-allsh-says-dockerenv-is-incomplete) |
+
+### `start-all.sh` says `docker/.env` is incomplete
+
+**Symptom:** `ERROR: …/docker/.env is incomplete. It has no value for:` and the names of settings.
+No stack is started and nothing is written; at boot, `ai-workstation.service` fails.
+
+**Cause:** a database that is already on this machine needs these settings and the file gives
+them no value: it was emptied or cut short, or lines were removed. `start-all.sh` looks for these
+before anything else:
+
+| Setting | Needed when there is |
+|---|---|
+| `POSTGRES_ADMIN_PASSWORD`, `LANGFUSE_DB_PASSWORD` (the latter not with `langfuse` in `DISABLED_SERVICES`) | the `postgres` container or the `ai-storage_postgres-data` volume |
+| `AUTHENTIK_PG_PASSWORD`, `AUTHENTIK_SECRET_KEY` | the `authentik-postgres` container, or a database in `/data/authentik/postgres` |
+| `DIFY_DB_PASSWORD` | the `dify-db` container or the `ai-agentic_dify-db-data` volume, with or without `DIFY_AT_BOOT` |
+
+It asks Docker only when one of them has no value, and stops too if Docker cannot say what is
+there. It checks that these have a value, not that the value is right, and no other setting.
+
+**Fix:** put the file back from a copy by writing into it. Do not replace it (`mv`, `cp` over a
+removed file, an editor that saves to a new file): the Loadout Manager mounts that one file. A
+backup run of mode `all` or `configs` keeps a copy as `docker-env`; take the newest run from
+before the file was damaged, as a later one holds the damaged file. The copy holds secrets.
+
+```bash
+sudo ls /data/backups                                   # pick a run
+(umask 077; sudo cat /data/backups/<date-time>/docker-env > docker/.env)
+bash scripts/start-all.sh                               # at boot: sudo systemctl start ai-workstation
+```
+
+Settings added since that run have to be added again. Without a copy, add the missing lines with
+the values the stacks were set up with. Do not run `init-secrets.sh` without an option: it makes
+new passwords, which the existing databases refuse.
 
 ### Dify Is Down After a Reboot
 

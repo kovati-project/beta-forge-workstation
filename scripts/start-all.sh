@@ -66,6 +66,11 @@ if ! docker info &>/dev/null; then
     exit 1
 fi
 
+# ── Pre-flight: docker/.env is complete (check only) ─────────────────────────
+# First of all pre-flights: nothing is added to an incomplete settings file, and no
+# stack is touched with one (lib/databases.sh).
+require_db_settings "$REPO_ROOT/docker/.env" || exit 1
+
 # ── Pre-flight: MCP_AUTH_TOKEN ───────────────────────────────────────────────
 # The MCP servers refuse to start without it (#138) and restart-loop; open-webui
 # also takes it. A docker/.env that predates it gets one added (nothing else is
