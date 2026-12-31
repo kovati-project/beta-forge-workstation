@@ -417,6 +417,13 @@ it), the API cannot tell what they say and fails closed:
   the write counts as running: the settings as last read are used and nothing is
   refused. A copy equal to `docker/.env`, and a copy under another name, change
   nothing.
+* The loadout manager cleans up temporary files left by an interrupted save, in
+  `docker/`, `docker/env-pending/` and its data folder: one it has seen
+  unchanged for ten minutes is removed. This never removes a `.env.bak-write-*`
+  or a backup, and nothing in the two `docker/` folders while a write is
+  unfinished. In its container `docker/` is read-only: what a host script left
+  there, the next script that looks for an unfinished write removes, and the
+  manager's log names it once.
 * Not detected: a file with no unfinished write beside it that was cut short but
   still holds some settings, or that is valid UTF-8 with wrong content, is read
   as it is. So is an empty file that was never read with settings in it

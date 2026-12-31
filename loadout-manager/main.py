@@ -48,6 +48,7 @@ from api import whisper_watch
 from api import service_probe
 from api.caller_left import CallerLeft, unless_gone
 from api import container_watch
+from api import leftovers
 from api import job_watch
 from api import alert_ends
 from api import notify
@@ -2633,6 +2634,17 @@ async def _start_service_probe():
 @app.on_event("shutdown")
 async def _stop_service_probe():
     await service_probe.stop()
+
+
+@app.on_event("startup")
+async def _start_leftover_cleanup():
+    """Clean up temporary files left by an interrupted save."""
+    leftovers.start()
+
+
+@app.on_event("shutdown")
+async def _stop_leftover_cleanup():
+    await leftovers.stop()
 
 
 @app.on_event("startup")
