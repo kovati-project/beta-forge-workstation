@@ -363,7 +363,7 @@ DB_SETTINGS=" POSTGRES_ADMIN_PASSWORD:postgres LANGFUSE_DB_PASSWORD:postgres \
 # db_deployed <container> <all container names> <all volume names>: is this database
 # there already, as its container or as the data it keeps? Nothing else counts.
 db_deployed() {
-    local dir="${STORAGE_ROOT:-/data}/authentik/postgres"
+    local dir=/data/authentik/postgres   # as compose.auth.yml mounts it: not STORAGE_ROOT
     ! grep -qxF -- "$1" <<< "$2" || return 0
     case "$1" in
         postgres) grep -qxF -- ai-storage_postgres-data <<< "$3" ;;
@@ -384,7 +384,7 @@ db_deployed() {
 # changed. Needs service_disabled (lib/optional-services.sh).
 # Returns 1, with the reason and the way back on stderr.
 require_db_settings() {
-    local file=$1 item key db value present="" volumes="" answered=1 rc=0
+    local file=$1 item key db value present="" volumes="" answered=1 rc=0 quoted
     local -a lacking=() stop=()
     # there, but not a file that can be read: what the caller does next says so
     [[ ! -e "$file" || ( -f "$file" && -r "$file" ) ]] || return 0
@@ -420,7 +420,11 @@ require_db_settings() {
         echo "  Nothing was started and nothing was added to the file."
         echo "  Put it back from a copy by writing into it (do not replace it: the Loadout Manager"
         echo "  mounts this one file):"
-        printf '    (umask 077; sudo cat /data/backups/<date-time>/docker-env > %q)\n' "$file"
+        # The shell empties the file before `cat` runs: test the copy and keep the file first.
+        printf -v quoted '%q' "$file"
+        echo "    b=/data/backups/<date-time>/docker-env"
+        echo "    (umask 077; sudo test -s \"\$b\" && { [ ! -f $quoted ] || cp $quoted $quoted.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $quoted)"
+        echo "  If the last \`sudo cat\` fails, the .bak-before-restore- copy beside the file has the old one."
         echo "  Take the newest backup run that still has these settings. Without a copy, add the"
         echo "  lines with the values the stacks were set up with. Do not run init-secrets.sh"
         echo "  without an option: it makes new passwords, which the existing databases refuse."

@@ -46,6 +46,8 @@ echo "server: {}" > "$REPO/configs/searxng/settings.yml"
 # the host's secrets).
 cp "$REAL_ROOT"/scripts/init-secrets.sh "$REPO/scripts/"
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+# lib/databases.sh looks under /data for Authentik's database.
+sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/lib/databases.sh" > "$REPO/scripts/lib/databases.sh"
 mkdir -p "$REPO/loadout-manager"
 cp "$REAL_ROOT"/loadout-manager/profiles.yaml "$REPO/loadout-manager/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
@@ -1824,7 +1826,9 @@ stops "empty file, all three" $DB_KEYS
 check "empty file: says what was done and how to get the file back" bash -c \
     'grep -q "Nothing was started and nothing was added to the file" "$WORK/err" \
      && grep -q "do not replace it" "$WORK/err" \
-     && grep -q "(umask 077; sudo cat /data/backups/<date-time>/docker-env > $0)" "$WORK/err" \
+     && grep -qxF "    b=$WORK/data/backups/<date-time>/docker-env" "$WORK/err" \
+     && grep -qxF "    (umask 077; sudo test -s \"\$b\" && { [ ! -f $0 ] || cp $0 $0.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $0)" "$WORK/err" \
+     && grep -q "If the last .sudo cat. fails, the .bak-before-restore- copy" "$WORK/err" \
      && grep -q "Do not run init-secrets.sh" "$WORK/err"' "$ENVF"
 check "empty file: Docker answered, and it does not say otherwise" bash -c '! grep -q "Docker did not say" "$WORK/err"'
 printf '\0\0\0\0\0\0\0\0' > "$ENVF"; boot STUB_CONTAINERS="postgres"
@@ -1841,6 +1845,9 @@ check "authentik directory empty and readable (before the first start): not depl
 : > "$AK_DATA/PG_VERSION"; : > "$ENVF"; boot STUB_CONTAINERS=""
 # shellcheck disable=SC2086
 stops "authentik directory with PG_VERSION" $AK_KEYS
+: > "$ENVF"; boot STUB_CONTAINERS="" STORAGE_ROOT="$WORK/elsewhere"
+# shellcheck disable=SC2086
+stops "STORAGE_ROOT elsewhere, Authentik's database where compose mounts it" $AK_KEYS
 rm -f "$AK_DATA/PG_VERSION"
 if [ "$(id -u)" != 0 ]; then   # root can look into any directory
     for mode in 000 600 300; do   # unreadable and unsearchable, one of the two, the other
@@ -1977,6 +1984,77 @@ if [ "$(id -u)" != 0 ]; then   # an unreadable file is not an empty one
 fi
 rm -f "$ENVF".* "$WORK/env.before"
 seed_env
+
+# ── restoring docker/.env: the printed command and the runbook's ─────────────
+# Each is run as it stands, with only the run name filled in. sudo is a shell
+# function here, so the real one is not reached.
+echo "restoring docker/.env from a backup"
+RR="$WORK/restore dir"   # with a space, as a checkout path may have
+RENV="$RR/docker/.env"
+mkdir -p "$RR/docker" "$RR/scripts" "$WORK/data/backups/good" "$WORK/data/backups/empty" \
+    "$WORK/data/backups/no-docker-env"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$RR/scripts/start-all.sh"
+db_env > "$WORK/data/backups/good/docker-env"
+: > "$WORK/data/backups/empty/docker-env"
+# shellcheck disable=SC2329  # called by the commands under test
+sudo() {
+    if [ "$1" = cat ] && [ -n "${STUB_CAT_FAIL:-}" ]; then printf 'cut'; return 1; fi
+    "$@"
+}
+export -f sudo
+: > "$RENV"
+# shellcheck disable=SC2329  # the two functions are called by require_db_settings
+(
+    # shellcheck source=/dev/null
+    source "$REPO/scripts/lib/databases.sh"
+    service_disabled() { return 1; }
+    docker() { [ "$1" != ps ] || echo postgres; }
+    require_db_settings "$RENV"
+) 2> "$WORK/message"
+sed -n '/^    b=/,/^    (umask/p' "$WORK/message" > "$WORK/restore.printed"
+awk '/^### `start-all.sh` says/ { s = 1 } s && /^```bash$/ { f = 1; next } f && /^```$/ { exit } f' \
+    "$REAL_ROOT/docs/troubleshooting-runbook.md" | sed "s#/data/#$WORK/data/#g" > "$WORK/restore.runbook"
+# restore <printed|runbook> <run> [first line for the shell]
+restore() {
+    ( cd "$RR" && bash -c "${3:-}
+$(sed "s/<date-time>/$2/g" "$WORK/restore.$1")" ) 2>&1 | cat > "$WORK/out"
+}
+old_env() {
+    rm -f "$RENV" "$RENV".bak-*
+    printf 'WEBUI_SECRET_KEY=only-copy-of-this\n' > "$RENV"
+    chmod 644 "$RENV"
+    cp "$RENV" "$WORK/old.env"
+}
+kept() { cmp -s "$RENV" "$WORK/old.env"; }
+copy_is_old() {
+    local c=("$RENV".bak-before-restore-*)
+    [ "${#c[@]}" = 1 ] && cmp -s "${c[0]}" "$WORK/old.env" && [ "$(stat -c %a "${c[0]}")" = 600 ]
+}
+restored() { cmp -s "$RENV" "$WORK/data/backups/good/docker-env"; }
+for how in printed runbook; do
+    for bad in mistyped no-docker-env empty; do
+        old_env; restore "$how" "$bad"
+        check "$how command, $bad run: the file is as it was"  kept
+    done
+    old_env; restore "$how" good
+    check "$how command, good run: restored"                   restored
+    check "$how command, good run: the old file kept, 0600"    copy_is_old
+    rm -f "$RENV" "$RENV".bak-*; restore "$how" good
+    check "$how command, no docker/.env: restored"             restored
+    check "$how command, no docker/.env: made 0600"            bash -c '[ "$(stat -c %a "$0")" = 600 ]' "$RENV"
+    # a full folder: not one byte can be written
+    old_env; restore "$how" good 'exec > /dev/null 2>&1; ulimit -f 0'
+    check "$how command, no room for the copy: the file is as it was"  kept
+    check "$how command, no room for the copy: it was tried"   bash -c 'compgen -G "$0.bak-before-restore-*" > /dev/null' "$RENV"
+    if [ "$(id -u)" != 0 ]; then   # root can write into any folder
+        old_env; chmod 555 "$RR/docker"; restore "$how" good; chmod 755 "$RR/docker"
+        check "$how command, read-only folder: the file is as it was"  kept
+    fi
+    old_env; restore "$how" good 'export STUB_CAT_FAIL=1'
+    check "$how command, reading the copy fails half way: the old file is beside it"  copy_is_old
+done
+unset -f sudo
+rm -rf "$RR"
 
 # ── DIFY_AT_BOOT: the boot starts Dify only when asked ───────────────────────
 echo "start-all.sh and update.sh DIFY_AT_BOOT"

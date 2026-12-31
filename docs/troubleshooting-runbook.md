@@ -62,6 +62,9 @@ before anything else:
 It asks Docker only when one of them has no value, and stops too if Docker cannot say what is
 there. It checks that these have a value, not that the value is right, and no other setting.
 
+A Dify you no longer use: put any value on its `DIFY_DB_PASSWORD` line, or remove its container
+and volume (removing the volume deletes its data).
+
 **Fix:** put the file back from a copy by writing into it. Do not replace it (`mv`, `cp` over a
 removed file, an editor that saves to a new file): the Loadout Manager mounts that one file. A
 backup run of mode `all` or `configs` keeps a copy as `docker-env`; take the newest run from
@@ -69,13 +72,22 @@ before the file was damaged, as a later one holds the damaged file. The copy hol
 
 ```bash
 sudo ls /data/backups                                   # pick a run
-(umask 077; sudo cat /data/backups/<date-time>/docker-env > docker/.env)
+B=/data/backups/<date-time>/docker-env
+sudo test -s "$B" && (umask 077
+  { [ ! -f docker/.env ] || cp docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)"; } &&
+  sudo cat "$B" > docker/.env)
 bash scripts/start-all.sh                               # at boot: sudo systemctl start ai-workstation
 ```
 
+If the last `sudo cat` fails, the `.bak-before-restore-` copy beside `docker/.env` has the old one.
 Settings added since that run have to be added again. Without a copy, add the missing lines with
 the values the stacks were set up with. Do not run `init-secrets.sh` without an option: it makes
 new passwords, which the existing databases refuse.
+
+A lost `LANGFUSE_DB_PASSWORD` need not be the old one: put a new value of at least 16 letters and
+digits on its line, start the `postgres` container if it is not running (`docker start postgres`),
+and run `bash scripts/init-secrets.sh --sync-db-role-passwords`, which sets the database role to
+that value. Then run `start-all.sh`.
 
 ### Dify Is Down After a Reboot
 
