@@ -21,8 +21,9 @@
 #       bad     it is not (no marker, another one, no answer, read error, read-only)
 #       unset   nothing is recorded for ROOT
 #       unsure  this user cannot tell (permissions): a warning, not a stop
-#     and DATA_DISK_SAYS, one sentence for the person. It is empty for ok, and for an
-#     unset that a script above this one has said already (start-all.sh runs
+#     and DATA_DISK_SAYS, one sentence for the person. It is empty for ok, for an
+#     unset where no disk could be missing (data_disk_expected), and for an unset
+#     that a script above this one has said already (start-all.sh runs
 #     healthcheck.sh).
 #
 # DATA_DISK_TIMEOUT: seconds the disk has to answer (default 10).
@@ -48,6 +49,15 @@ data_disk_limit() {
 # data_disk_run CMD...: with a time limit, as a disk that hangs must not hold the caller
 data_disk_run() {
     timeout --foreground -k 2 "$(data_disk_limit)" "$@"
+}
+
+# data_disk_expected ROOT: could a disk be missing here? No only when findmnt says that
+# ROOT lies on the disk of / and /etc/fstab has no line for it.
+data_disk_expected() {
+    local on
+    data_disk_run findmnt --fstab -n --mountpoint "$1" >/dev/null 2>&1 && return 0
+    on=$(data_disk_run findmnt -n -o TARGET -T "$1" 2>/dev/null) || return 0
+    [ "$on" != / ]
 }
 
 # data_disk_recorded ROOT: the id recorded for ROOT, nothing when there is none
@@ -79,7 +89,7 @@ data_disk_check() {
     want=$(data_disk_recorded "$root")
     if [ -z "$want" ]; then
         DATA_DISK_STATE="unset"
-        if [ "${DATA_DISK_HINTED:-}" != "$root" ]; then
+        if [ "${DATA_DISK_HINTED:-}" != "$root" ] && data_disk_expected "$root"; then
             export DATA_DISK_HINTED="$root"
             DATA_DISK_SAYS=$(data_disk_hint "$root")
         fi

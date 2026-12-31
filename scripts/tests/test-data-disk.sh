@@ -54,6 +54,8 @@ done
 [ -z "${STUB_SUDO_SLOW:-}" ] || sleep "$STUB_SUDO_SLOW"
 limit=()
 if [ "$1" = timeout ]; then limit=("${@:1:5}"); shift 5; fi   # timeout --foreground -k 2 N
+# STUB_RACE: another run writes this to the marker before the chmod
+if [ "$1" = chmod ] && [ -n "${STUB_RACE:-}" ]; then printf '%s\n' "$STUB_RACE" > "${!#}"; fi
 case "$1" in
     mkdir|cat|chmod|ls) exec ${limit[@]+"${limit[@]}"} "$@" ;;
     tee) [ -z "${STUB_TEE_FAIL:-}" ] || { echo "tee: Read-only file system" >&2; exit 1; }
@@ -63,13 +65,19 @@ case "$1" in
 esac
 EOF
 # STUB_MOUNTS: the folders that are mount points. STUB_OPTIONS: their mount options.
+# STUB_FSTAB: the folders that /etc/fstab names. STUB_TARGET: the disk that any other
+# folder lies on (default /, the system disk). STUB_FINDMNT_EXIT: findmnt is missing
+# (127) or does not know what it is asked.
 cat > "$STUB/findmnt" <<'EOF'
 #!/usr/bin/env bash
+[ -z "${STUB_FINDMNT_EXIT:-}" ] || exit "$STUB_FINDMNT_EXIT"
 path=${!#}
+mounted() { [[ " ${STUB_MOUNTS:-} " == *" $path "* ]]; }
 case "$*" in
-    *--mountpoint*) [[ " ${STUB_MOUNTS:-} " == *" $path "* ]] || exit 1; echo /dev/stub ;;
+    *--fstab*) [[ " ${STUB_FSTAB:-} " == *" $path "* ]] || exit 1; echo "$path /dev/stub ext4 defaults" ;;
+    *--mountpoint*) mounted || exit 1; echo /dev/stub ;;
     *OPTIONS*) echo "${STUB_OPTIONS:-rw,relatime}" ;;
-    *TARGET*) echo / ;;
+    *TARGET*) if mounted; then echo "$path"; else echo "${STUB_TARGET:-/}"; fi ;;
     *) exit 97 ;;
 esac
 EOF
@@ -111,17 +119,52 @@ no_sudo() { ! grep -q . "$LOG"; }
 
 echo "a machine that has set no marker"
 fresh
-ask
+ask STUB_MOUNTS="$DATA"
 check "goes on, unset" answers 0 unset "Data disk: no marker is set for $DATA"
 check "...in one line that says how" answers 0 unset "Set one: bash scripts/mark-data-disk.sh $DATA"
 check "...one line" [ "$(wc -l <<<"$OUT")" -eq 1 ]
-ask DATA_DISK_HINTED="$DATA"
+ask STUB_MOUNTS="$DATA" DATA_DISK_HINTED="$DATA"
 check "already said by the script above: not again" [ "$OUT" = "0 unset " ]
-OUT=$(run_env bash -c 'set -eu; . "$0"; data_disk_check "$1"; bash -c "echo \$DATA_DISK_HINTED"' "$COPY/scripts/lib/data-disk.sh" "$DATA")
+OUT=$(run_env STUB_MOUNTS="$DATA" bash -c 'set -eu; . "$0"; data_disk_check "$1"; bash -c "echo \$DATA_DISK_HINTED"' "$COPY/scripts/lib/data-disk.sh" "$DATA")
 check "...which it tells the scripts it runs" [ "$OUT" = "$DATA" ]
 printf 'x\n' > "$MARKER"
 ask
 check "a marker on the disk that this machine did not record is not looked at" answers 0 unset
+
+echo "the line only where a disk could be missing"
+fresh
+ask
+check "a folder on the system disk: nothing said" [ "$OUT" = "0 unset " ]
+ask STUB_TARGET=/mnt/big
+check "a folder on a disk mounted higher up: said" answers 0 unset "no marker is set"
+ask STUB_FSTAB="$DATA"
+check "a disk named in fstab that is not mounted: said" answers 0 unset "no marker is set"
+ask STUB_FINDMNT_EXIT=127
+check "no findmnt: said" answers 0 unset "no marker is set"
+ask STUB_FINDMNT_EXIT=1
+check "a findmnt that does not know the question: said" answers 0 unset "no marker is set"
+mark n
+check "the setting command on a folder: says that it gains almost nothing" said "is a folder on the system disk: it cannot go missing"
+check "...and still asks" eval '[ "$RC" -eq 1 ] && said "Nothing changed."'
+mark n STUB_MOUNTS="$DATA"
+check "...not for a disk of its own" lacks "folder on the system disk"
+mark n STUB_FSTAB="$DATA"
+check "...not for a disk that is only not mounted" eval '! said "folder on the system disk" && said "it is NOT mounted now"'
+mark y
+check "a folder can still be marked" [ "$RC" -eq 0 -a -s "$MARKER" -a -s "$RECORD" ]
+
+echo "two runs at once, and a marker that is a link"
+fresh
+mark y STUB_MOUNTS="$DATA" STUB_RACE=written-by-the-other-run
+check "what the disk holds is recorded" [ "$RC" -eq 0 -a "$(record_of "$DATA")" = written-by-the-other-run ]
+fresh
+mark y STUB_MOUNTS="$DATA" STUB_RACE=' '
+check "a marker emptied meanwhile: exit 1, nothing recorded" [ "$RC" -eq 1 -a ! -e "$RECORD" ]
+fresh
+ln -s "$WORK/elsewhere" "$MARKER"
+mark y STUB_MOUNTS="$DATA"
+check "a marker that is a link: exit 1, says so" eval '[ "$RC" -eq 1 ] && said "is a link: remove it"'
+check "...nothing written through it, nothing recorded" [ ! -e "$WORK/elsewhere" -a ! -e "$RECORD" ]
 
 echo "the setting command asks first"
 fresh

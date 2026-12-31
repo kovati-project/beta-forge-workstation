@@ -54,6 +54,8 @@ if $NEW_DISK && [ -n "$RECORDED" ]; then exit 0; fi
 [ -d "$ROOT" ] || die "$ROOT is not a folder: mount the data disk first"
 # else a marker that is there would look absent and be written over
 [ -x "$ROOT" ] || die "this user cannot open $ROOT (sudo chmod 755 $ROOT)"
+# else the marker would be written, as root, to wherever the link points
+[ ! -L "$MARKER" ] || die "$MARKER is a link: remove it, then run this again"
 if [ -e "$DATA_DISK_RECORD" ] && [ ! -r "$DATA_DISK_RECORD" ]; then
     die "cannot read $DATA_DISK_RECORD (sudo chmod 644 $DATA_DISK_RECORD)"
 fi
@@ -110,6 +112,9 @@ fi
 if [ -n "$RECORDED" ]; then
     echo "WARNING: this machine expects another marker. Go on only if this is the new data disk."
 fi
+if [ -z "$MOUNTED" ] && ! data_disk_expected "$ROOT"; then
+    echo "Note: $ROOT is a folder on the system disk: it cannot go missing, and gains almost nothing from a marker."
+fi
 if [ -z "$MOUNTED" ]; then
     echo "WARNING: if $ROOT should be a disk of its own, it is NOT mounted now: answer no, mount it, run this again."
 fi
@@ -127,6 +132,10 @@ if [ -z "$ID" ]; then
 fi
 # readable without sudo, whatever the umask
 as_root chmod 644 "$MARKER" || die "cannot make $MARKER readable"
+# record what the disk holds now: a second run at the same time may have written it
+ID=$(as_root cat -- "$MARKER") || die "cannot read $MARKER"
+ID=${ID//[[:space:]]/}
+[ -n "$ID" ] || die "$MARKER is empty: run this again"
 
 # The record: one line per storage root. Replaced by a rename, so never half written.
 tmp=$(mktemp "$DATA_DISK_RECORD.XXXXXX") || die "cannot write next to $DATA_DISK_RECORD: not recorded"

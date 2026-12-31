@@ -1229,6 +1229,21 @@ mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
 # The data-disk marker (mark-data-disk.sh): on the wrong disk no stack is started.
 # shellcheck disable=SC2016  # the stub's own expansion
 printf '#!/usr/bin/env bash\necho "hinted=${DATA_DISK_HINTED:-}"\n' > "$REPO/scripts/healthcheck.sh"
+# findmnt: the storage root has a disk of its own; STUB_SYSDISK=1: it is a folder on
+# the system disk. STUB_OPTIONS: the mount options.
+mkdir -p "$WORK/disk-bin"
+cat > "$WORK/disk-bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--fstab*) exit 1 ;;
+    *OPTIONS*) echo "${STUB_OPTIONS:-rw,relatime}" ;;
+    *) if [ -n "${STUB_SYSDISK:-}" ]; then echo /; else echo "${!#}"; fi ;;
+esac
+EOF
+chmod +x "$WORK/disk-bin/findmnt"
+OLD_PATH=$PATH; PATH="$WORK/disk-bin:$PATH"
+run start-all.sh STUB_SYSDISK=1 STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "disk, a folder on the system disk: not a word"      bash -c '[ "$RC" = 0 ] && ! grep -qi "data.disk\|marker" "$0" "$1"' "$WORK/out" "$WORK/err"
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "disk, never set: exit 0, the stacks start"          bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
 check "disk, never set: one line says how to set it"       test "$(grep -c "Data disk: no marker is set for $WORK/data" "$WORK/out")" -eq 1
@@ -1253,11 +1268,9 @@ disk_refused "set and absent" "does not hold this machine's data-disk marker"
 echo disk-id-2 > "$WORK/data/ai-workstation-data-disk"
 disk_refused "another disk's marker" "holds the marker of another disk"
 echo disk-id-1 > "$WORK/data/ai-workstation-data-disk"
-mkdir -p "$WORK/ro-bin"
-printf '#!/usr/bin/env bash\necho ro,relatime\n' > "$WORK/ro-bin/findmnt"; chmod +x "$WORK/ro-bin/findmnt"
-OLD_PATH=$PATH; PATH="$WORK/ro-bin:$PATH"
+export STUB_OPTIONS=ro,relatime
 disk_refused "read-only" "is mounted read-only"
-PATH=$OLD_PATH
+unset STUB_OPTIONS
 if [ "$(id -u)" -ne 0 ]; then
     chmod 000 "$WORK/data/ai-workstation-data-disk"
     run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
@@ -1266,6 +1279,7 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 rm -f "$REPO/scripts/.data-disk" "$WORK/data/ai-workstation-data-disk"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/healthcheck.sh"
+PATH=$OLD_PATH
 
 # #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""

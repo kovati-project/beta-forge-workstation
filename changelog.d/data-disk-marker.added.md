@@ -3,7 +3,8 @@
   mounted, or another disk), `start-all.sh` starts no stack, `backup.sh` makes no
   backup and removes no old one, and `healthcheck.sh` fails. Before, containers
   started on empty folders and the backup saved them as a good run. Without a marker
-  nothing changes: these scripts only say in one line how to set one.
-  `setup-storage.sh` marks a new, empty disk mounted at `/data` by itself.
+  nothing changes; where `/data` has a disk of its own, these scripts say in one line
+  how to set one. `setup-storage.sh` marks a new, empty disk mounted at `/data` by
+  itself.
 - The nightly backup service waits for `/data` to be mounted
   (`RequiresMountsFor=/data`), after `install-backup-timer.sh` has run again.

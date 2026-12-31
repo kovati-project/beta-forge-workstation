@@ -1336,9 +1336,17 @@ mkdir -p "$D" "$WORK/disk-bin" "$R/scripts" "$R/docker"
 cp "$SCRIPT" "$R/scripts/"
 cp -R "$HERE/../lib" "$R/scripts/"
 SCRIPT="$R/scripts/healthcheck.sh"
-# A mount that answers STUB_OPTIONS; reading the marker hangs with STUB_HANG_DISK=1
-# shellcheck disable=SC2016  # the stubs' own expansions
-printf '#!/usr/bin/env bash\necho "${STUB_OPTIONS:-rw,relatime}"\n' > "$WORK/disk-bin/findmnt"
+# findmnt: the storage root has a disk of its own, mounted with STUB_OPTIONS;
+# STUB_SYSDISK=1: it is a folder on the system disk. Reading the marker hangs with
+# STUB_HANG_DISK=1.
+cat > "$WORK/disk-bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--fstab*) exit 1 ;;
+    *OPTIONS*) echo "${STUB_OPTIONS:-rw,relatime}" ;;
+    *) if [ -n "${STUB_SYSDISK:-}" ]; then echo /; else echo "${!#}"; fi ;;
+esac
+EOF
 # shellcheck disable=SC2016  # the stubs' own expansions
 printf '#!/usr/bin/env bash\nif [ -n "${STUB_HANG_DISK:-}" ] && [[ "${!#}" == */ai-workstation-data-disk ]]; then exec sleep 30; fi\nexec %s "$@"\n' \
     "$(command -v cat)" > "$WORK/disk-bin/cat"
@@ -1356,6 +1364,9 @@ never=$(summary) warnings=$(grep -c 'warning(s)' "$WORK/out")
 disk_hc DATA_DISK_HINTED="$D"
 check "never set, said by start-all.sh already: not again" lines_with "Data disk" 0
 check "never set: the hint counts as nothing" test "$(summary)" = "$never"
+disk_hc STUB_SYSDISK=1
+check "never set, a folder on the system disk: not a word" lines_with "Data disk" 0
+check "never set, a folder on the system disk: the same result" test "$rc $(summary)" = "0 $never"
 
 printf 'disk-id-1 %s\n' "$D" > "$R/scripts/.data-disk"
 printf 'disk-id-1\n' > "$D/ai-workstation-data-disk"

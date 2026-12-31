@@ -2911,6 +2911,17 @@ refused() {
     check "$1: says that nothing was done" grep -q "No backup was made, and no old run was removed" <<<"$OUT"
     check "$1: nothing under the storage root changed, the old run is there" [ "$(tree)" = "$before" ]
 }
+# findmnt: the storage root has a disk of its own; STUB_SYSDISK=1: it is a folder on
+# the system disk
+cat > "$STUB/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--fstab*) exit 1 ;;
+    *OPTIONS*) echo rw,relatime ;;
+    *) if [ -n "${STUB_SYSDISK:-}" ]; then echo /; else echo "${!#}"; fi ;;
+esac
+EOF
+chmod +x "$STUB/findmnt"
 marked_env
 stamp; run_backup configs
 check "set and present: exits 0" [ "$RC" -eq 0 ]
@@ -2950,6 +2961,12 @@ stamp; run_backup configs
 check "never set for this root: exits 0, as before" [ "$RC" -eq 0 ]
 check "never set: one line says how to set it" [ "$(grep -c "Data disk: no marker is set for $DATA" <<<"$OUT")" -eq 1 ]
 check "never set: a run is made and the old one removed" [ -f "$RUN/MANIFEST.txt" -a ! -e "$ROOT/20200101-000000" ]
+STUB_SYSDISK=1; export STUB_SYSDISK
+stamp; run_backup configs
+# shellcheck disable=SC2016  # expanded when the check runs
+check "never set, a folder on the system disk: not a word" eval '[ "$RC" -eq 0 ] && ! grep -qi "data.disk\|marker" <<<"$OUT"'
+unset STUB_SYSDISK
+rm "$STUB/findmnt"
 BACKUP_SH=""
 
 echo ""
