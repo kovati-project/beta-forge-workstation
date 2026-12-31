@@ -7,22 +7,25 @@ is reported here: in the log, in the Activity feed and on the entry (GET
 
 ``<schedule file name>-checked.json``, next to the schedule file, holds the
 minute the scheduler last looked, the enabled entries it saw then and, for each,
-when it was first seen like that. Only an entry that is still as it was seen can
-have missed a run: one added, edited or enabled since is not reported, nor is
-anything without such a file. What ran is told by the entry's ``last_run``, which
-is saved at once, so this file does not have to be exact: it is written when the
-entries change, when a run is reported, when the clock stepped back, and
-otherwise every SAVE_EVERY seconds, not on every 30 s pass.
+when it was first seen like that and what was said not to run again. Only an
+entry that is still as it was seen can have missed a run: one added, edited or
+enabled since is not reported, nor is anything without such a file. What ran is
+told by the entry's ``last_run``, which is saved at once, so this file does not
+have to be exact: it is written when the entries change, when a run is reported,
+when the clock stepped back, and otherwise every SAVE_EVERY seconds, not on every
+30 s pass.
 
-A clock found behind the saved minute was ahead then, or is behind now. Either
-way the runs are looked for from the time it shows now, as the scheduler starts
-them by that time. What was said about later times is put right on that pass.
+A clock found behind the saved minute was ahead then, or is behind now, which
+cannot be told apart. Either way the runs are looked for from the time it shows
+now, as the scheduler starts them by that time, and what was said about later
+times is put right on that pass. Only a clock that was never set
+(CLOCK_SET_SINCE) takes nothing back.
 """
 
 import json
 import logging
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -41,9 +44,13 @@ CLOCK_BACK_LIMIT = 2 * 86400
 RAN_EARLY = 300
 # A saved minute older than this is not believed (a clock that was never set).
 MAX_GAP = 366 * 86400
+# No clock that shows an earlier time than this is right: it was never set. The
+# size of a step back cannot tell that: a clock years ahead steps back as far.
+CLOCK_SET_SINCE = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
 
-# (minute as Unix time, {entry id: shape}, {entry id: minute first seen so})
-Look = Tuple[int, Dict[str, str], Dict[str, float]]
+# (minute as Unix time, {entry id: shape}, {entry id: minute first seen so},
+#  {entry id: the last_due it was said not to run again})
+Look = Tuple[int, Dict[str, str], Dict[str, float], Dict[str, str]]
 
 # This process's last look ("seen") and what the file holds ("saved"). Empty
 # until the file has been read.
@@ -72,15 +79,21 @@ def _check(entries, now, schedule_path, save_entries) -> None:
     armed = {e["id"]: json.dumps([e["profile"], e["time"], e.get("days"), str(tz)])
              for e in entries if e.get("enabled", True)}
 
-    missed, back, since = [], False, dict.fromkeys(armed, minute)
+    missed, back, since, told = [], False, dict.fromkeys(armed, minute), {}
     if _memory["seen"] is not None:
-        before, was_armed, was_since = _memory["seen"]
+        before, was_armed, was_since, was_told = _memory["seen"]
         back = minute < before
+        told = {e["id"]: was_told[e["id"]] for e in entries if e["id"] in was_told}
         if before - minute <= CLOCK_BACK_LIMIT:
-            # One first seen now is dated no earlier than the last look: it did
-            # not exist for the times a clock that stepped back shows again.
-            since = {key: was_since.get(key, 0) if was_armed.get(key) == shape
-                     else max(before, minute) for key, shape in armed.items()}
+            for key, shape in armed.items():
+                # One first seen now is dated no earlier than the last look: it
+                # did not exist for the times a clock that stepped back shows again.
+                first = was_since.get(key, 0) if was_armed.get(key) == shape \
+                    else max(before, minute)
+                # Further ahead than a step back is believed for: a damaged value,
+                # which would silence its entry for good.
+                if first - minute <= CLOCK_BACK_LIMIT:
+                    since[key] = first
         if not back and minute - before <= MAX_GAP:
             for entry in entries:
                 shape = armed.get(entry["id"])
@@ -92,7 +105,7 @@ def _check(entries, now, schedule_path, save_entries) -> None:
                     missed.append((entry, times))
 
     # In memory first: whatever fails below, this process reports a run once.
-    _memory["seen"] = (minute, armed, since)
+    _memory["seen"] = (minute, armed, since, told)     # `told` is added to below
     # Then the report, the entry and last the file: a crash in between reports
     # the run again after the restart, where the other order would lose it.
     changed = bool(missed)
@@ -107,7 +120,7 @@ def _check(entries, now, schedule_path, save_entries) -> None:
             text = (f"{len(times)} scheduled switches to loadout '{entry['profile']}' missed, "
                     f"the latest at {latest}; none is run late")
         _report(entry, text)
-    if back:
+    if back and minute >= CLOCK_SET_SINCE:
         # A report for a time still to come would also hide a real miss of it.
         for entry in entries:
             at = entry.get("last_missed")
@@ -115,12 +128,16 @@ def _check(entries, now, schedule_path, save_entries) -> None:
                 del entry["last_missed"]
                 entry.pop("missed_count", None)
                 changed = True
-                _report(entry, "the clock has been set back: the switch to loadout "
-                               f"'{entry['profile']}' reported as missed at {_when(at, tz)} "
-                               "was not due yet")
+                _report(entry, "the clock now shows an earlier time than before: the note that "
+                               f"the switch to loadout '{entry['profile']}' was missed at "
+                               f"{_when(at, tz)} is removed, as by this clock that time is still "
+                               "to come")
     # Said when it can first be told: after the step back, or after a miss.
     for entry in entries if back else [entry for entry, _ in missed]:
-        if entry["id"] in armed and _next_already_ran(entry, now):
+        key = entry["id"]
+        if key in armed and told.get(key) != entry.get("last_due") \
+                and _next_already_ran(entry, now):
+            told[key] = entry["last_due"]
             _report(entry, f"scheduled switch to loadout '{entry['profile']}' will not run at "
                            f"{entry['last_due']}: it already ran for that time, before the clock "
                            "was set back. Delete the entry and add it again if it should run then")
@@ -202,12 +219,13 @@ def _read(path: Path) -> Optional[Look]:
     try:
         data = json.loads(path.read_bytes())
         mark, armed = data["checked"], data["entries"]
-        since = data.get("since", {})       # not in a file saved before it was
-        if not isinstance(armed, dict) or not isinstance(since, dict) \
+        # Not in a file saved before these were.
+        since, told = data.get("since", {}), data.get("told", {})
+        if not all(isinstance(part, dict) for part in (armed, since, told)) \
                 or any(type(t) not in (int, float) or not math.isfinite(t)
                        for t in (mark, *since.values())):
             raise ValueError("unexpected content")
-        return int(mark), armed, since
+        return int(mark), armed, since, told
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as e:
@@ -220,7 +238,7 @@ def _write(path: Path, look: Look) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         state_files.replace_durably(
-            path, json.dumps({"checked": look[0], "entries": look[1], "since": look[2]}),
+            path, json.dumps(dict(zip(("checked", "entries", "since", "told"), look))),
             path.with_suffix(".json.tmp"))
         return True
     except OSError as e:

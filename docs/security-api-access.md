@@ -930,17 +930,24 @@ in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
 
-When a clock that was ahead is set back, missed runs are looked for again from the
-time it then shows:
+The scheduler cannot tell a clock that was ahead from one that is behind now.
+Whenever the clock shows an earlier time than at its last look, missed runs are
+looked for again from that time:
 
-- A report made while it was ahead, for a time that is still to come, is removed
-  from the entry, and the Activity feed says so.
+- A report for a time that, by this clock, is still to come is removed from the
+  entry, and the Activity feed says so. A clock showing a date before 2026 was
+  never set: nothing is removed then.
 - An entry whose next time it already ran for, too early, is not run at that time
   ([not started twice](#a-scheduled-switch-is-not-started-twice)). The Activity
-  feed names the entry's loadout and that time. Delete the entry and add it again
-  if it should run then.
+  feed names, once, the entry's loadout and that time. Delete the entry and add it
+  again if it should run then.
 - An entry added or changed while the clock was up to two days ahead is reported
   only from the time the clock showed when the scheduler first saw it.
+- If the clock was in fact behind, a run reported as missed before is removed and
+  reported again once the clock is right, unless the entry has run later than that
+  or the clock was more than a year behind. A switch that ran while the clock was
+  behind can make a later run that did happen be reported as missed. After more
+  than two days behind, days from before the entry was added can be counted too.
 
 ### A scheduled switch is not started twice
 
