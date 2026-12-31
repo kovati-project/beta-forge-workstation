@@ -46,6 +46,8 @@ echo "server: {}" > "$REPO/configs/searxng/settings.yml"
 # the host's secrets).
 cp "$REAL_ROOT"/scripts/init-secrets.sh "$REPO/scripts/"
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+# lib/databases.sh looks under /data for Authentik's database.
+sed "s#/data/#$WORK/data/#g" "$REAL_ROOT/scripts/lib/databases.sh" > "$REPO/scripts/lib/databases.sh"
 mkdir -p "$REPO/loadout-manager"
 cp "$REAL_ROOT"/loadout-manager/profiles.yaml "$REPO/loadout-manager/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"
@@ -81,9 +83,19 @@ echo "deploy-ui.sh" >> "$STUB_DOCKER_LOG"
 EOF
 
 # Every script now ensures MCP_AUTH_TOKEN first (#174): the default temp
-# docker/.env already has one, so only the tests that care change it.
+# docker/.env already has one, so only the tests that care change it. It also has
+# what start-all.sh asks of a host whose databases are there.
 MCP_TOKEN_DEFAULT="tok-default-not-a-real-secret"
-seed_env() { printf 'MCP_AUTH_TOKEN=%s\n' "$MCP_TOKEN_DEFAULT" > "$REPO/docker/.env"; }
+DB_KEYS="POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD AUTHENTIK_PG_PASSWORD
+    AUTHENTIK_SECRET_KEY DIFY_DB_PASSWORD"
+# db_env [key to leave out ...]: one line per database setting
+db_env() {
+    local k
+    for k in $DB_KEYS; do
+        [[ " $* " == *" $k "* ]] || printf '%s=fake-db-value\n' "$k"
+    done
+}
+seed_env() { { printf 'MCP_AUTH_TOKEN=%s\n' "$MCP_TOKEN_DEFAULT"; db_env; } > "$REPO/docker/.env"; }
 seed_env
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
@@ -118,6 +130,8 @@ mkdir -p "$STUB"
 #                           then on for whatever is written there)
 #   STUB_DOCKER_VERSION=v   what `docker version` answers (default 29.1.3)
 #   STUB_DOCKER_VERSION_FAILS=n  `docker version` fails the first n times
+#   STUB_VOLUMES="a b"      volumes that exist (`docker volume ls`)
+#   STUB_LIST_FAIL="ps volume"  `docker ps` / `docker volume ls` fail
 #   STUB_LOGIN_FAIL=1       `docker login` fails (expired PAT, ghcr down; #405)
 #   STUB_LOGIN_KILL=1       `docker login` kills the script that ran it (SIGKILL:
 #                           a run cut short, as by a power loss or Ctrl-C; #405)
@@ -141,7 +155,11 @@ case "$1" in
     exit 0 ;;
   rm) exit 0 ;;
   start) [ " ${STUB_START_FAIL:-} " = " $2 " ] && exit 1; exit 0 ;;
+  volume)
+    [[ " ${STUB_LIST_FAIL:-} " != *" volume "* ]] || exit 1
+    for v in ${STUB_VOLUMES:-}; do echo "$v"; done ;;
   ps)
+    [[ " ${STUB_LIST_FAIL:-} " != *" ps "* ]] || exit 1
     if [[ " $* " == *" -a "* ]]; then for c in ${STUB_CONTAINERS:-}; do echo "$c"; done
     else for c in ${STUB_RUNNING:-}; do echo "$c"; done; fi ;;
   inspect)
@@ -393,6 +411,8 @@ export N8N_CONFIG_FILE="$WORK/n8n-config"
 export UPDATE_STATE_FILE="$WORK/last-applied-commit"
 # only what a test puts in the temp docker/.env (#385)
 unset DISABLED_SERVICES
+# shellcheck disable=SC2086  # one name per word
+unset $DB_KEYS
 # never the host's installed unit (update.sh warns about an old one, #406)
 export SYSTEMD_UNIT_FILE="$WORK/no-such-unit.service"
 KEEP_STATE=
@@ -1055,7 +1075,7 @@ seed_env
 no_token_line() { ! grep -q '^MCP_AUTH_TOKEN=' "$REPO/docker/.env"; }
 for shape in 'FOO="a" MCP_AUTH_TOKEN=tok-hidden' 'MCP_AUTH_TOKEN: tok-hidden'; do
     for script in start-all.sh update.sh; do
-        mcp_env "$shape\n"
+        mcp_env "$shape\n"; db_env >> "$REPO/docker/.env"   # postgres is in $EXISTING
         run "$script" STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
         what="$script, $shape"
         check "$what: exits 0"                              rc_is 0
@@ -1074,7 +1094,7 @@ done
 # (compose takes it) and everything starts, the other lines byte-identical.
 for shape in 'FOO="a" MCP_AUTH_TOKEN=' 'MCP_AUTH_TOKEN:' 'MCP_AUTH_TOKEN="" OTHER="v"' 'MCP_AUTH_TOKEN="" X="multi\nmore"'; do
     for script in start-all.sh update.sh; do
-        mcp_env "$shape\n"
+        mcp_env "$shape\n"; db_env >> "$REPO/docker/.env"   # postgres is in $EXISTING
         cp "$REPO/docker/.env" "$WORK/env.before"
         run "$script" STUB_CHANGED="$CHANGED_MCP" STUB_CONTAINERS="$EXISTING" STUB_RUNNING="" STUB_STATUS_JSON="$NONE"
         what="$script, $shape"
@@ -1796,6 +1816,303 @@ check "token cannot be generated: exits non-zero"          rc_nonzero
 check "token cannot be generated: docker/.env unchanged"   env_unchanged
 check "token cannot be generated: no stack is touched"     bash -c '! [ -s "$STUB_COMPOSE_LOG" ]'
 seed_env
+
+# ── an incomplete docker/.env: stop before anything is written or started ─────
+# A database that is already there needs its settings (lib/databases.sh).
+echo "start-all.sh incomplete docker/.env"
+ENVF="$REPO/docker/.env"
+AK_DATA="$WORK/data/authentik/postgres"
+ALL_DBS="postgres authentik-postgres dify-db"
+MARK="ERROR: .*docker/\.env is incomplete"
+# A file as init-secrets.sh orders it, as far as these settings go.
+settings_file() { printf 'WEBUI_SECRET_KEY=fake\n'; db_env "$@"; printf 'HUGGINGFACE_TOKEN=\n'; }
+# boot [VAR=value ...]: start-all.sh, with docker/.env as it is now remembered
+boot() {
+    if [ -e "$ENVF" ]; then cp "$ENVF" "$WORK/env.before"; else rm -f "$WORK/env.before"; fi
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_RUNNING="" "$@"
+}
+# nothing added, nothing created beside it, no compose call, nothing else done to Docker
+as_it_was() {
+    if [ -e "$WORK/env.before" ]; then cmp -s "$ENVF" "$WORK/env.before" || return 1
+    else [ ! -e "$ENVF" ] || return 1; fi
+    ! compgen -G "$ENVF.*" > /dev/null || return 1
+}
+untouched() {
+    [ "$RC" != 0 ] && as_it_was && ! [ -s "$STUB_COMPOSE_LOG" ] && no_post \
+        && ! grep -Eq '^docker (rm|start|stop|run|login|network) ' "$STUB_DOCKER_LOG"
+}
+# named <key...>: the settings the message lists are exactly these
+named() {
+    local want got
+    want=$(printf '%s\n' "$@" | sort)
+    got=$(sed -n 's/^    \([A-Z_]*\) (database: .*/\1/p' "$WORK/err" | sort)
+    [ "$want" = "$got" ]
+}
+stops() { # <what> <key...>: the last boot stopped, naming exactly these
+    local what=$1
+    shift
+    check "$what: stops; nothing written or started"  untouched
+    check "$what: names $*"                           named "$@"
+}
+goes_on() { # <what>: the last boot ran through
+    check "$1: goes on"  bash -c '[ "$RC" = 0 ] && grep -q "compose.storage.yml|up|" "$STUB_COMPOSE_LOG" && ! grep -q "is incomplete" "$WORK/err"'
+}
+PG_KEYS="POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD"
+AK_KEYS="AUTHENTIK_PG_PASSWORD AUTHENTIK_SECRET_KEY"
+rm -f "$ENVF".*
+rm -rf "$WORK/data/authentik"
+
+# each stack on its own, as its container and as the data it keeps; an empty file
+# shellcheck disable=SC2086  # one key per word
+{
+: > "$ENVF"; boot STUB_CONTAINERS="postgres"
+stops "empty file, postgres container" $PG_KEYS
+: > "$ENVF"; boot STUB_CONTAINERS="" STUB_VOLUMES="ai-storage_postgres-data"
+stops "empty file, postgres volume only" $PG_KEYS
+: > "$ENVF"; boot STUB_CONTAINERS="authentik-postgres"
+stops "empty file, authentik-postgres container" $AK_KEYS
+: > "$ENVF"; boot STUB_CONTAINERS="dify-db"
+stops "empty file, dify-db container" DIFY_DB_PASSWORD
+: > "$ENVF"; boot STUB_CONTAINERS="" STUB_VOLUMES="ai-agentic_dify-db-data"
+stops "empty file, dify-db volume only" DIFY_DB_PASSWORD
+: > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS"
+stops "empty file, all three" $DB_KEYS
+}
+check "empty file: says what was done and how to get the file back" bash -c \
+    'grep -q "Nothing was started and nothing was added to the file" "$WORK/err" \
+     && grep -q "do not replace it" "$WORK/err" \
+     && grep -qxF "    b=$WORK/data/backups/<date-time>/docker-env" "$WORK/err" \
+     && grep -qxF "    (umask 077; sudo test -f \"\$b\" && sudo test -s \"\$b\" && { [ ! -f $0 ] || cp $0 $0.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $0)" "$WORK/err" \
+     && grep -q "If the last .sudo cat. fails, the .bak-before-restore- copy" "$WORK/err" \
+     && grep -q "Do not run init-secrets.sh" "$WORK/err"' "$ENVF"
+check "empty file: Docker answered, and it does not say otherwise" bash -c '! grep -q "Docker did not say" "$WORK/err"'
+printf '\0\0\0\0\0\0\0\0' > "$ENVF"; boot STUB_CONTAINERS="postgres"
+stops "a file of NUL bytes" POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD
+rm -f "$ENVF"; boot STUB_CONTAINERS="postgres"
+stops "no file, postgres there" POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD
+check "no file: says it is missing, not to make a new one" \
+    bash -c 'grep -q "docker/\.env is missing" "$WORK/err" && ! grep -q "run: bash scripts/init-secrets.sh\|ensure-mcp-token" "$WORK/err"'
+
+# Authentik's database is a directory: PostgreSQL has been in it, or not yet
+mkdir -p "$AK_DATA"; : > "$ENVF"
+boot STUB_CONTAINERS=""
+check "authentik directory empty and readable (before the first start): not deployed" rc_is 0
+: > "$AK_DATA/PG_VERSION"; : > "$ENVF"; boot STUB_CONTAINERS=""
+# shellcheck disable=SC2086
+stops "authentik directory with PG_VERSION" $AK_KEYS
+: > "$ENVF"; boot STUB_CONTAINERS="" STORAGE_ROOT="$WORK/elsewhere"
+# shellcheck disable=SC2086
+stops "STORAGE_ROOT elsewhere, Authentik's database where compose mounts it" $AK_KEYS
+rm -f "$AK_DATA/PG_VERSION"
+if [ "$(id -u)" != 0 ]; then   # root can look into any directory
+    for mode in 000 600 300; do   # unreadable and unsearchable, one of the two, the other
+        chmod "$mode" "$AK_DATA"; : > "$ENVF"; boot STUB_CONTAINERS=""
+        # shellcheck disable=SC2086
+        stops "authentik directory that cannot be looked into (mode $mode)" $AK_KEYS
+        chmod 755 "$AK_DATA"
+    done
+    chmod 000 "$AK_DATA"; { db_env; } > "$ENVF"; boot STUB_CONTAINERS=""
+    goes_on "complete file, a directory that cannot be looked into"
+    chmod 755 "$AK_DATA"
+fi
+rm -rf "$WORK/data/authentik"
+
+# one setting missing or empty, the rest there
+for key in $DB_KEYS; do
+    settings_file "$key" > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS"
+    stops "$key missing" "$key"
+    for empty in '' '""' "''" '   '; do
+        { settings_file "$key"; printf '%s=%s\n' "$key" "$empty"; } > "$ENVF"
+        boot STUB_CONTAINERS="$ALL_DBS"
+        stops "$key=$empty" "$key"
+    done
+done
+check "no value of the file is printed"  bash -c '! grep -q fake-db-value "$WORK/out" "$WORK/err"'
+
+# cut off in the middle of a line
+settings_file > "$WORK/full"
+cut_at() { # <text>: the file ends right after the first <text>
+    local all
+    all=$(cat "$WORK/full")
+    printf '%s%s' "${all%%"$1"*}" "$1" > "$ENVF"
+}
+# shellcheck disable=SC2086
+{
+cut_at 'POSTGRES_ADMIN_PA';                   boot STUB_CONTAINERS="$ALL_DBS"
+stops "cut inside a name" $DB_KEYS
+cut_at 'POSTGRES_ADMIN_PASSWORD=';            boot STUB_CONTAINERS="$ALL_DBS"
+stops "cut after the =" $DB_KEYS
+cut_at 'LANGFUSE_DB_PASSWORD=fake-';          boot STUB_CONTAINERS="$ALL_DBS"
+stops "cut inside a value" $AK_KEYS DIFY_DB_PASSWORD
+}
+cut_at 'AUTHENTIK_PG_PASSWORD=fake-';         boot STUB_CONTAINERS="postgres authentik-postgres"
+stops "cut inside Authentik's database password" AUTHENTIK_SECRET_KEY
+{ db_env AUTHENTIK_SECRET_KEY; printf 'AUTHENTIK_SECRET_KEY="fake-'; } > "$ENVF"
+boot STUB_CONTAINERS="postgres"   # compose reads nothing from such a file
+stops "cut inside a quoted value" POSTGRES_ADMIN_PASSWORD LANGFUSE_DB_PASSWORD
+check "a quote that is never closed: says which line"  err_has 'quote opened on line 5 is never closed'
+: > "$ENVF"; printf 'WEBUI_SECRET_KEY="fake-' > "$ENVF"; boot STUB_CONTAINERS=""
+check "a quote that is never closed, nothing deployed: not called incomplete" \
+    bash -c '! grep -q "is incomplete" "$WORK/err"'
+
+# lines as compose reads them
+all_as() { # <printf format with one %s for the name>
+    local k
+    for k in $DB_KEYS; do
+        # shellcheck disable=SC2059
+        printf "$1" "$k"
+    done > "$ENVF"
+    boot STUB_CONTAINERS="$ALL_DBS"
+}
+all_as '%s=v\r\n';                goes_on "CRLF"
+all_as 'export %s="v w" # c\n';   goes_on "export, quotes, a comment"
+all_as "  %s = 'v'\n";            goes_on "indented, spaces, single quotes"
+all_as '%s: v\n';                 goes_on "KEY: value, which compose reads"
+# shellcheck disable=SC2086
+{
+all_as '# %s=v\n';                stops "commented out" $DB_KEYS
+all_as '%s=\r\n';                 stops "CRLF, empty" $DB_KEYS
+}
+{ db_env; echo 'POSTGRES_ADMIN_PASSWORD='; } > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS"
+stops "the last of two lines is empty" POSTGRES_ADMIN_PASSWORD
+{ echo 'POSTGRES_ADMIN_PASSWORD='; db_env; } > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS"
+goes_on "the last of two lines has a value"
+db_env POSTGRES_ADMIN_PASSWORD > "$ENVF"
+boot STUB_CONTAINERS="$ALL_DBS" POSTGRES_ADMIN_PASSWORD=from-the-environment
+goes_on "exported, as compose takes it"
+db_env > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS" POSTGRES_ADMIN_PASSWORD=
+stops "exported empty, which wins over the file" POSTGRES_ADMIN_PASSWORD
+
+# a stack that is not there asks for nothing
+settings_file DIFY_DB_PASSWORD > "$ENVF"; boot STUB_CONTAINERS="postgres authentik-postgres"
+goes_on "no Dify"
+settings_file AUTHENTIK_PG_PASSWORD AUTHENTIK_SECRET_KEY > "$ENVF"; boot STUB_CONTAINERS="postgres dify-db"
+goes_on "no Authentik"
+# shellcheck disable=SC2086
+settings_file $PG_KEYS > "$ENVF"; boot STUB_CONTAINERS="authentik-postgres dify-db"
+goes_on "no shared postgres"
+: > "$ENVF"; boot STUB_CONTAINERS="postgres-exporter my-dify-db n8n" \
+    STUB_VOLUMES="other_postgres-data ai-storage_postgres-data-old ai-agentic_dify-db-data2"
+goes_on "only containers and volumes with other names"
+
+# Langfuse opted out: its database password is not asked for
+{ settings_file LANGFUSE_DB_PASSWORD; echo DISABLED_SERVICES=langfuse; } > "$ENVF"
+boot STUB_CONTAINERS="postgres"
+goes_on "Langfuse disabled, its password missing"
+echo DISABLED_SERVICES=langfuse > "$ENVF"; boot STUB_CONTAINERS="postgres"
+stops "Langfuse disabled, empty of the rest" POSTGRES_ADMIN_PASSWORD
+
+# an older installation without what a script adds, and a first install
+db_env > "$ENVF"; boot STUB_CONTAINERS="$ALL_DBS"
+goes_on "old installation without the newer keys"
+check "old installation: the newer keys are added as before" bash -c \
+    'for k in MCP_AUTH_TOKEN JUPYTER_TOKEN WEBUI_ADMIN_PASSWORD LANGFUSE_SALT; do grep -q "^$k=." "$0" || exit 1; done' "$ENVF"
+: > "$ENVF"; boot STUB_CONTAINERS=""
+goes_on "first install, empty file and nothing deployed"
+check "first install: the keys are added as before"  token_generated
+rm -f "$ENVF"; boot STUB_CONTAINERS=""
+check "first install, no file: the message as before"  err_has 'MCP_AUTH_TOKEN is missing from .*docker/.env and could not be added'
+
+# Docker is asked only about an incomplete file; if it cannot say, stop
+seed_env; boot STUB_CONTAINERS="$ALL_DBS" STUB_LIST_FAIL="volume"
+goes_on "complete file: Docker is not asked"
+check "complete file: no volume is listed"  bash -c '! grep -q "^docker volume" "$STUB_DOCKER_LOG"'
+for what in ps volume; do
+    : > "$ENVF"; boot STUB_CONTAINERS="" STUB_LIST_FAIL="$what"
+    # shellcheck disable=SC2086
+    stops "docker $what fails" $DB_KEYS
+    check "docker $what fails: says so"  err_has 'Docker did not say which containers and volumes exist'
+done
+
+# an unfinished write has its own way back, which comes first
+: > "$ENVF"; db_env > "$ENVF.bak-write-abc123"; cp "$ENVF" "$WORK/env.before"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$ALL_DBS"
+check "unfinished write: stops"                 bash -c '[ "$RC" != 0 ] && ! [ -s "$STUB_COMPOSE_LOG" ] && cmp -s "$0" "$WORK/env.before"' "$ENVF"
+check "unfinished write: says how to finish it" err_has '^ +test -s .*\.env\.bak-write-abc123.* && rm '
+check "unfinished write: not the other advice"  bash -c '! grep -q "is incomplete" "$WORK/err"'
+rm -f "$ENVF".bak-write-*
+if [ "$(id -u)" != 0 ]; then   # an unreadable file is not an empty one
+    seed_env; chmod 000 "$ENVF"; run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="$ALL_DBS"
+    check "unreadable file: stops as before, not as incomplete" \
+        bash -c '[ "$RC" != 0 ] && ! [ -s "$STUB_COMPOSE_LOG" ] && ! grep -q "is incomplete" "$WORK/err"'
+    chmod 600 "$ENVF"
+fi
+rm -f "$ENVF".* "$WORK/env.before"
+seed_env
+
+# ── restoring docker/.env: the printed command and the runbook's ─────────────
+# Each is run as it stands, with only the run name filled in. sudo is a shell
+# function here, so the real one is not reached.
+echo "restoring docker/.env from a backup"
+RR="$WORK/restore dir"   # with a space, as a checkout path may have
+RENV="$RR/docker/.env"
+mkdir -p "$RR/docker" "$RR/scripts" "$WORK/data/backups/good" "$WORK/data/backups/empty" \
+    "$WORK/data/backups/no-docker-env"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$RR/scripts/start-all.sh"
+db_env > "$WORK/data/backups/good/docker-env"
+: > "$WORK/data/backups/empty/docker-env"
+# shellcheck disable=SC2329  # called by the commands under test
+sudo() {
+    if [ "$1" = cat ] && [ -n "${STUB_CAT_FAIL:-}" ]; then printf 'cut'; return 1; fi
+    "$@"
+}
+export -f sudo
+: > "$RENV"
+# shellcheck disable=SC2329  # the two functions are called by require_db_settings
+(
+    # shellcheck source=/dev/null
+    source "$REPO/scripts/lib/databases.sh"
+    service_disabled() { return 1; }
+    docker() { [ "$1" != ps ] || echo postgres; }
+    require_db_settings "$RENV"
+) 2> "$WORK/message"
+sed -n '/^    b=/,/^    (umask/p' "$WORK/message" > "$WORK/restore.printed"
+awk '/^### `start-all.sh` says/ { s = 1 } s && /^```bash$/ { f = 1; next } f && /^```$/ { exit } f' \
+    "$REAL_ROOT/docs/troubleshooting-runbook.md" | sed "s#/data/#$WORK/data/#g" > "$WORK/restore.runbook"
+# restore <printed|runbook> <run> [first line for the shell]
+restore() {
+    ( cd "$RR" && bash -c "${3:-}
+$(sed "s/<date-time>/$2/g" "$WORK/restore.$1")" ) 2>&1 | cat > "$WORK/out"
+}
+old_env() {
+    rm -f "$RENV" "$RENV".bak-*
+    printf 'WEBUI_SECRET_KEY=only-copy-of-this\n' > "$RENV"
+    chmod 644 "$RENV"
+    cp "$RENV" "$WORK/old.env"
+}
+kept() { cmp -s "$RENV" "$WORK/old.env"; }
+copy_is_old() {
+    local c=("$RENV".bak-before-restore-*)
+    [ "${#c[@]}" = 1 ] && cmp -s "${c[0]}" "$WORK/old.env" && [ "$(stat -c %a "${c[0]}")" = 600 ]
+}
+restored() { cmp -s "$RENV" "$WORK/data/backups/good/docker-env"; }
+for how in printed runbook; do
+    for bad in mistyped no-docker-env empty; do
+        old_env; restore "$how" "$bad"
+        check "$how command, $bad run: the file is as it was"  kept
+    done
+    # pasted as it is: the shell reads <...> as a redirect, and the folder is left
+    old_env; restore "$how" "<date-time>"
+    check "$how command, run name not filled in: the file is as it was"  kept
+    old_env; restore "$how" good
+    check "$how command, good run: restored"                   restored
+    check "$how command, good run: the old file kept, 0600"    copy_is_old
+    rm -f "$RENV" "$RENV".bak-*; restore "$how" good
+    check "$how command, no docker/.env: restored"             restored
+    check "$how command, no docker/.env: made 0600"            bash -c '[ "$(stat -c %a "$0")" = 600 ]' "$RENV"
+    # a full folder: not one byte can be written
+    old_env; restore "$how" good 'exec > /dev/null 2>&1; ulimit -f 0'
+    check "$how command, no room for the copy: the file is as it was"  kept
+    check "$how command, no room for the copy: it was tried"   bash -c 'compgen -G "$0.bak-before-restore-*" > /dev/null' "$RENV"
+    if [ "$(id -u)" != 0 ]; then   # root can write into any folder
+        old_env; chmod 555 "$RR/docker"; restore "$how" good; chmod 755 "$RR/docker"
+        check "$how command, read-only folder: the file is as it was"  kept
+    fi
+    old_env; restore "$how" good 'export STUB_CAT_FAIL=1'
+    check "$how command, reading the copy fails half way: the old file is beside it"  copy_is_old
+done
+unset -f sudo
+rm -rf "$RR"
 
 # ── DIFY_AT_BOOT: the boot starts Dify only when asked ───────────────────────
 echo "start-all.sh and update.sh DIFY_AT_BOOT"
