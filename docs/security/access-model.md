@@ -112,6 +112,10 @@ with an Authentik login can still claim an unclaimed n8n, so create its owner ac
 after the first start. n8n webhooks are not callable by outside systems
 ([why](../runbooks/caddy-subpaths.md#n8n-webhooks)).
 
+`healthcheck.sh` and `predeploy-check.sh` check that Authentik, n8n, Open WebUI and Dify have
+an owner account
+([how to fix](../troubleshooting-runbook.md#an-app-has-no-owner-or-the-api-needs-no-key)).
+
 ## OpenHands sandbox ports (#217)
 
 OpenHands starts one `openhands-runtime-<id>` container per conversation through the

@@ -17,6 +17,7 @@
 # a warning.
 #
 # It warns when not all of the checkout is applied (the records of update.sh).
+# It fails when Authentik has no owner account yet (lib/first-owner.sh).
 # After mark-data-disk.sh, a storage root without the data-disk marker is a failure.
 # A docker call that gets no answer in time ends the run with exit 1, so a hung
 # Docker does not hold the timer (lib/docker-limit.sh).
@@ -40,6 +41,8 @@ run. A running container whose Docker healthcheck says "unhealthy" is a failure;
 one that is still "starting" is not. Warns when the last update.sh did not finish,
 or the checkout is not what it last applied, and when the Docker health states
 cannot be read.
+Warns when n8n, Open WebUI or Dify has no owner account yet, or the Loadout Manager
+API answers without a key; fails when Authentik has no owner account yet.
 After mark-data-disk.sh, fails when the data disk is not the marked one (not
 mounted, another disk), is mounted read-only or does not answer.
 
@@ -602,13 +605,19 @@ check_data_disk() {
 # Apps still waiting for their first user, and a Loadout API without a key (#579).
 # Warnings: the services work, but anyone who reaches them can take them over. An answer
 # that cannot be read is a warning too, never "fine".
+# Authentik without an owner is a failure.
 FIRST_OWNER_OPEN=""
+AUTHENTIK_NO_OWNER=""
 check_first_owners() {
     local state name note
     while IFS='|' read -r state name note <&3; do
-        case "$state" in
-            ok)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
-            skipped) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+        case "$state|$name" in
+            "ok|"*)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
+            "skipped|"*) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+            "open|Authentik")
+                echo -e "  ${RED}✗${NC} $name: $note"
+                UNHEALTHY=$(( UNHEALTHY + 1 ))
+                AUTHENTIK_NO_OWNER=1 ;;
             *)
                 echo -e "  ${YELLOW}⚠${NC} $name: $note"
                 WARNINGS=$(( WARNINGS + 1 ))
@@ -616,7 +625,7 @@ check_first_owners() {
         esac
     done 3< <(first_owner_rows)
     FIRST_OWNER_OPEN=${FIRST_OWNER_OPEN#, }
-    [ -z "$FIRST_OWNER_OPEN" ] || echo "    fix: $FIRST_OWNER_DOC"
+    [ -z "$FIRST_OWNER_OPEN$AUTHENTIK_NO_OWNER" ] || echo "    fix: $FIRST_OWNER_DOC"
 }
 
 # The nightly backup (#578), without root: the run directories are readable by root only,
@@ -1050,6 +1059,9 @@ fi
 # repeated here: `systemctl status` shows only the end of the timer's output
 if [ "$DATA_DISK_STATE" = bad ]; then
     echo -e "  ${RED}✗${NC} $DATA_DISK_SAYS"
+fi
+if [ -n "$AUTHENTIK_NO_OWNER" ]; then
+    echo -e "  ${RED}✗${NC} Authentik has no owner account yet (see Owner Accounts & API Access above)"
 fi
 if [ -n "$FIRST_OWNER_OPEN" ]; then
     echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"

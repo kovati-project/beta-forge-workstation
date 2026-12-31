@@ -25,6 +25,8 @@ check() { # check <description> <command...>
 
 STUB="$WORK/bin"
 mkdir -p "$STUB"
+export AK_STUB="$HERE/fixtures/authentik_db.py"
+export STUB_AK_ASKED="$WORK/ak-asked" STUB_AK_ANSWERS="$WORK/ak-answers"
 
 # curl stub. Knobs (env):
 #   STUB_STATUS_JSON=...      body of GET :8800/status
@@ -51,6 +53,9 @@ while [ $# -gt 0 ]; do
 done
 echo "$url" >> "${STUB_CURL_LOG:-/dev/null}"
 port=${url#*://}; port=${port#*:}; port=${port%%/*}
+case "$url" in
+  *flows/executor*|*:9080/setup*|*:9080/if/*) echo "$url" >> "${STUB_AK_ASKED:-/dev/null}" ;;
+esac
 for p in ${STUB_DOWN_PORTS:-}; do
   if [ "$p" = "$port" ]; then [ "$want_code" = 1 ] && printf 000; exit 7; fi
 done
@@ -168,6 +173,24 @@ case "$1" in
     for r in ${STUB_RUNNING:-}; do [ "$r" = "$c" ] && { echo "$up"; exit 0; }; done
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
+    # Authentik's database: STUB_AK_LAYOUT, STUB_AK_CASE, or a fault by STUB_AK_DB
+    if [ "$4 $5" = "authentik-postgres psql" ]; then
+      case "${STUB_AK_DB:-}" in
+        down) exit 2 ;;
+        hang) exec sleep 300 ;;
+        cancel)   # what psql does when statement_timeout ends the query
+          case "$*" in
+            *to_regclass*) ;;
+            *) echo "ERROR:  canceling statement due to statement timeout" >&2; exit 1 ;;
+          esac ;;
+        half) case "$*" in *to_regclass*) ;; *) echo open; exit 2 ;; esac ;;
+        twice) case "$*" in *to_regclass*) ;; *) printf 'open\nopen\n'; exit 0 ;; esac ;;
+        other) case "$*" in *to_regclass*) ;; *) echo t; exit 0 ;; esac ;;
+        odd-layout) case "$*" in *to_regclass*) echo "device users; /setup" ;; *) echo open ;; esac
+          exit 0 ;;
+      esac
+      exec python3 -I -B "$AK_STUB" "$@"
+    fi
     if [ "$3" = pg_isready ]; then
       for d in ${STUB_PG_DOWN:-}; do
         if [ "$d" = "$2" ]; then echo "/var/run/postgresql:5432 - no response"; exit 2; fi
@@ -471,12 +494,12 @@ check "label-studio disabled but running and down: exit non-zero" test "$rc" -ne
 
 # 14. Apps without an owner, and a Loadout API without a key (#579): warnings
 echo "owner accounts and API access"
-APPS="$HUIHUI_RUN n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox loadout-manager"
+APPS="$HUIHUI_RUN authentik n8n open-webui dify-api dify-worker dify-beat dify-plugin-daemon dify-ssrf-proxy dify-redis dify-sandbox loadout-manager"
 hc_apps() { run_hc STUB_RUNNING="$APPS" STUB_STATUS_JSON="$HUIHUI_JSON" "$@"; }
 hc_apps
 rc=$?
 check "all claimed: exit 0" test "$rc" -eq 0
-for a in "n8n has an owner" "Open WebUI has an owner" "Dify has an owner" "API needs a key"; do
+for a in "Authentik has an owner" "n8n has an owner" "Open WebUI has an owner" "Dify has an owner" "API needs a key"; do
     check "all claimed: $a" said "$a"
 done
 check "all claimed: only the deploy-stamp warning at most" bash -c '! grep -qE "([2-9]|[0-9]{2,}) warning" "$0"' "$WORK/out"
@@ -509,9 +532,109 @@ for a in n8n "Open WebUI" Dify "Loadout Manager API"; do
     check "unreachable: $a is unknown, not fine" said "$a: cannot tell .*HTTP 000"
 done
 
-run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON"
+run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" STUB_AK_CASE=open STUB_DOCKER_LOG="$WORK/ak-docker.log"
+rc=$?
 check "not running: skipped" said "Dify (not running)"
+check "not running: Authentik skipped" said "Authentik (not running)"
 check "not running: not asked" not_probed "rest/settings\|api/config\|console/api/setup\|8800/schedule"
+check "not running: database not asked" bash -c '! grep -q "authentik-postgres psql" "$0"' "$WORK/ak-docker.log"
+check "not running: exit 0" test "$rc" -eq 0
+
+# Authentik is asked through its database, in the table layout of each release
+akrow() {   # akrow LAYOUT CASE [VAR=VALUE...]: the row of the check, from the library alone
+    env PATH="$STUB:$PATH" STUB_RUNNING=authentik WORKSTATION_HOST=test.invalid \
+        STUB_AK_LAYOUT="$1" STUB_AK_CASE="$2" "${@:3}" bash -c 'set -euo pipefail
+            source "$0/docker-limit.sh"; source "$0/first-owner.sh"; _first_owner_authentik' "$HERE/../lib" 2>&1
+}
+ak_is() {   # ak_is DESCRIPTION EXPECTED-ROW akrow-arguments...
+    local got
+    got=$(akrow "${@:3}")
+    check "$1" test "$got" = "$2"
+}
+AK_OK="ok|Authentik|has an owner account"
+AK_CANNOT="unknown|Authentik|cannot tell whether it has an owner (no clear answer from its database)"
+AK_OPEN="open|Authentik|has no owner account yet: create it at http://test.invalid:9080"
+for layout in 2025.12 2026.2 2026.8 2026.11 moving; do
+    case "$layout" in 2025.12|2026.2) page=/if/flow/initial-setup/ ;; *) page=/setup ;; esac
+    for c in owned owned-never-signed-in akadmin-unused akadmin-off akadmin-gone; do
+        ak_is "$layout, $c: has an owner" "$AK_OK" "$layout" "$c"
+    done
+    for c in open open-old-admin; do
+        ak_is "$layout, $c: no owner, page of that release" "$AK_OPEN$page" "$layout" "$c"
+    done
+    for c in nobody akadmin-off-alone akadmin-signed-in member other-signs-in-elsewhere external \
+            service-password; do
+        ak_is "$layout, $c: cannot tell" "$AK_CANNOT" "$layout" "$c"
+    done
+done
+ak_is "an empty password counts as none" "$AK_OPEN/if/flow/initial-setup/" 2025.12 open-empty
+for fault in down cancel half twice other odd-layout; do
+    ak_is "database answer '$fault': cannot tell" "$AK_CANNOT" 2025.12 open STUB_AK_DB="$fault"
+done
+
+# Both queries carry a time limit of their own
+: > "$WORK/ak-docker.log"
+akrow 2025.12 owned STUB_DOCKER_LOG="$WORK/ak-docker.log" >/dev/null
+check "both queries have a statement timeout" test "$(grep -c \
+    '^exec -e PGOPTIONS=-c statement_timeout=5000 authentik-postgres psql ' "$WORK/ak-docker.log")" = 2
+# A psql that does not return ends that call, not the run: before the limit of the others
+ak_started=$SECONDS
+ak_is "a psql that hangs: cannot tell, after 10 s" "$AK_CANNOT" 2025.12 open STUB_AK_DB=hang
+check "...not after the 30 s of another docker call" test $(( SECONDS - ak_started )) -lt 25
+
+# A query that is cancelled or does not return: the row is a warning and the rest runs on
+for setup in STUB_AK_DB=cancel "STUB_AK_DB=hang DOCKER_CALL_TIMEOUT=5"; do
+    read -ra knobs <<<"$setup"
+    hc_apps STUB_AK_CASE=open "${knobs[@]}"
+    rc=$?
+    check "$setup: exit 0" test "$rc" -eq 0
+    check "$setup: cannot tell" said "Authentik: cannot tell whether it has an owner"
+    check "$setup: the later apps are still asked" said "Dify has an owner"
+    check "$setup: the backups are still checked" said "Last backup succeeded"
+    check "$setup: the summary is there" said "All services healthy"
+    check "$setup: Docker is not called hung" bash -c '! grep -q "Docker does not answer" "$0"' "$WORK/out"
+done
+
+hc_apps STUB_AK_CASE=owned
+rc=$?
+check "owned: exit 0" test "$rc" -eq 0
+check "owned: has an owner" said "Authentik has an owner account"
+check "owned: not called without one" bash -c '! grep -q "Authentik.*no owner\|Authentik: cannot" "$0"' "$WORK/out"
+
+# Without an owner it is a failure, naming the page of that release
+ak_open() {   # ak_open LAYOUT PAGE
+    hc_apps STUB_AK_LAYOUT="$1" STUB_AK_CASE=open
+    rc=$?
+    check "$1 open: exit non-zero" test "$rc" -ne 0
+    check "$1 open: names the page" said "Authentik: has no owner account yet: create it at http://test.invalid:9080$2\$"
+    check "$1 open: the one failed check" said "healthy, 1 failed)"
+    check "$1 open: points to the fix" said "fix: docs/troubleshooting-runbook.md"
+    check "$1 open: repeated at the end" \
+        bash -c 'tail -n 8 "$0" | grep -q "Authentik has no owner account yet (see Owner Accounts"' "$WORK/out"
+    check "$1 open: only its own lines" bash -c '! grep -q "Open to anyone\|Authentik: whoever\|Authentik has an owner" "$0"' "$WORK/out"
+}
+ak_open 2025.12 /if/flow/initial-setup/
+ak_open 2026.11 /setup
+hc_apps STUB_AK_CASE=open STUB_N8N='{"data":{"userManagement":{"showSetupOnFirstLoad":true}}}'
+check "with another app unclaimed: that one is still a warning" said "n8n: has no owner account yet"
+check "with another app unclaimed: still one failure" said "healthy, 1 failed)"
+check "with another app unclaimed: the two end lines apart" said "anyone who reaches it: n8n (see"
+
+# Whatever cannot be told is a warning: never a failure, never "has an owner"
+for setup in STUB_AK_CASE=member STUB_AK_DB=down; do
+    hc_apps STUB_AK_CASE=open "$setup"
+    rc=$?
+    check "$setup: exit 0" test "$rc" -eq 0
+    check "$setup: cannot tell" said "Authentik: cannot tell whether it has an owner (no clear answer"
+    check "$setup: neither answer claimed" bash -c '! grep -q "Authentik.*no owner\|Authentik has an owner" "$0"' "$WORK/out"
+    check "$setup: counted as a warning" said "2 warning(s)"   # and no deploy stamp
+done
+check "no password or hash comes out of a query" bash -c '[ -s "$0" ] && ! grep -q "HASHMARK\|pbkdf2" "$0"' "$WORK/ak-answers"
+check "no request to Authentik's setup pages" test ! -s "$WORK/ak-asked"
+# The tables were read in the source of the releases up to 2026.11.1. When the tag moves:
+# check that they still hold the passwords and group members, then change the tag here.
+check "Authentik is still the version its tables were checked for" \
+    grep -qF 'AUTHENTIK_TAG:-2025.2.4}' "$HERE/../../docker/compose.auth.yml"
 # Open WebUI is "claimed" when "onboarding" is missing, checked in its source at this tag.
 # When the tag moves: check that /api/config still has it, then change the tag here.
 check "Open WebUI is still the version its answer was checked for" \

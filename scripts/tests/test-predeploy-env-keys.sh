@@ -68,12 +68,16 @@ check "commented export is still missing"  'grep -qx "  MCPB" <<<"$out"'
 check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
 
 # Apps without an owner and an open API are listed (#579), without changing the exit status.
-check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 4 ]'
+check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 5 ]'
 cp "$TMP/bin/docker" "$TMP/docker.keep"
-printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\nexit 0\n' > "$TMP/bin/docker"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\n[ "$4 $5" = "authentik-postgres psql" ] && exec python3 -I -B "$AK_STUB" "$@"\nexit 0\n' > "$TMP/bin/docker"
+export AK_STUB="$REPO/scripts/tests/fixtures/authentik_db.py" STUB_AK_CASE=open
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/sh
 for u; do :; done
+case "$u" in
+  *flows/executor*|*:9080/setup*|*:9080/if/*) echo "$u" >> "$STUB_AK_ASKED" ;;
+esac
 case "$u" in
   */schedule)      printf 200 ;;
   */rest/settings) printf '{"showSetupOnFirstLoad":true}\n200' ;;
@@ -82,18 +86,29 @@ case "$u" in
 esac
 EOF
 chmod +x "$TMP/bin/curl"
+export STUB_AK_ASKED="$TMP/ak-asked"
 # the containers run: the roles need a password, or they count as not tested
 printf 'LANGFUSE_DB_PASSWORD=fake-pw\nDIFY_DB_PASSWORD=fake-pw\n' >> "$TMP/repo/docker/.env"
 run
 check "owners: exit status unchanged"  '[ "$rc" = 0 ]'
 check "owners: unclaimed app is OPEN"  'grep -q "^  OPEN  *n8n: has no owner" <<<"$out"'
+check "owners: Authentik without an owner is OPEN" \
+    'grep -q "^  OPEN  *Authentik: has no owner account yet: create it at http://[^ ]*:9080/if/flow/initial-setup/$" <<<"$out"'
 check "owners: open API is OPEN"       'grep -q "^  OPEN  *Loadout Manager API: answers without a key" <<<"$out"'
 check "owners: claimed app is ok"      'grep -q "^  ok  *Open WebUI: has an owner" <<<"$out"'
 check "owners: 503 is unknown"         'grep -q "^  unknown  *Dify: cannot tell.*HTTP 503" <<<"$out"'
 check "owners: names the runbook"      'grep -q "fix: docs/troubleshooting-runbook.md" <<<"$out"'
+export STUB_AK_CASE=owned
+run
+check "owners: Authentik with an owner is ok" '[ "$rc" = 0 ] && grep -q "^  ok  *Authentik: has an owner account$" <<<"$out"'
+export STUB_AK_CASE=member
+run
+check "owners: Authentik with no clear answer is unknown" '[ "$rc" = 0 ] && grep -q "^  unknown  *Authentik: cannot tell" <<<"$out"'
+check "owners: no request to Authentik's setup pages" '[ ! -s "$STUB_AK_ASKED" ]'
 printf '#!/bin/sh\ncase "$*" in *schedule) ;; *) echo ;; esac\nprintf 000\nexit 7\n' > "$TMP/bin/curl"
 run
-check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ]'
+check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ] && grep -q "^  unknown  *Authentik: cannot tell" <<<"$out"'
+unset AK_STUB STUB_AK_CASE STUB_AK_ASKED
 mv "$TMP/docker.keep" "$TMP/bin/docker"; guard curl
 
 # A value that is not valid UTF-8 does not end up in the key's name under a UTF-8 locale.
