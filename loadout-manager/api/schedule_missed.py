@@ -6,12 +6,17 @@ is reported here: in the log, in the Activity feed and on the entry (GET
 /schedule: ``last_missed``, ``missed_count``). It is never run late.
 
 ``<schedule file name>-checked.json``, next to the schedule file, holds the
-minute the scheduler last looked and the enabled entries it saw then. Only an
-entry that is still as it was seen can have missed a run: one added, edited or
-enabled since is not reported, nor is anything without such a file. What ran is
-told by the entry's ``last_run``, which is saved at once, so this file does not
-have to be exact: it is written when the entries change, when a run is reported,
-and otherwise every SAVE_EVERY seconds, not on every 30 s pass.
+minute the scheduler last looked, the enabled entries it saw then and, for each,
+when it was first seen like that. Only an entry that is still as it was seen can
+have missed a run: one added, edited or enabled since is not reported, nor is
+anything without such a file. What ran is told by the entry's ``last_run``, which
+is saved at once, so this file does not have to be exact: it is written when the
+entries change, when a run is reported, when the clock stepped back, and
+otherwise every SAVE_EVERY seconds, not on every 30 s pass.
+
+A clock found behind the saved minute was ahead then, or is behind now. Either
+way the runs are looked for from the time it shows now, as the scheduler starts
+them by that time. What was said about later times is put right on that pass.
 """
 
 import json
@@ -28,13 +33,17 @@ from api.log_limit import warn_occasionally
 logger = logging.getLogger(__name__)
 
 SAVE_EVERY = 300
-# A clock this little behind the saved minute is waited out; further behind, the
-# saved minute was wrong and is replaced.
+# A clock further behind the saved minute than this: the saved minute was wrong,
+# and so is what it says about when the entries were first seen.
 CLOCK_BACK_LIMIT = 2 * 86400
+# A run recorded at least this far ahead of the clock was made by one that was
+# ahead. Less is the switch itself, or a small correction.
+RAN_EARLY = 300
 # A saved minute older than this is not believed (a clock that was never set).
 MAX_GAP = 366 * 86400
 
-Look = Tuple[int, Dict[str, str]]       # (minute as Unix time, {entry id: shape})
+# (minute as Unix time, {entry id: shape}, {entry id: minute first seen so})
+Look = Tuple[int, Dict[str, str], Dict[str, float]]
 
 # This process's last look ("seen") and what the file holds ("saved"). Empty
 # until the file has been read.
@@ -63,48 +72,94 @@ def _check(entries, now, schedule_path, save_entries) -> None:
     armed = {e["id"]: json.dumps([e["profile"], e["time"], e.get("days"), str(tz)])
              for e in entries if e.get("enabled", True)}
 
-    mark, missed = minute, []
+    missed, back, since = [], False, dict.fromkeys(armed, minute)
     if _memory["seen"] is not None:
-        before, was_armed = _memory["seen"]
-        if minute < before:
-            if before - minute <= CLOCK_BACK_LIMIT:
-                mark = before           # looked at already; nothing is new
-        elif minute - before <= MAX_GAP:
+        before, was_armed, was_since = _memory["seen"]
+        back = minute < before
+        if before - minute <= CLOCK_BACK_LIMIT:
+            # One first seen now is dated no earlier than the last look: it did
+            # not exist for the times a clock that stepped back shows again.
+            since = {key: was_since.get(key, 0) if was_armed.get(key) == shape
+                     else max(before, minute) for key, shape in armed.items()}
+        if not back and minute - before <= MAX_GAP:
             for entry in entries:
                 shape = armed.get(entry["id"])
                 if shape is None or was_armed.get(entry["id"]) != shape:
                     continue
-                times = _missed_times(entry, before, minute, tz)
+                start = max(before, since[entry["id"]])
+                times = _missed_times(entry, start, minute, tz) if start < minute else []
                 if times:
                     missed.append((entry, times))
 
     # In memory first: whatever fails below, this process reports a run once.
-    _memory["seen"] = (mark, armed)
+    _memory["seen"] = (minute, armed, since)
     # Then the report, the entry and last the file: a crash in between reports
     # the run again after the restart, where the other order would lose it.
+    changed = bool(missed)
     for entry, times in missed:
         entry["last_missed"] = times[-1]
         entry["missed_count"] = len(times)
-        latest = datetime.fromtimestamp(times[-1], tz).strftime("%Y-%m-%d %H:%M")
+        latest = _when(times[-1], tz)
         if len(times) == 1:
             text = (f"scheduled switch to loadout '{entry['profile']}' missed at {latest}; "
                     "it is not run late")
         else:
             text = (f"{len(times)} scheduled switches to loadout '{entry['profile']}' missed, "
                     f"the latest at {latest}; none is run late")
-        logger.warning(f"Schedule {entry['id']}: {text}")
-        log_event("loadout", text)
-    if missed:
+        _report(entry, text)
+    if back:
+        # A report for a time still to come would also hide a real miss of it.
+        for entry in entries:
+            at = entry.get("last_missed")
+            if at is not None and at >= minute + 60:
+                del entry["last_missed"]
+                entry.pop("missed_count", None)
+                changed = True
+                _report(entry, "the clock has been set back: the switch to loadout "
+                               f"'{entry['profile']}' reported as missed at {_when(at, tz)} "
+                               "was not due yet")
+    # Said when it can first be told: after the step back, or after a miss.
+    for entry in entries if back else [entry for entry, _ in missed]:
+        if entry["id"] in armed and _next_already_ran(entry, now):
+            _report(entry, f"scheduled switch to loadout '{entry['profile']}' will not run at "
+                           f"{entry['last_due']}: it already ran for that time, before the clock "
+                           "was set back. Delete the entry and add it again if it should run then")
+    if changed:
         try:
             save_entries(entries)
         except Exception as e:
             logger.warning(f"Could not persist schedule: {e}")
     # `missed`: without it a restart soon after repeats a report whose entry
-    # could not be saved.
+    # could not be saved. `back`: a restart must not start from the later minute.
     saved = _memory["saved"]
-    if missed or saved is None or saved[1] != armed or abs(mark - saved[0]) >= SAVE_EVERY:
+    if missed or back or saved is None or saved[1] != armed \
+            or abs(minute - saved[0]) >= SAVE_EVERY:
         if _write(path, _memory["seen"]):
             _memory["saved"] = _memory["seen"]
+
+
+def _report(entry: Dict, text: str) -> None:
+    logger.warning(f"Schedule {entry['id']}: {text}")
+    log_event("loadout", text)
+
+
+def _when(at: float, tz) -> str:
+    return datetime.fromtimestamp(at, tz).strftime("%Y-%m-%d %H:%M")
+
+
+def _next_already_ran(entry: Dict, now: datetime) -> bool:
+    """Whether the next time ``entry`` comes due is one it has run for, on a clock
+    that showed it too early. The scheduler does not start it then (main._entry_due)."""
+    due, ran, days = entry.get("last_due"), entry.get("last_run"), entry.get("days")
+    if not due or ran is None or ran - now.timestamp() < RAN_EARLY:
+        return False
+    current = now.strftime("%Y-%m-%d %H:%M")
+    for ahead in range(8):
+        day = now.date() + timedelta(days=ahead)
+        coming = f"{day} {entry['time']}"
+        if coming >= current and (not days or day.weekday() in days):
+            return coming == due
+    return False
 
 
 def _missed_times(entry: Dict, start: int, end: int, tz) -> List[float]:
@@ -147,10 +202,12 @@ def _read(path: Path) -> Optional[Look]:
     try:
         data = json.loads(path.read_bytes())
         mark, armed = data["checked"], data["entries"]
-        if type(mark) not in (int, float) or not math.isfinite(mark) \
-                or not isinstance(armed, dict):
+        since = data.get("since", {})       # not in a file saved before it was
+        if not isinstance(armed, dict) or not isinstance(since, dict) \
+                or any(type(t) not in (int, float) or not math.isfinite(t)
+                       for t in (mark, *since.values())):
             raise ValueError("unexpected content")
-        return int(mark), armed
+        return int(mark), armed, since
     except FileNotFoundError:
         return None
     except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as e:
@@ -162,8 +219,9 @@ def _read(path: Path) -> Optional[Look]:
 def _write(path: Path, look: Look) -> bool:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        state_files.replace_durably(path, json.dumps({"checked": look[0], "entries": look[1]}),
-                                    path.with_suffix(".json.tmp"))
+        state_files.replace_durably(
+            path, json.dumps({"checked": look[0], "entries": look[1], "since": look[2]}),
+            path.with_suffix(".json.tmp"))
         return True
     except OSError as e:
         warn_occasionally(logger, "Could not save %s (%s): missed scheduled switches may be "

@@ -909,11 +909,22 @@ counted in `loadout_scheduled_switches_total` and raises no alert.
 
 Nothing is reported for an entry added, changed or enabled since the scheduler
 last looked, for a disabled or deleted one, on the first start, for a time that
-daylight saving skips, for a gap of more than a year, or, after a clock that ran
-ahead was set back, until it reaches the time it had shown. The last look is kept
+daylight saving skips, or for a gap of more than a year. The last look is kept
 in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
+
+When a clock that was ahead is set back, missed runs are looked for again from the
+time it then shows:
+
+- A report made while it was ahead, for a time that is still to come, is removed
+  from the entry, and the Activity feed says so.
+- An entry whose next time it already ran for, too early, is not run at that time
+  ([not started twice](#a-scheduled-switch-is-not-started-twice)). The Activity
+  feed names the entry's loadout and that time. Delete the entry and add it again
+  if it should run then.
+- An entry added or changed while the clock was up to two days ahead is reported
+  only from the time the clock showed when the scheduler first saw it.
 
 ### A scheduled switch is not started twice
 

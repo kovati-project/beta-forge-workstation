@@ -412,6 +412,167 @@ async def test_due_entries_run_when_the_check_fails(clock, monkeypatch, caplog):
     assert "Could not check for missed scheduled switches (RuntimeError)" in caplog.text
 
 
+# ── a clock that was ahead ───────────────────────────────────────────────────
+
+TAKEN_BACK = ("the clock has been set back: the switch to loadout 'image-studio' reported as "
+              "missed at 2026-01-05 03:00 was not due yet")
+SKIPPED = ("scheduled switch to loadout 'image-studio' will not run at 2026-01-06 03:00: it "
+           "already ran for that time, before the clock was set back. Delete the entry and add "
+           "it again if it should run then")
+
+
+def _lines(text):
+    from api.activity import activity_log
+    return [e["detail"] for e in reversed(activity_log) if text in e["detail"]]
+
+
+@pytest.mark.anyio
+async def test_a_miss_after_a_clock_that_was_ahead_is_reported(clock):
+    clock.load(_entry())
+    await clock.run("01-05 02:50")
+    await clock.run("01-06 02:50")          # a day ahead: 01-05 03:00 looks missed
+    await clock.run("01-05 02:50:30")       # corrected
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE, TAKEN_BACK, ONE]
+    assert clock.listed()["last_missed"] == _at("01-05 03:00")
+
+
+@pytest.mark.anyio
+async def test_the_report_for_a_time_still_to_come_is_taken_back_once(clock):
+    clock.load(_entry())
+    await clock.run("01-05 02:50")
+    await clock.run("01-06 02:50")
+    assert clock.listed()["missed_count"] == 1
+
+    await clock.restart("01-05 02:51")
+    await clock.restart("01-05 02:52")
+    await clock.run("01-05 03:00:05")
+
+    entry = clock.listed()
+    assert "last_missed" not in entry and "missed_count" not in entry
+    assert clock.starts() and entry["last_status"] == "fired"
+    assert clock.missed() == [ONE, TAKEN_BACK]
+
+
+@pytest.mark.anyio
+async def test_a_correction_of_a_few_minutes_is_saved_at_once(clock):
+    """Sooner than the 5 minute save: a restart must not start from the later minute."""
+    clock.load(_entry())
+    await clock.run("01-05 02:50")
+    await clock.run("01-05 03:02")          # four minutes fast
+    await clock.run("01-05 02:58")
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE, TAKEN_BACK, ONE]
+
+
+@pytest.mark.anyio
+async def test_a_report_for_a_time_that_has_passed_stays(clock):
+    clock.load(_entry())
+    await clock.run("01-05 02:50")
+    await clock.run("01-05 04:00")
+
+    await clock.run("01-05 03:30")
+
+    assert clock.listed()["last_missed"] == _at("01-05 03:00")
+    assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_an_entry_added_after_the_clock_was_corrected_is_reported(clock):
+    clock.load()
+    await clock.run("01-06 02:00")          # ahead
+    await clock.run("01-05 02:00")
+    r = clock.client.post("/schedule", json={"profile": "image-studio", "time": "03:00"})
+    assert r.status_code == 200, r.text
+    await clock.run("01-05 02:01")
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_an_entry_first_seen_after_the_step_is_not_dated_earlier(clock):
+    """As the entry added at 03:05 above, with the manager restarted in between."""
+    clock.load()
+    await clock.run("01-05 03:05")
+    _edit(clock, _entry())
+    await clock.restart("01-05 01:00")
+    await clock.restart("01-05 01:30")
+
+    await clock.restart("01-05 03:20")
+    assert clock.missed() == []
+    await clock.restart("01-06 03:20")
+
+    assert clock.missed() == ["scheduled switch to loadout 'image-studio' missed at "
+                              "2026-01-06 03:00; it is not run late"]
+
+
+@pytest.mark.anyio
+async def test_a_switch_run_while_the_clock_was_ahead_is_named_as_not_run_again(clock, caplog):
+    clock.load(_entry())
+    await clock.run("01-05 04:00")          # today's 03:00 is past
+    await clock.run("01-06 03:00:05")       # set to tomorrow's: it runs
+    ran = len(clock.starts())
+    assert ran
+
+    with caplog.at_level(logging.WARNING):
+        await clock.run("01-05 04:01")      # corrected
+    assert _lines("will not run") == [SKIPPED]
+    assert f"Schedule sch-1: {SKIPPED}" in caplog.text
+
+    await clock.restart("01-05 04:02")
+    await clock.restart("01-06 03:00:05")
+    await clock.run("01-06 03:00:35")
+
+    assert len(clock.starts()) == ran       # as before: it is not run twice for one time
+    assert _lines("will not run") == [SKIPPED]
+
+
+@pytest.mark.anyio
+async def test_it_is_named_when_a_miss_makes_that_time_the_next_one(clock):
+    """Today's 03:00 comes first after the correction, and is missed."""
+    clock.load(_entry())
+    await clock.run("01-05 02:00")
+    await clock.run("01-06 03:00:05")
+    await clock.run("01-05 02:00:30")
+    assert _lines("will not run") == []
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed()[-1] == ONE
+    assert _lines("will not run") == [SKIPPED]
+
+
+@pytest.mark.anyio
+async def test_nothing_is_named_when_an_earlier_time_runs_first(clock):
+    clock.load(_entry())
+    await clock.run("01-05 02:00")
+    await clock.run("01-06 03:00:05")
+    await clock.run("01-05 02:00:30")
+
+    await clock.run("01-05 03:00:05")       # runs, and takes the place of the later time
+    await clock.run("01-06 03:00:05")
+
+    assert clock.listed()["last_due"] == "2026-01-06 03:00"
+    assert _lines("will not run") == []
+
+
+@pytest.mark.anyio
+async def test_a_clock_put_back_a_few_seconds_after_a_run_names_nothing(clock):
+    clock.load(_entry())
+    await clock.run("01-05 02:59")
+    await clock.run("01-05 03:00:05")
+
+    await clock.run("01-05 02:59:55")
+
+    assert _lines("set back") == []
+
+
 # ── daylight saving ──────────────────────────────────────────────────────────
 
 @pytest.mark.anyio
@@ -474,8 +635,9 @@ async def test_a_repeated_time_still_to_come_is_not_missed_yet(clock, monkeypatc
     b'{"checked": NaN, "entries": {}}', b'{"checked": true, "entries": {}}',
     b'{"checked": 1, "entries": []}', b'{"checked": ' + b"9" * 5000 + b', "entries": {}}',
     b'{"checked": ' + b"9" * 400 + b', "entries": {}}', b"[" * 100_000, b"\xff\xfe\x00",
+    b'{"checked": 1, "entries": {}, "since": []}',
 ], ids=["empty", "cut-off", "list", "no-keys", "text", "nan", "bool", "entries-list",
-        "huge", "over-float", "deep", "binary"])
+        "huge", "over-float", "deep", "binary", "since-list"])
 async def test_an_unusable_file_reports_nothing_and_is_replaced(clock, content):
     clock.load(_entry())
     clock.checked.write_bytes(content)
@@ -486,6 +648,37 @@ async def test_an_unusable_file_reports_nothing_and_is_replaced(clock, content):
 
     await clock.restart("01-05 03:04")
     assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+async def test_a_file_saved_without_first_seen_times_still_counts(clock):
+    """As written by the version before."""
+    clock.load(_entry())
+    await clock.run("01-05 02:59")
+    saved = json.loads(clock.checked.read_text())
+    del saved["since"]
+    clock.checked.write_text(json.dumps(saved))
+
+    await clock.restart("01-05 03:04")
+
+    assert clock.missed() == [ONE]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("value", ["x", None, float("nan")], ids=["text", "null", "nan"])
+async def test_a_first_seen_time_that_is_not_a_number_drops_the_file(clock, value):
+    clock.load(_entry())
+    await clock.run("01-05 02:59")
+    saved = json.loads(clock.checked.read_text())
+    saved["since"] = {"sch-1": value}
+    clock.checked.write_text(json.dumps(saved))
+
+    await clock.restart("01-05 03:04")
+    assert clock.missed() == []
+    await clock.restart("01-06 03:04")
+
+    assert clock.missed() == ["scheduled switch to loadout 'image-studio' missed at "
+                              "2026-01-06 03:00; it is not run late"]
 
 
 @pytest.mark.anyio
