@@ -18,6 +18,9 @@ Environment:
                          and Grafana, this long for each (default 120)
   REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
                          to another compose project
+  REMOVE_ORPHAN_NEW_VOLUMES=1
+                         remove such a container although the new one would not use
+                         its volumes (they are kept)
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -91,9 +94,7 @@ env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Start services
 echo "Starting monitoring stack..."
-for _c in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
-    remove_orphan "$_c" ai-monitoring
-done
+remove_orphans ai-monitoring prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 ensure_workstation_network
 docker compose -f docker/compose.monitoring.yml up -d prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 echo "✓ Containers started"
