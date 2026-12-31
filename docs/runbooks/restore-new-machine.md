@@ -317,7 +317,7 @@ old=$(sudo cat "/data/restore/$R/docker-env") && now=$(cat docker/.env) &&
 unset old now a b
 ```
 
-Of a value that spans several lines, only the first line is compared. Expect `0 setting(s) differ`, or only the ones you changed on purpose, such as `WORKSTATION_HOST`.
+Of a value that spans several lines, only the first line is compared, and names with small letters (`http_proxy`) are left out: look at those yourself. Expect `0 setting(s) differ`, or only the ones you changed on purpose, such as `WORKSTATION_HOST`.
 Any other name: **stop**. This `docker/.env` is not the one your data was made with. Keep it aside
 and copy the run's:
 
@@ -329,6 +329,8 @@ sudo test -f "/data/restore/$R/docker-env" &&
   { [ ! -e docker/.env ] || mv -n docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)"; } &&
   sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "/data/restore/$R/docker-env" docker/.env && echo copied
 ```
+
+Expect `copied`. Without it nothing was replaced: check the run name.
 
 **Go back:** `docker/.env` is a copy. Delete it and copy `docker-env` again.
 

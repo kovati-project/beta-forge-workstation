@@ -831,7 +831,7 @@ else
            docker exec -i "$C" psql -U "$U" -d postgres > ~/"$DUMP".log 2>&1 )
     then
       echo loaded
-      grep -E '(ERROR|FATAL|PANIC):' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
+      grep -E '(ERROR|FATAL|PANIC):|invalid command' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
     else
       echo "STOP: psql failed, see ~/$DUMP.log"
     fi
@@ -914,8 +914,8 @@ ls -l ~/restored-file                        # is this the file you expect?
 If it is, keep what is there now and copy it into place. The chain stops if nothing was fetched:
 
 ```bash
-{ ! sudo test -e "$TARGET" || sudo cp -p "$TARGET" "$TARGET.before-restore-$(date +%F-%H%M%S)"; } &&
-  test -s ~/restored-file &&
+test -s ~/restored-file &&
+  { ! sudo test -e "$TARGET" || sudo cp -p "$TARGET" "$TARGET.before-restore-$(date +%F-%H%M%S)"; } &&
   sudo cp ~/restored-file "$TARGET" &&
   rm ~/restored-file && echo restored
 ```
