@@ -20,7 +20,7 @@ def _ssl_context():
         return httpx.create_ssl_context()
     except OSError as e:        # SSL_CERT_FILE or SSL_CERT_DIR names no usable file
         logger.warning("SSL_CERT_FILE or SSL_CERT_DIR cannot be used (%s); it is ignored for "
-                       "Prometheus and Langfuse", type(e).__name__)
+                       "Prometheus, Langfuse and the Authentik status", type(e).__name__)
         return httpx.create_ssl_context(trust_env=False)
 
 

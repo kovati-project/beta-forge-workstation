@@ -454,7 +454,8 @@ To move the workstation to a new address:
 
 ```bash
 # on the workstation
-sed -i 's/^WORKSTATION_HOST=.*/WORKSTATION_HOST=<new-address>/' docker/.env   # or add the line
+install -m 600 docker/.env docker/.env.bak-host &&             # a copy; delete it when all is well
+  printf '\nWORKSTATION_HOST=<new-address>\n' >> docker/.env   # the last such line counts
 bash scripts/init-secrets.sh --render-searxng          # re-renders base_url, keeps the key
 docker compose -f docker/compose.monitoring.yml up -d  # Grafana
 docker compose -f docker/compose.webui.yml up -d       # SearXNG
