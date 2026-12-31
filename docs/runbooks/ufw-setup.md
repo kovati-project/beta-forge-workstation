@@ -49,6 +49,20 @@
   at it first (`sudo iptables -S DOCKER-USER`) and note any rule that you or
   another tool put there: it will be gone.
 
+## Before you start
+
+Look at what is there, and keep a copy:
+
+```bash
+sudo ufw status verbose
+sudo ufw show added
+sudo ss -ltnup | grep -vE '127\.0\.0\.|docker-proxy'
+ip -4 addr
+df -h /etc/ufw
+sudo iptables -S DOCKER-USER
+sudo cp -a /etc/ufw "/etc/ufw.before-$(date +%Y%m%d-%H%M%S)"
+```
+
 ## Procedure
 
 ```bash
@@ -62,6 +76,17 @@ scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user
 2. Review the dry run: management CIDRs, detected SSH port, the port list, the
    DOCKER-USER block. Edit `PORT_TABLE` in the script if a port is wrong.
 
+**Automatic undo** for the first time, when `ufw status` says `inactive`. Arm it
+right before step 3, because the time runs from this command: if you do not cancel
+it within 10 minutes, it turns UFW off again and takes the script's jump out of
+`DOCKER-USER`. Rules that others have in that chain stay. It goes on running if your
+SSH session drops. Do not use it on a firewall that is already active: it would turn
+that off too. Arming it again replaces a timer that is still running.
+
+```bash
+sudo sh -c 'pkill -F /run/ufw-undo.pid -f "ufw disable" 2>/dev/null; setsid nohup sh -c "sleep 600; ufw disable; iptables -D DOCKER-USER -j ufw-mgmt-docker" >/run/ufw-undo.log 2>&1 & echo $! >/run/ufw-undo.pid'
+```
+
 ```bash
 # 3. Apply, with a second SSH session open
 sudo scripts/setup-ufw.sh --allow-from 192.168.1.0/24 --docker-user --apply
@@ -74,6 +99,27 @@ sudo iptables -S DOCKER-USER
 sudo iptables -S ufw-mgmt-docker
 sudo scripts/setup-ufw.sh --status
 ```
+
+### Afterwards
+
+Open a **new** SSH session from where you administer the host. Then, in it:
+
+```bash
+sudo scripts/setup-ufw.sh --check --allow-from 192.168.1.0/24
+```
+
+`--check` changes nothing. It compares the rules in the files and the loaded rules
+with what you name, and lists rules that come before the SSH allow, leftover rules
+and rules open to any source. A rule that you keep open to everyone on purpose is
+listed too, and `--check` then exits 1. Then, if you armed the automatic undo, cancel it:
+
+```bash
+sudo sh -c 'kill "$(cat /run/ufw-undo.pid)"'
+sudo ufw status
+```
+
+`No such process` (or `No such file or directory`) from the cancel means that the
+undo already ran or was never armed. If the status is `inactive`, the undo ran first: run the `--apply` command again.
 
 Multiple networks: repeat `--allow-from`, or `UFW_MGMT_CIDRS=192.168.1.0/24,192.168.2.50`.
 `sudo` drops exported variables, so write it on the same line, after `sudo`.
@@ -111,10 +157,45 @@ A refusal changes nothing. Add the network with `--allow-from`, or pass
 `--allow-client-outside-mgmt` if the named address is not yours (or you accept that
 it cannot open new SSH sessions).
 
+### When `--apply` stops before changing anything
+
+It says which of these it is and what to do. The preview prints the same and ends
+`(--apply would REFUSE here)`; without root it cannot read the existing rules.
+
+- A `deny`, `reject` or `limit` rule that comes before the SSH allow for your
+  network (ufw takes the first match). The `ufw delete` command is printed; for a
+  `limit` rule also the `allow` to insert first.
+- A management network, or a network of the host itself, overlaps the Docker
+  subnets, which may reach every port. Set `UFW_DOCKER_SUBNETS`, use
+  `--no-docker-subnets`, or pass `--allow-subnet-overlap` if that is intended.
+- Less than 1 MB free where `/etc/ufw` is, or a ufw rule file that is not whole.
+- The existing rules or the host's networks cannot be read.
+
+After writing, the rule files are checked again (one that was not written whole is
+put back), and `Done` is printed only when the loaded rules match the request. If
+`ufw reload` fails, run `sudo ufw --force enable && sudo ufw reload`, then the script
+again. If `/etc/ufw/ufw.conf` says `ENABLED=no`, run the
+script again. If only loading
+`DOCKER-USER` again is needed but the chain holds rules of others, it stops and
+lists them.
+
+### Leftover rules
+
+Rules are not deleted on their own. The script names the rules it added earlier
+that the request does not ask for, and rules open to any source. To delete its own:
+
+```bash
+sudo scripts/setup-ufw.sh --allow-from 192.168.1.50 --docker-user --remove-leftovers          # preview
+sudo scripts/setup-ufw.sh --allow-from 192.168.1.50 --docker-user --remove-leftovers --apply
+```
+
+Give the same options as for a normal run. An SSH rule on a
+port that was not found now is kept and named.
+
 ### What `--apply` does, in order
 
-1. Allows SSH (port detected from the session, `sshd -T`, config files and live
-   listeners; fallback 22) from each management CIDR, **then confirms the rule is
+1. Allows SSH (port detected from the session, `sshd -T`, config files including
+   `ListenAddress`, an active `ssh.socket` and live listeners; fallback 22) from each management CIDR, **then confirms the rule is
    present and stops if it cannot**.
 2. Allows the Docker bridge subnets (`172.16.0.0/12`, override with
    `UFW_DOCKER_SUBNETS`, disable with `--no-docker-subnets`) so containers can
@@ -130,7 +211,8 @@ it cannot open new SSH sessions).
    connections to published ports are dropped unless they come from a management
    CIDR or a Docker subnet, matched on the host port (`--ctorigdstport`).
    Loading the block empties `DOCKER-USER` first.
-6. `ufw --force enable` (or `ufw reload` if already active and the block changed).
+6. `ufw --force enable`, or `ufw reload` if already active and the block changed or
+   the loaded rules differ from the request. Then compares the loaded rules again.
 
 Re-running is safe: existing rules are skipped and the after.rules block is
 replaced in place (no backup is taken when nothing changes).
@@ -147,9 +229,8 @@ on a host address, such as node-exporter on the Docker gateway. Port 5201 was se
 listening in TASK-071 but is defined in no compose file here; identify it before
 allowing it. After editing, re-run with `--apply` and the same `--allow-from` and
 `--docker-user` (without the latter the old block stays, removed ports included);
-UFW rules for entries you removed are **not** deleted automatically
-(`sudo ufw status numbered`, then `sudo ufw delete <n>`; they carry the comment
-`beta-ws: <label>`).
+UFW rules for entries you removed are **not** deleted on their own: see
+[Leftover rules](#leftover-rules).
 
 ## Verify from outside
 
@@ -220,7 +301,7 @@ sudo iptables -S DOCKER-USER
 ```
 
 If the reload failed, or the jump is missing although the file holds a block, published
-ports are open: fix the error and run `sudo ufw reload` again.
+ports are open: fix the error and run `sudo ufw --force enable && sudo ufw reload`.
 
 Remove all rules and reset to defaults (destructive; UFW is left disabled; it keeps
 dated copies of its rule files in `/etc/ufw/`), then clear the Docker rules:
