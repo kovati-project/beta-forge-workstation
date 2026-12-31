@@ -68,7 +68,7 @@ export function VoiceChat() {
   // The voice services' status, now and then every VOICE_STATUS_POLL_MS (the
   // shared poll loop stops when the page is left). Piper lists the voices once, and
   // again after it was not ready: it may have come back with others.
-  usePoll(async ({ active, signal }) => {
+  const readStatus = usePoll(async ({ active, signal }) => {
     let voiceStatus;
     try {
       voiceStatus = await voiceAPI.getStatus({ signal });
@@ -143,7 +143,11 @@ export function VoiceChat() {
       try {
         result = await voiceAPI.transcribeAudio(audioBlob);
       } catch (err) {
-        if (mountedRef.current) setError(voiceFailure('Transcription failed', err));
+        if (!mountedRef.current) return;
+        setError(voiceFailure('Transcription failed', err));
+        // A GPU or model fault marks Whisper as not ready: read the status now,
+        // so that this page says so as Tools does, not one poll later.
+        readStatus();
         return;
       }
       if (!mountedRef.current) return;
