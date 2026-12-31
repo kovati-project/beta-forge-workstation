@@ -174,9 +174,15 @@ case "$1" in
     echo "Error: No such object: $c" >&2; exit 1 ;;
   exec)
     # Authentik's database: STUB_AK_LAYOUT, STUB_AK_CASE, or a fault by STUB_AK_DB
-    if [ "$2 $3" = "authentik-postgres psql" ]; then
+    if [ "$4 $5" = "authentik-postgres psql" ]; then
       case "${STUB_AK_DB:-}" in
         down) exit 2 ;;
+        hang) exec sleep 300 ;;
+        cancel)   # what psql does when statement_timeout ends the query
+          case "$*" in
+            *to_regclass*) ;;
+            *) echo "ERROR:  canceling statement due to statement timeout" >&2; exit 1 ;;
+          esac ;;
         half) case "$*" in *to_regclass*) ;; *) echo open; exit 2 ;; esac ;;
         twice) case "$*" in *to_regclass*) ;; *) printf 'open\nopen\n'; exit 0 ;; esac ;;
         other) case "$*" in *to_regclass*) ;; *) echo t; exit 0 ;; esac ;;
@@ -562,8 +568,31 @@ for layout in 2025.12 2026.2 2026.8 2026.11 moving; do
     done
 done
 ak_is "an empty password counts as none" "$AK_OPEN/if/flow/initial-setup/" 2025.12 open-empty
-for fault in down half twice other odd-layout; do
+for fault in down cancel half twice other odd-layout; do
     ak_is "database answer '$fault': cannot tell" "$AK_CANNOT" 2025.12 open STUB_AK_DB="$fault"
+done
+
+# Both queries carry a time limit of their own
+: > "$WORK/ak-docker.log"
+akrow 2025.12 owned STUB_DOCKER_LOG="$WORK/ak-docker.log" >/dev/null
+check "both queries have a statement timeout" test "$(grep -c \
+    '^exec -e PGOPTIONS=-c statement_timeout=5000 authentik-postgres psql ' "$WORK/ak-docker.log")" = 2
+# A psql that does not return ends that call, not the run: before the limit of the others
+ak_started=$SECONDS
+ak_is "a psql that hangs: cannot tell, after 10 s" "$AK_CANNOT" 2025.12 open STUB_AK_DB=hang
+check "...not after the 30 s of another docker call" test $(( SECONDS - ak_started )) -lt 25
+
+# A query that is cancelled or does not return: the row is a warning and the rest runs on
+for setup in STUB_AK_DB=cancel "STUB_AK_DB=hang DOCKER_CALL_TIMEOUT=5"; do
+    read -ra knobs <<<"$setup"
+    hc_apps STUB_AK_CASE=open "${knobs[@]}"
+    rc=$?
+    check "$setup: exit 0" test "$rc" -eq 0
+    check "$setup: cannot tell" said "Authentik: cannot tell whether it has an owner"
+    check "$setup: the later apps are still asked" said "Dify has an owner"
+    check "$setup: the backups are still checked" said "Last backup succeeded"
+    check "$setup: the summary is there" said "All services healthy"
+    check "$setup: Docker is not called hung" bash -c '! grep -q "Docker does not answer" "$0"' "$WORK/out"
 done
 
 hc_apps STUB_AK_CASE=owned

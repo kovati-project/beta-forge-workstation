@@ -70,7 +70,7 @@ check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
 # Apps without an owner and an open API are listed (#579), without changing the exit status.
 check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 5 ]'
 cp "$TMP/bin/docker" "$TMP/docker.keep"
-printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\n[ "$2 $3" = "authentik-postgres psql" ] && exec python3 -I -B "$AK_STUB" "$@"\nexit 0\n' > "$TMP/bin/docker"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\n[ "$4 $5" = "authentik-postgres psql" ] && exec python3 -I -B "$AK_STUB" "$@"\nexit 0\n' > "$TMP/bin/docker"
 export AK_STUB="$REPO/scripts/tests/fixtures/authentik_db.py" STUB_AK_CASE=open
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/sh

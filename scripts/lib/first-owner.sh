@@ -6,7 +6,7 @@
 # public status endpoints, without credentials, and for Authentik SELECT queries on its
 # database. No account is created and no answer is printed.
 #
-# Usage: source "$REPO_ROOT/scripts/lib/first-owner.sh"
+# Usage: source "$REPO_ROOT/scripts/lib/first-owner.sh"   # after lib/docker-limit.sh
 #        first_owner_rows | while IFS='|' read -r state name note; do ...; done
 
 FIRST_OWNER_DOC="docs/troubleshooting-runbook.md, \"An App Has No Owner, or the API Needs No Key\""
@@ -45,8 +45,14 @@ _first_owner_app() {
 # tables, so a first query asks which, and which page creates the account. The tables and
 # columns were read in the source of 2025.2.4 to 2026.11.1; check them when AUTHENTIK_TAG
 # moves (a test fails then).
+# statement_timeout ends a query that waits, as on a table lock. A psql that cannot connect,
+# or hangs before the query, is ended after 10 s (less with a lower DOCKER_CALL_TIMEOUT).
+# Both make the row "unknown"; neither ends the whole check, as a docker call that reaches
+# the limit of lib/docker-limit.sh otherwise does (DOCKER_SOFT).
 _first_owner_authentik_query() {
-    docker exec authentik-postgres psql -X -w -U authentik -d authentik -Atqc "$1" 2>/dev/null
+    local DOCKER_LIMIT=$(( DOCKER_LIMIT < 10 ? DOCKER_LIMIT : 10 )) DOCKER_SOFT=1
+    docker exec -e 'PGOPTIONS=-c statement_timeout=5000' authentik-postgres \
+        psql -X -w -U authentik -d authentik -Atqc "$1" 2>/dev/null
 }
 
 _first_owner_authentik() {

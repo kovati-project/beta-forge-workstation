@@ -103,8 +103,10 @@ def may_only_read(action, *_):
 
 
 def main(argv):
-    as_the_scripts_call_it = "exec authentik-postgres psql -X -w -U authentik -d authentik -Atqc"
-    if argv[:-1] != as_the_scripts_call_it.split():
+    as_the_scripts_call_it = ["exec", "-e", "PGOPTIONS=-c statement_timeout=5000"] + (
+        "authentik-postgres psql -X -w -U authentik -d authentik -Atqc".split()
+    )
+    if argv[:-1] != as_the_scripts_call_it:
         print(f"stub psql: unhandled: {argv[:-1]}", file=sys.stderr)
         return 99
     db = build(os.environ.get("STUB_AK_LAYOUT", "2025.12"), os.environ.get("STUB_AK_CASE", "owned"))
