@@ -17,10 +17,10 @@ files does not end as a finished download.
 """
 
 import os
-import sys
 import types
 from pathlib import Path
 
+import httpx
 import pytest
 
 real_posix_permissions = pytest.mark.skipif(
@@ -53,7 +53,7 @@ def m(api, monkeypatch, tmp_path):
     # Only models.py's view of threading: asyncio.to_thread needs the real one.
     monkeypatch.setattr(models, "threading", types.SimpleNamespace(Thread=FakeThread))
     real_list_files = models.hf_download.list_files
-    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token: [
+    monkeypatch.setattr(models.hf_download, "list_files", lambda repo_id, token, **_: [
         models.hf_download.RemoteFile("config.json", 2, None, None)])
     return types.SimpleNamespace(client=api.client, models=models, root=root,
                                  models_root=root / "models", vllm=vllm, started=started,
@@ -226,18 +226,11 @@ def test_register_of_a_missing_path_is_still_404(m):
 # ── the Hub lists no files ───────────────────────────────────────────────────
 
 def _fake_hub(monkeypatch, answer):
-    """huggingface_hub whose list_repo_tree iterates ``answer`` as the real one
-    iterates the JSON it gets: ``{}`` gives nothing."""
-    hub = types.ModuleType("huggingface_hub")
-
-    class HfApi:
-        def __init__(self, token=None):
-            pass
-
-        def list_repo_tree(self, repo_id, recursive, revision):
-            return iter(answer)
-    hub.HfApi = HfApi
-    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    """A Hub whose tree listing answers ``answer`` as JSON: ``{}`` lists nothing."""
+    from api import hf_download
+    monkeypatch.setattr(hf_download, "_list_client", lambda token: hf_download._new_client(
+        token, httpx.Timeout(10.0),
+        httpx.MockTransport(lambda request: httpx.Response(200, json=answer))))
 
 
 def _status(m):
@@ -260,7 +253,7 @@ def _listed_late(m, monkeypatch, answer):
     """The start's listing times out; the worker then gets ``answer``."""
     calls = []
 
-    def list_files(repo_id, token):
+    def list_files(repo_id, token, **_):
         calls.append(repo_id)
         if len(calls) == 1:
             raise TimeoutError()
@@ -295,7 +288,7 @@ def test_a_late_listing_without_files_leaves_a_finished_model_as_it_was(m, monke
 
 def test_a_failed_download_keeps_a_folder_it_made_that_is_not_empty(m, monkeypatch):
     """The clean-up removes only what holds nothing but the download's own files."""
-    def list_files(repo_id, token):
+    def list_files(repo_id, token, **_):
         if m.started:            # the worker: something else wrote into the folder
             (m.vllm / "qwen3" / "copied-in.txt").write_text("not ours")
             return []
@@ -319,7 +312,7 @@ def test_a_failed_download_keeps_a_folder_it_made_that_is_not_empty(m, monkeypat
 def _fails_late(m, monkeypatch, how):
     """The start's listing times out; in the worker the download then fails:
     ``empty`` lists no files, ``error`` cannot list the repo."""
-    def list_files(repo_id, token):
+    def list_files(repo_id, token, **_):
         if m.started and how == "empty":
             return []
         if m.started:
