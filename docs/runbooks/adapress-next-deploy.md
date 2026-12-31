@@ -1389,11 +1389,16 @@ be no `warning: ... does not render` line, and the table must list the container
   database [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) there (after the
   rollback the checkout holds the old pages: read the current one with
   `git show origin/main:docs/troubleshooting-runbook.md | less`). Before any load into a database,
-  this must print `0` (`-U authentik -d authentik` on `authentik-postgres`, `-U dify -d dify` on
-  `dify-db`):
+  every line this prints must end in `: 0` (for the other two servers use
+  `C=authentik-postgres; U=authentik` or `C=dify-db; U=dify`). Another number, `cannot be read`, an
+  error or no output at all: do not load.
 
   ```bash
-  docker exec postgres psql -U admin -d langfuse -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')"
+  C=postgres; U=admin
+  for db in $(docker exec "$C" psql -U "$U" -d postgres -Atc "select datname from pg_database where datallowconn order by datname"); do
+    printf '%s: ' "$db"
+    docker exec -e PGDATABASE="$db" "$C" psql -U "$U" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')" || echo "cannot be read"
+  done
   ```
 
   For a directory under `/data`, use the manifest, and move the directory aside first. For
