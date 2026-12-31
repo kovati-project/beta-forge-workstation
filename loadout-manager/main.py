@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api import live
 from api.ui_files import UIFiles
 from api import backup as backup_api
 from api.gpu import HEALTH_LIMIT, cached_gpu_telemetry, read_gpu_telemetry
@@ -83,6 +84,8 @@ api_errors.install(app)
 
 # Added first, so innermost: other refusals come before it, and CORS covers its 413.
 app.add_middleware(RequestSizeLimit)
+# Event streams follow changes to access settings and keys (api/live.py).
+app.add_middleware(live.EventStreams)
 
 # CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
@@ -1281,6 +1284,7 @@ async def ws_events(websocket: WebSocket):
         return
     await websocket.accept()
     _ws_clients.add(websocket)
+    watch = live.watch_socket(websocket)
     try:
         await websocket.send_json(await _current_state_event())
         while True:
@@ -1292,6 +1296,7 @@ async def ws_events(websocket: WebSocket):
     except Exception as e:
         logger.debug(f"WebSocket closed: {e}")
     finally:
+        watch.cancel()
         _ws_clients.discard(websocket)
 
 

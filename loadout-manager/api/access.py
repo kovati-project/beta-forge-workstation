@@ -48,13 +48,14 @@ started, every request that needs sign-in is refused with 503
 so the defaults apply.
 """
 
+import contextvars
 import hmac
 import ipaddress
 import logging
 import os
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -207,6 +208,9 @@ _env_cache = FileCache()
 # while it cannot be read.
 _last_read: Optional[Dict[str, str]] = None
 _read_error: Optional[str] = None
+# (settings,) while would_refuse judges a connection: what env_file_settings answers
+# then, so that one read serves every open connection.
+_held_settings: contextvars.ContextVar = contextvars.ContextVar("held_settings", default=None)
 
 
 # A write of docker/.env takes moments. While the copy it keeps is newer than
@@ -274,6 +278,9 @@ def env_file_settings() -> Optional[Dict[str, str]]:
     while it may still be running the settings as last read are returned and
     nothing is refused or logged."""
     global _last_read, _read_error
+    held = _held_settings.get()
+    if held is not None:
+        return held[0]
     try:
         values = _env_file_values()
         if not values and _last_read and os.path.exists(ENV_FILE):
@@ -708,17 +715,18 @@ def _presented_key(request: HTTPConnection) -> Optional[str]:
     return key or None
 
 
-def authenticate(request: HTTPConnection) -> Optional[Tuple[str, str]]:
+def authenticate(request: HTTPConnection,
+                 lookup: Optional[Callable] = None) -> Optional[Tuple[str, str]]:
     """(method, principal) for a request that proves who sent it, else None.
 
     Every X-Authentik-* header is only believed when the socket peer is a
     trusted proxy; from anyone else it is ignored, in every mode.
     ``request.state.keys_unreadable`` is set when a key was sent and the key
-    file could not be read to check it."""
+    file could not be read to check it. ``lookup``: instead of lookup_api_key."""
     key = _presented_key(request)
     if key and key.startswith(KEY_PREFIX):
         try:
-            found = lookup_api_key(key)
+            found = (lookup or lookup_api_key)(key)
         except KeysUnreadable:
             found = None
             request.state.keys_unreadable = True
@@ -768,10 +776,11 @@ def unauthorized() -> JSONResponse:
     )
 
 
-def authenticate_request(request: Request) -> Optional[JSONResponse]:
+def authenticate_request(request: Request,
+                         lookup: Optional[Callable] = None) -> Optional[JSONResponse]:
     """Authenticate and record who/role on request.state; a 401 response if not,
     or a 503 when the key sent with it could not be checked."""
-    who = authenticate(request)
+    who = authenticate(request, lookup)
     if who is None:
         client = request.client.host if request.client else "?"
         if getattr(request.state, "keys_unreadable", False):
@@ -828,12 +837,16 @@ def check_request(request: Request) -> Optional[JSONResponse]:
     # and their 400/403 would hide the actual problem.
     if _refused_as_unavailable(request.method, request.url.path):
         return error_response(503, UNAVAILABLE_MESSAGE)
+    return _check_caller(request)
+
+
+def _check_caller(request: Request, lookup: Optional[Callable] = None) -> Optional[JSONResponse]:
     denied = check_csrf(request) or check_host(request)
     if denied is not None:
         return denied
     if not auth_enforced() or not is_protected(request.method, request.url.path):
         return None
-    denied = authenticate_request(request)
+    denied = authenticate_request(request, lookup)
     if denied is not None:
         return denied
     return check_permissions(request)
@@ -850,16 +863,39 @@ def check_websocket(websocket: HTTPConnection) -> Optional[str]:
     needs the Authentik session via Caddy."""
     if _refused_as_unavailable("GET", websocket.url.path):
         return "access settings unavailable: docker/.env cannot be read"
+    return _check_socket_caller(websocket)
+
+
+def _check_socket_caller(websocket: HTTPConnection,
+                         lookup: Optional[Callable] = None) -> Optional[str]:
     if not host_allowed(websocket.headers.get("host", "")):
         return f"host {websocket.headers.get('host', '')!r} not allowed"
     origin = websocket.headers.get("origin")
     if origin is not None and not origin_allowed(origin, websocket.headers.get("host", "")):
         return f"origin {origin!r} not allowed"
-    if auth_enforced() and is_protected("GET", websocket.url.path) and authenticate(websocket) is None:
+    if (auth_enforced() and is_protected("GET", websocket.url.path)
+            and authenticate(websocket, lookup) is None):
         if getattr(websocket.state, "keys_unreadable", False):
             return "the API key cannot be checked: the key file cannot be read"
         return "authentication required"
     return None
+
+
+def would_refuse(connection: HTTPConnection, settings: Optional[Dict[str, str]],
+                 lookup: Callable) -> bool:
+    """Whether an open connection, a /ws socket or a request whose answer is still
+    being streamed, would be refused if it started now.
+
+    ``settings``: env_file_settings() as just taken. A docker/.env that cannot be
+    read refuses nothing here: it counts as last read. ``lookup``: see authenticate."""
+    scope = dict(connection.scope, state={})    # the request being served keeps its own
+    token = _held_settings.set((settings,))
+    try:
+        if scope["type"] == "websocket":
+            return _check_socket_caller(HTTPConnection(scope), lookup) is not None
+        return _check_caller(Request(scope), lookup) is not None
+    finally:
+        _held_settings.reset(token)
 
 
 # ── Startup posture ──────────────────────────────────────────────────────────
