@@ -330,7 +330,10 @@ sudo test -f "/data/restore/$R/docker-env" &&
   sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "/data/restore/$R/docker-env" docker/.env && echo copied
 ```
 
-Expect `copied`. Without it nothing was replaced: check the run name.
+Expect `copied`. If nothing at all is printed, there is no `docker-env` for that run and nothing
+was changed: check the run name. After an error, `docker/.env` may be missing or incomplete, and the
+old one is then in `docker/.env.bak-before-restore-*`. Fix the cause and run the block again. Start
+nothing until it says `copied`.
 
 **Go back:** `docker/.env` is a copy. Delete it and copy `docker-env` again.
 
