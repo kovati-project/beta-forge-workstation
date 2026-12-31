@@ -867,6 +867,22 @@ added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
 
+### An entry that cannot run is named
+
+`GET /schedule` lists an entry as it is, and adds `problems`, a list of
+sentences, to one that:
+
+- has a `time` that is not a 24h HH:MM, or `days` that name no day from 0
+  (Monday) to 6 (Sunday): it never runs;
+- has the same `id` and `time` as an enabled entry above it: it is not run on the
+  days both are due;
+- names a loadout that is not there, or one that is left out, for example a custom
+  loadout whose service was renamed in a compose file (the reason follows).
+
+The file is not changed for this. `DELETE /schedule/{id}` removes every entry
+with that `id`; add the ones you want again. A loadout delete and `POST /schedule`
+take turns, so that no entry is added for a loadout that is being deleted.
+
 ### A schedule file that cannot be used
 
 The schedule is used as a whole or not at all. While the file cannot be read, is
