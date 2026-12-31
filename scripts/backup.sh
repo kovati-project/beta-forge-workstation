@@ -361,6 +361,35 @@ if [ "$BACKUP_MIN_FREE_GB" -gt 0 ]; then
     fi
 fi
 
+# The code that makes this run, for the manifest: a restore checks out the same
+# (docs/runbooks/restore-new-machine.md). Only reads. The timer runs as root on a
+# checkout of another user, which git refuses without safe.directory (given for these
+# calls only); --no-optional-locks: else 'status' can write a root-owned index.
+# What cannot be said is "unknown", and the backup goes on.
+COMMIT=unknown
+CHANGED=unknown     # do tracked files differ from COMMIT: yes, no or unknown
+APPLIED=""          # what update.sh last applied, when that is not COMMIT
+read_commit() {
+    local root head status state=${UPDATE_STATE_FILE:-$SCRIPT_DIR/.last-applied-commit} applied=""
+    root=$(cd "$REPO_ROOT" && pwd -P) || return 0    # git compares the real path
+    git_here() {
+        timeout 60 git -c safe.directory="$root" -c core.fsmonitor=false --no-optional-locks \
+            -C "$root" "$@" 2>/dev/null
+    }
+    # without its own .git, git would answer for a repository further up
+    if [ -e "$root/.git" ] && head=$(git_here rev-parse --verify HEAD); then
+        COMMIT=$head
+        if status=$(git_here status --porcelain --untracked-files=no); then
+            if [ -n "$status" ]; then CHANGED=yes; else CHANGED=no; fi
+        fi
+    fi
+    if [ -f "$state" ] && [ -r "$state" ]; then
+        read -r applied < "$state" || true
+    fi
+    if [[ "$applied" =~ ^[0-9a-f]{40,64}$ && "$applied" != "$COMMIT" ]]; then APPLIED=$applied; fi
+}
+read_commit
+
 # MANIFEST.txt is what the loadout-manager API reads to tell a good run from a
 # bad one: no manifest = "incomplete", a "## FAILED" section (one name per
 # line) = "fail". It is written on every exit path past this point.
@@ -371,6 +400,9 @@ manifest_body() {
         echo "# Backup Manifest"
         echo "Date: $(date)"
         echo "Mode: $BACKUP_MODE"
+        echo "Commit: $COMMIT"
+        echo "Tracked files changed: $CHANGED"
+        if [ -n "$APPLIED" ]; then echo "Last applied commit: $APPLIED"; fi
         echo ""
         echo "## Files"
         # Said aloud, because `set -e` is off in the $(...) this runs in
@@ -522,12 +554,15 @@ manifest_body() {
         echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
         echo "# psql would restore part of it without failing):"
         echo "gunzip -c <file>.sql.gz | tail -n 20 | grep 'database cluster dump complete'"
-        echo "# The second loads it, but only while <database> has no tables: over existing data, psql"
-        echo "# would double rows and keep changed ones, and still end without an error."
-        # As load_dump in docs/runbooks/restore-new-machine.md. One line, so that no part is left out.
-        echo "if [ \"\$(docker exec <container> psql -U <user> -d <database> -Atc \"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')\")\" = 0 ]; then gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres; else echo \"STOP: <database> in <container> has tables already, or cannot be read. Nothing was loaded\"; fi"
-        echo "# <file> <container> <user> <database>: postgres-dump postgres admin langfuse,"
-        echo "# dify-db-dump dify-db dify dify, authentik-db-dump authentik-postgres authentik authentik."
+        echo "# The second loads it, but only while no database of that server has tables: over existing"
+        echo "# data, psql would double rows and keep changed ones, and still end without an error. A"
+        echo "# database that is not there yet is created by the load."
+        # One database is not enough: the dump loads into every database it holds. One line,
+        # so that no part is left out.
+        # shellcheck disable=SC2028  # the \n stays in the printed command
+        echo "busy=; if dbs=\$(docker exec <container> psql -U <user> -d postgres -Atc \"select datname from pg_database where datallowconn order by datname\") && [ -n \"\$dbs\" ] && busy=\$(printf '%s\n' \"\$dbs\" | while IFS= read -r db; do [ \"\$(docker exec -e PGDATABASE=\"\$db\" <container> psql -U <user> -Atc \"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')\")\" = 0 ] || printf ' %s' \"\$db\"; done) && [ -z \"\$busy\" ]; then gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres; else echo \"STOP: nothing was loaded. <container> cannot be asked, or has databases with tables, or that cannot be read\${busy:+:\$busy}\"; fi"
+        echo "# <file> <container> <user>: postgres-dump postgres admin, dify-db-dump dify-db dify,"
+        echo "# authentik-db-dump authentik-postgres authentik."
         echo "# Restore before the services that use the database start (they would create their tables"
         echo "# first). Errors that a role or database \"already exists\" are expected (the container's"
         echo "# init made them); others are not."
@@ -539,13 +574,16 @@ manifest_body() {
         echo "# Move <repo>/configs aside to a place OUTSIDE the repo (it holds secrets, and git does"
         echo "# not ignore a moved copy inside the checkout), e.g. mv <repo>/configs /root/configs.before-restore"
         echo "tar xpzf <file>.tar.gz -C <parent-directory>"
-        echo "# recent-checkpoints is NOT a full copy: it holds only the files under"
-        echo "# $DATA_ROOT/checkpoints changed in the 7 days before the backup. Leave the current"
-        echo "# checkpoints directory in place (do not move or remove it, or every older checkpoint"
-        echo "# is lost) and extract over it: files with the same path are overwritten by their"
-        echo "# backed-up version. Members are full paths without the leading / (${DATA_ROOT#/}/checkpoints/...):"
-        echo "# (P: also when that directory is a symlink; tar refuses to write through one without it)"
-        echo "tar xpPzf recent-checkpoints.tar.gz -C /"
+        echo "# recent-checkpoints is NOT a full copy: of $DATA_ROOT/checkpoints it holds the"
+        echo "# files changed in the 7 days before the backup, the folders they are in, and the links"
+        echo "# and empty folders. Leave the current checkpoints directory in place (do not move or"
+        echo "# remove it, or every older checkpoint is lost) and extract over it: files and links"
+        echo "# with the same path are overwritten by their backed-up version, and folders get the"
+        echo "# backed-up owner and mode. Members are full paths without the leading /"
+        echo "# (${DATA_ROOT#/}/checkpoints/...). P: also when that directory is a symlink (tar refuses"
+        echo "# to write through one without it). --keep-directory-symlink: a folder in it that is"
+        echo "# now a symlink stays one."
+        echo "tar --keep-directory-symlink -xpPzf recent-checkpoints.tar.gz -C /"
     }
 }
 
@@ -1096,9 +1134,11 @@ backup_directory() {
 }
 
 # Recent training checkpoints: the files under $DATA_ROOT/checkpoints changed in
-# the last 7 days. A training job may write them, or rotate (remove or rename)
-# old ones, while this runs. Neither fails the backup; both go to "## Warnings"
-# in the manifest:
+# the last 7 days, the folders they are in, and every link and empty folder there,
+# so that owners, modes and links come back too. tar runs with --no-recursion: a
+# listed folder brings none of its older files, a link only itself. A training job
+# may write them, or rotate (remove or rename) old ones, while this runs. Neither
+# fails the backup; both go to "## Warnings" in the manifest:
 #   tar exit 1 ("file changed as we read it"): the archive is usable, as in
 #     backup_directory, but that file's copy may be inconsistent.
 #   a file find listed that tar no longer finds ("Cannot stat: No such file or
@@ -1108,11 +1148,28 @@ backup_directory() {
 # one of those (an exit with no messages, e.g. because the temporary
 # filesystem was full, fails). Any other error, tar's "File shrank ...; padding
 # with zeros" included, fails the source, and so does an archive that holds
-# none of the listed files.
+# none of the recent files.
+
+# with_parent_folders <top>: each path from stdin (NUL-ended), and once each the
+# folders it is in below <top>. Never <top> itself or above: tar unpacks at /.
+with_parent_folders() {
+    local path LC_ALL=C
+    local -A seen=()
+    while IFS= read -r -d '' path; do
+        printf '%s\0' "$path"
+        path=${path%/*}
+        while [[ "$path" == "$1"/* && -z "${seen[$path]:-}" ]]; do
+            seen[$path]=1
+            printf '%s\0' "$path"
+            path=${path%/*}
+        done
+    done
+}
+
 backup_checkpoints() {
     local src="$DATA_ROOT/checkpoints" name=recent-checkpoints
     local file="$BACKUP_DIR/recent-checkpoints.tar.gz"
-    local list find_err tar_err find_rc=0 tar_rc=0 listed changed removed what=""
+    local list members added find_err tar_err find_rc=0 tar_rc=0 list_rc=0 archived changed removed what=""
     local why=""
 
     if [ -d "$src" ]; then CURRENT=$name; fi    # without the folder it is not missing
@@ -1133,12 +1190,18 @@ backup_checkpoints() {
         return 0
     fi
     list="$CHECKPOINTS_TMP/list"
+    members="$CHECKPOINTS_TMP/members"
+    added="$CHECKPOINTS_TMP/added"
     find_err="$CHECKPOINTS_TMP/find.err"
     tar_err="$CHECKPOINTS_TMP/tar.err"
     IN_PROGRESS=$file
     # C locale: the messages below are matched as text
-    LC_ALL=C find -H "$src" -type f -mtime -7 -print0 > "$list" 2> "$find_err" || find_rc=$?
-    LC_ALL=C tar czf "$file" --null -T "$list" 2> "$tar_err" || tar_rc=$?
+    LC_ALL=C find -H "$src" -mindepth 1 \( -type f -mtime -7 -o -type l -o -type d -empty \) \
+        -print0 > "$list" 2> "$find_err" || find_rc=$?
+    # sorted, so that a folder comes before what is in it
+    with_parent_folders "$src" < "$list" | LC_ALL=C sort -z -u > "$members" || list_rc=$?
+    # -vv: a line for each member as it is added, starting with its type
+    LC_ALL=C tar cvvzf "$file" --no-recursion --null -T "$members" > "$added" 2> "$tar_err" || tar_rc=$?
     cat "$find_err" "$tar_err" >&2
 
     # tar and find may print themselves with their path (e.g. /usr/bin/tar:)
@@ -1150,7 +1213,7 @@ backup_checkpoints() {
     local re_exiting='^[^ ]*tar: Exiting with failure status due to previous errors$'
     changed=$(grep -c -e "$re_changed" "$tar_err" || true)
     removed=$(grep -c -e "$re_gone" -e "$re_removed" "$tar_err" || true)
-    listed=$(($(tr -cd '\0' < "$list" | wc -c)))
+    archived=$(grep -c '^[-h]' "$added" || true)   # files, not folders or links
 
     if [ "$find_rc" -eq 1 ]; then
         # only "No such file or directory" (a directory rotated away while listed)
@@ -1165,6 +1228,9 @@ backup_checkpoints() {
     if [ -z "$why" ] && [ -s "$list" ] && [ "$(tail -c 1 "$list" | tr '\0' 'z')" != z ]; then
         why="the file list was cut off"
     fi
+    if [ -z "$why" ] && [ "$list_rc" -ne 0 ]; then
+        why="could not list the folders of the files"
+    fi
     if [ -z "$why" ]; then
         case "$tar_rc" in
             0|1) ;;
@@ -1178,8 +1244,8 @@ backup_checkpoints() {
             *) why="tar exit $tar_rc" ;;
         esac
     fi
-    if [ -z "$why" ] && [ "$removed" -ge "$listed" ]; then
-        why="none of the $listed listed files was archived (moved or removed during the backup)"
+    if [ -z "$why" ] && [ "$archived" -eq 0 ]; then
+        why="no recent file is in the archive (moved or removed during the backup)"
     fi
 
     rm -rf "${CHECKPOINTS_TMP:?}"
