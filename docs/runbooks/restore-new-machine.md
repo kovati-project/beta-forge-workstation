@@ -10,7 +10,7 @@ The old machine is gone. You have a backup folder and the GitHub repo.
 
 **Every step here is untried:** nobody has restored this workstation onto a new machine.
 
-- **[CI]**: CI runs the unpack or load command of this step on small made-up data (`scripts/tests/test-backup-restore-*.sh`). The checks and the order around it are untried too.
+- **[CI]**: CI runs the unpack command of this step on small made-up data (`scripts/tests/test-backup-restore-*.sh`). The checks and the order around it are untried too.
 - **DANGER**: deletes, overwrites or opens something. Read the block before you paste it.
 
 Blocks start with `# as you` (your normal user, in the repo folder) or `# root shell` (`sudo -i`).
@@ -598,7 +598,8 @@ If a training run may not write into one of them, give that folder and its conte
 
 ## 8. Databases
 
-**[CI]** (loading a dump).
+CI loads a dump into a real PostgreSQL with the command of `MANIFEST.txt`. `load_dump` below makes
+the same check, but the tests run it only against a stand-in for `docker`.
 
 A database comes **either** from its dump **or** from its file copy, never both. Use the dump (a copy
 of a running database may not start), into a new, empty database of the same PostgreSQL version (the
@@ -650,7 +651,9 @@ Only with Dify:
 load_dump dify-db-dump      dify-db            dify
 ```
 
-Each must end with `none`. If it says `psql failed` or lists errors, use **Go back** before you
+Each must end with `none`. If it says `STOP: nothing was loaded`, nothing was changed: check with
+`docker ps` that the container runs. A database it names that has tables is not new: see
+[Go back](#go-back). If it says `psql failed` or lists errors, use **Go back** before you
 load it again. If it says `no ... .sql.gz in this run`, best take an older run that has all your
 dumps, and take every dump and `docker-env` from it (copy it as in step 3, check it, compare
 `docker/.env` as in step 4, and put `SRC=/data/restore/THAT-RUN` in front of each `load_dump`

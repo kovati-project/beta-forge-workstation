@@ -2082,16 +2082,20 @@ delete_step none 0 none
 check "a volume that does not exist needs no copy" \
     bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
 # The commands that load a dump: the manifest's, and the ones of the two restore pages, each
-# taken as it stands there. $1 = manifest, guide or runbook; $2 = the databases of the server,
+# taken as it stands there, and the check before a load in the rollback of the deploy page.
+# $1 = manifest, guide, runbook or rollback; $3 = cut: the dump is cut off; $2 = the databases,
 # each as name=number of tables (no number: it cannot be read), or "down": it cannot be asked.
 # Sets LOADS (was the dump sent to psql: yes or no) and LOAD_OUT.
 NEW_MACHINE="$HERE/../../docs/runbooks/restore-new-machine.md"
 TROUBLE="$HERE/../../docs/troubleshooting-runbook.md"
+DEPLOY="$HERE/../../docs/runbooks/adapress-next-deploy.md"
 load_step() {
     local dir="$WORK/load-step"
     rm -rf "$dir"; mkdir -p "$dir/test-run"
-    printf -- '-- stub dump\n-- PostgreSQL database cluster dump complete\n' |
-        gzip > "$dir/test-run/postgres-dump.sql.gz"
+    {
+        echo '-- stub dump'
+        [ "${3:-}" = cut ] || echo '-- PostgreSQL database cluster dump complete'
+    } | gzip > "$dir/test-run/postgres-dump.sql.gz"
     case "$1" in
         manifest)
             sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; /pg_tables/p' \
@@ -2105,6 +2109,9 @@ load_step() {
               grep '^V=ai-storage_postgres-data;' "$TROUBLE"
               awk '/^\*\*6\. Load the dump\./{s=1} s && /^```bash/{b=1; next} b && /^```/{exit} b' "$TROUBLE"
             } | sed "s,/data/backups/,$dir/,g" > "$dir/step.sh" ;;
+        rollback)    # the block after "Before any load", without the indentation of its list
+            awk '/Before any load into a database,/{s=1} s && /^ *```bash/{b=1; next} b && /^ *```/{exit} b' \
+                "$DEPLOY" | sed 's/^  //' > "$dir/step.sh" ;;
     esac
     (
         cd "$dir/test-run" || exit 1
@@ -2156,6 +2163,23 @@ for which in manifest guide runbook; do
     stops "$which" down "" "when the server cannot be asked"
     stops "$which" "" "" "when the server names no database"
 done
+# a cut-off dump is not loaded, also into a server without any table
+load_step guide "langfuse=0 postgres=0" cut
+check "guide: loads nothing from a cut-off dump" [ "$LOADS" = no ]
+check "guide: and says so" [ "$LOAD_OUT" = "STOP: postgres-dump.sql.gz is cut off. Do not load it" ]
+load_step runbook "langfuse=0 postgres=0" cut
+check "runbook: loads nothing from a cut-off dump" [ "$LOADS" = no ]
+check "runbook: and says so" [ "$LOAD_OUT" = "STOP: no complete dump for this RUN. Nothing was loaded" ]
+# rollback_shows <server> <output> <description>
+rollback_shows() {
+    load_step rollback "$1"
+    check "rollback check: $3" [ "$LOAD_OUT" = "$2" ]
+}
+rollback_shows "admin=0 langfuse=0 postgres=0" $'admin: 0\nlangfuse: 0\npostgres: 0' "a 0 for each empty database"
+rollback_shows "langfuse=0 n8n=3" $'langfuse: 0\nn8n: 3' "the tables of a second database"
+rollback_shows "langfuse= postgres=0" $'langfuse: cannot be read\npostgres: 0' \
+    "a database that cannot be read, and the next one"
+rollback_shows down "" "nothing when the server cannot be asked"
 check "every call of load_dump names a dump, a container and a user, no more" \
     [ "$(grep -E '^load_dump [a-z]' "$NEW_MACHINE" | awk '{print NF}' | tr '\n' ' ')" = "4 4 4 " ]
 check "there is no other command that loads a dump" \
