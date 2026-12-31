@@ -862,7 +862,7 @@ cd /data/restore/YYYYMMDD-HHMMSS
 m=MANIFEST.txt
 test -r "$m" && {
   grep -q 'run these five' "$m"                                   || echo "DO NOT USE: volume commands"
-  grep -qF 'if [ "$(docker exec <container> psql' "$m"            || echo "DO NOT USE: database command"
+  grep -q 'from pg_database where datallowconn' "$m"              || echo "DO NOT USE: database command"
   grep -q 'openhands-state is the exception' "$m"                 || echo "DO NOT USE: openhands-state as <dir>"
   grep -q 'extract the archive into the PARENT' "$m"              || echo "DO NOT USE: 'To restore a directory'"
   grep -qF '<dir>.before-restore' "$m"                            || echo "DO NOT USE: directory command without moving aside"
@@ -876,7 +876,7 @@ wrong with its commands. For each `DO NOT USE`:
 | Line | What goes wrong | Use instead |
 |---|---|---|
 | volume commands (`docker volume create`, then `tar`) | Unpacks over a volume that has data: old and new files stay mixed | New machine: [step 6](#6-docker-volumes). Working machine: [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption) |
-| database command (`gunzip ... \| docker exec ... psql`, no `if`) | Over a database that has data, rows are doubled and no error is shown | New machine: [step 8](#8-databases). Working machine: [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) |
+| database command (`gunzip ... \| docker exec ... psql`, with no `if`, or with an `if` that looks at one database only) | Over a database that has data (with the `if`: another database of the same server), rows are doubled and no error is shown | New machine: [step 8](#8-databases). Working machine: [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) |
 | directory command (`/data/<dir>`, no `mv` line) | Unpacks over the folder: old and new files stay mixed | Move the folder aside first, or `restore_dir <name> /data/<name>` ([step 6](#6-docker-volumes) defines it) |
 | `openhands-state` listed as a `<dir>` | Makes a new folder `/data/openhands-state`; the real one, `/data/openhands/state`, is not touched | `restore_dir openhands-state /data/openhands/state` (step 6 defines it, step 7 uses it) |
 | `To restore a directory` with `<target-directory>` | The archive holds the folder itself. Unpacked into that folder, the files end up one level too deep | Unpack into the **parent**, listed below. Checkpoints: the block in [step 7](#7-folders-under-data) |

@@ -522,12 +522,15 @@ manifest_body() {
         echo "# that the dump is complete (it prints the line; no output = cut off, do not restore it,"
         echo "# psql would restore part of it without failing):"
         echo "gunzip -c <file>.sql.gz | tail -n 20 | grep 'database cluster dump complete'"
-        echo "# The second loads it, but only while <database> has no tables: over existing data, psql"
-        echo "# would double rows and keep changed ones, and still end without an error."
-        # As load_dump in docs/runbooks/restore-new-machine.md. One line, so that no part is left out.
-        echo "if [ \"\$(docker exec <container> psql -U <user> -d <database> -Atc \"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')\")\" = 0 ]; then gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres; else echo \"STOP: <database> in <container> has tables already, or cannot be read. Nothing was loaded\"; fi"
-        echo "# <file> <container> <user> <database>: postgres-dump postgres admin langfuse,"
-        echo "# dify-db-dump dify-db dify dify, authentik-db-dump authentik-postgres authentik authentik."
+        echo "# The second loads it, but only while no database of that server has tables: over existing"
+        echo "# data, psql would double rows and keep changed ones, and still end without an error. A"
+        echo "# database that is not there yet is created by the load."
+        # One database is not enough: the dump loads into every database it holds. One line,
+        # so that no part is left out.
+        # shellcheck disable=SC2028  # the \n stays in the printed command
+        echo "busy=; if dbs=\$(docker exec <container> psql -U <user> -d postgres -Atc \"select datname from pg_database where datallowconn order by datname\") && [ -n \"\$dbs\" ] && busy=\$(printf '%s\n' \"\$dbs\" | while IFS= read -r db; do [ \"\$(docker exec -e PGDATABASE=\"\$db\" <container> psql -U <user> -Atc \"select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')\")\" = 0 ] || printf ' %s' \"\$db\"; done) && [ -z \"\$busy\" ]; then gunzip -c <file>.sql.gz | docker exec -i <container> psql -U <user> -d postgres; else echo \"STOP: nothing was loaded. <container> cannot be asked, or has databases with tables, or that cannot be read\${busy:+:\$busy}\"; fi"
+        echo "# <file> <container> <user>: postgres-dump postgres admin, dify-db-dump dify-db dify,"
+        echo "# authentik-db-dump authentik-postgres authentik."
         echo "# Restore before the services that use the database start (they would create their tables"
         echo "# first). Errors that a role or database \"already exists\" are expected (the container's"
         echo "# init made them); others are not."

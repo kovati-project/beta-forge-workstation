@@ -2081,36 +2081,52 @@ done
 delete_step none 0 none
 check "a volume that does not exist needs no copy" \
     bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
-# The command that loads a dump, run as printed: $1 = the number of tables that are there, or
-# nothing when the database cannot be read
+# The command that loads a dump, run as printed. $1 = the databases of the server, each as
+# name=number of tables (no number: it cannot be read), or "down": the server cannot be asked
 load_step() {
     local dir="$WORK/load-step"
     rm -rf "$dir"; mkdir -p "$dir"
     echo "stub dump" | gzip > "$dir/postgres-dump.sql.gz"
-    sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; s/<database>/langfuse/g; /pg_tables/p' \
+    sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; /pg_tables/p' \
         "$SNAP/run/MANIFEST.txt" > "$dir/step.sh"
     (
         cd "$dir" || exit 1
         docker() {
+            local d
             case "$*" in
-                "exec postgres psql -U admin -d langfuse -Atc select count(*) from pg_tables "*)
-                    [ -n "$TABLES" ] && echo "$TABLES" ;;
+                "exec postgres psql -U admin -d postgres -Atc select datname from pg_database where datallowconn order by datname")
+                    [ "$SERVER" != down ] || return 2
+                    for d in $SERVER; do echo "${d%=*}"; done ;;
+                "exec -e PGDATABASE="*" postgres psql -U admin -Atc select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")
+                    for d in $SERVER; do
+                        if [ "PGDATABASE=${d%=*}" = "$3" ]; then
+                            if [ -n "${d#*=}" ]; then echo "${d#*=}"; else return 2; fi
+                        fi
+                    done ;;
                 "exec -i postgres psql -U admin -d postgres") echo "loaded: $(cat)" ;;
                 *) echo "unexpected: $*" ;;
             esac
         }
-        TABLES=$1
+        SERVER=$1
         . "$dir/step.sh"
     ) > "$dir/out" 2>&1
     LOAD_OUT=$(cat "$dir/out")
 }
-load_step 0
-check "the command that loads a dump does it when the database has no tables" [ "$LOAD_OUT" = "loaded: stub dump" ]
-for tables in 1 60 ""; do
-    load_step "$tables"
-    check "and loads nothing with ${tables:-an unknown number of} tables in it" \
-        [ "$LOAD_OUT" = "STOP: langfuse in postgres has tables already, or cannot be read. Nothing was loaded" ]
-done
+# stops <server> <what is named> <description>
+stops() {
+    load_step "$1"
+    check "and loads nothing $3" [ "$LOAD_OUT" = "STOP: nothing was loaded. postgres cannot be asked, or has databases with tables, or that cannot be read$2" ]
+}
+load_step "langfuse=0 n8n=0 postgres=0 template1=0"
+check "the command that loads a dump does it when no database has tables" [ "$LOAD_OUT" = "loaded: stub dump" ]
+load_step "postgres=0 template1=0"
+check "also when the database of the service is not there yet" [ "$LOAD_OUT" = "loaded: stub dump" ]
+stops "langfuse=1 postgres=0" ": langfuse" "over a database with tables"
+stops "n8n=60 postgres=0" ": n8n" "over another database with tables, the one of the service absent"
+stops "langfuse=0 n8n=3 postgres=2" ": n8n postgres" "while other databases have tables, naming them"
+stops "langfuse= postgres=0" ": langfuse" "while a database cannot be read"
+stops down "" "when the server cannot be asked"
+stops "" "" "when the server names no database"
 check "there is no other command that loads a dump" \
     [ "$(grep -v '^#' "$SNAP/run/MANIFEST.txt" | grep -c 'docker exec -i')" -eq 1 ]
 check "and name no path that is only in the repo" \
