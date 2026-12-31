@@ -2887,6 +2887,71 @@ else
     echo "  skip not a git checkout"
 fi
 
+echo "== the data-disk marker (mark-data-disk.sh; lib/data-disk.sh has its own test)"
+# marked_env: a copy of the repo that has recorded a marker for DATA, the backups
+# under DATA as by default, and an old run there that a good run would remove
+marked_env() {
+    new_env
+    make_repo
+    BACKUP_SH="$REPO/scripts/backup.sh"
+    ROOT="$DATA/backups"
+    mkdir -p "$ROOT"
+    make_old "$ROOT/20200101-000000"
+    printf 'disk-id-1 %s\n' "$DATA" > "$REPO/scripts/.data-disk"
+    printf 'disk-id-1\n' > "$DATA/ai-workstation-data-disk"
+}
+tree() { find "$DATA" -printf '%P %y %s %T@\n' | LC_ALL=C sort; }
+# refused <what> <sentence>: the run ends before anything is written or removed
+refused() {
+    local before
+    before=$(tree)
+    stamp; run_backup configs
+    check "$1: exits 2" [ "$RC" -eq 2 ]
+    check "$1: says why" grep -qF "$2" <<<"$OUT"
+    check "$1: says that nothing was done" grep -q "No backup was made, and no old run was removed" <<<"$OUT"
+    check "$1: nothing under the storage root changed, the old run is there" [ "$(tree)" = "$before" ]
+}
+marked_env
+stamp; run_backup configs
+check "set and present: exits 0" [ "$RC" -eq 0 ]
+# shellcheck disable=SC2016  # expanded when the check runs
+check "set and present: not a word about the disk" eval '! grep -qi "data.disk\|marker" <<<"$OUT"'
+check "set and present: the old run is removed, as before" [ ! -e "$ROOT/20200101-000000" ]
+# shellcheck disable=SC2016  # expanded when the check runs
+check "set and present: the marker is in no archive" \
+    eval '! for f in "$RUN"/*.tar.gz; do tar tzf "$f"; done | grep -q ai-workstation-data-disk'
+marked_env
+rm "$DATA/ai-workstation-data-disk"
+refused "set and absent" "does not hold this machine's data-disk marker"
+marked_env
+echo disk-id-2 > "$DATA/ai-workstation-data-disk"
+refused "another disk's marker" "holds the marker of another disk"
+marked_env
+rm -rf "$DATA"
+stamp; run_backup configs
+check "no storage root at all: exits 2" [ "$RC" -eq 2 ]
+check "no storage root at all: it is not created" [ ! -e "$DATA" ]
+marked_env
+rm "$DATA/ai-workstation-data-disk"
+stamp; run_backup volumes
+check "set and absent, mode volumes: exits 2" [ "$RC" -eq 2 ]
+check "...no run directory" [ -z "$RUN" ]
+if [ "$(id -u)" -ne 0 ]; then
+    marked_env
+    chmod 000 "$DATA/ai-workstation-data-disk"
+    stamp; run_backup configs
+    # shellcheck disable=SC2016  # expanded when the check runs
+    check "unreadable marker: a warning, the run goes on" eval '[ "$RC" -eq 0 ] && grep -q "Data disk not checked" <<<"$OUT"'
+fi
+marked_env
+printf 'disk-id-1 /somewhere/else\n' > "$REPO/scripts/.data-disk"
+rm "$DATA/ai-workstation-data-disk"
+stamp; run_backup configs
+check "never set for this root: exits 0, as before" [ "$RC" -eq 0 ]
+check "never set: one line says how to set it" [ "$(grep -c "Data disk: no marker is set for $DATA" <<<"$OUT")" -eq 1 ]
+check "never set: a run is made and the old one removed" [ -f "$RUN/MANIFEST.txt" -a ! -e "$ROOT/20200101-000000" ]
+BACKUP_SH=""
+
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"
 [ "$FAILS" -eq 0 ]

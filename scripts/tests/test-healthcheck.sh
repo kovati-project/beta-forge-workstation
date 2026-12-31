@@ -242,7 +242,7 @@ run_hc() {
     : > "$WORK/curl.log"
     # DISABLED_SERVICES= : never the repo's own docker/.env
     env PATH="$STUB:$PATH" STUB_CURL_LOG="$WORK/curl.log" WORKSTATION_HOST=test.invalid DISABLED_SERVICES= \
-        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
+        UPDATE_STATE_FILE="$NO_RECORD" CADDYFILE="$NO_CADDYFILE" STORAGE_ROOT="$WORK/storage" "$@" bash "$SCRIPT" > "$WORK/out" 2>&1
     return $?
 }
 probed() { grep -q "$1" "$WORK/curl.log"; }
@@ -1326,6 +1326,67 @@ check "no .git, .running: no update command" no_command
 rm -f "$RECORD" "$RECORD.running"
 upd
 check "no .git, no record: nothing said" quiet
+SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
+
+# The data-disk marker (lib/data-disk.sh has its own test), in a copy of its own.
+echo "the data-disk marker"
+D="$WORK/storage"
+R="$WORK/disk-repo"
+mkdir -p "$D" "$WORK/disk-bin" "$R/scripts" "$R/docker"
+cp "$SCRIPT" "$R/scripts/"
+cp -R "$HERE/../lib" "$R/scripts/"
+SCRIPT="$R/scripts/healthcheck.sh"
+# A mount that answers STUB_OPTIONS; reading the marker hangs with STUB_HANG_DISK=1
+# shellcheck disable=SC2016  # the stubs' own expansions
+printf '#!/usr/bin/env bash\necho "${STUB_OPTIONS:-rw,relatime}"\n' > "$WORK/disk-bin/findmnt"
+# shellcheck disable=SC2016  # the stubs' own expansions
+printf '#!/usr/bin/env bash\nif [ -n "${STUB_HANG_DISK:-}" ] && [[ "${!#}" == */ai-workstation-data-disk ]]; then exec sleep 30; fi\nexec %s "$@"\n' \
+    "$(command -v cat)" > "$WORK/disk-bin/cat"
+chmod +x "$WORK/disk-bin"/*
+disk_hc() {
+    run_hc STUB_RUNNING="$HUIHUI_RUN" STUB_STATUS_JSON="$HUIHUI_JSON" PATH="$WORK/disk-bin:$STUB:$PATH" "$@"
+    rc=$?
+}
+lines_with() { [ "$(grep -c -- "$1" "$WORK/out")" -eq "$2" ]; }
+summary() { grep -A1 'Summary:' "$WORK/out" | tail -n 1; }
+disk_hc
+check "never set: exit 0" test "$rc" -eq 0
+check "never set: one line says how to set it" lines_with "Data disk: no marker is set for $D" 1
+never=$(summary) warnings=$(grep -c 'warning(s)' "$WORK/out")
+disk_hc DATA_DISK_HINTED="$D"
+check "never set, said by start-all.sh already: not again" lines_with "Data disk" 0
+check "never set: the hint counts as nothing" test "$(summary)" = "$never"
+
+printf 'disk-id-1 %s\n' "$D" > "$R/scripts/.data-disk"
+printf 'disk-id-1\n' > "$D/ai-workstation-data-disk"
+disk_hc
+check "set and present: exit 0" test "$rc" -eq 0
+check "set and present: said as a passed check" said "Data disk: $D holds this machine's marker"
+check "set and present: no warning for it" test "$(grep -c 'warning(s)' "$WORK/out")" = "$warnings"
+rm "$D/ai-workstation-data-disk"
+disk_hc
+check "set and absent: exit 1" test "$rc" -ne 0
+check "set and absent: a plain sentence, said again at the end" lines_with "does not hold this machine's data-disk marker" 2
+check "set and absent: the other checks still run" probed "localhost:8004/health"
+echo disk-id-2 > "$D/ai-workstation-data-disk"
+disk_hc
+check "another disk's marker: exit 1" test "$rc" -ne 0
+check "another disk's marker: says so" said "holds the marker of another disk"
+echo disk-id-1 > "$D/ai-workstation-data-disk"
+disk_hc STUB_OPTIONS=ro,relatime
+check "read-only: exit 1" test "$rc" -ne 0
+check "read-only: says so" said "is mounted read-only"
+disk_hc STUB_HANG_DISK=1 DATA_DISK_TIMEOUT=1
+check "a disk that does not answer: exit 1" test "$rc" -ne 0
+check "a disk that does not answer: says so" said "did not answer in time"
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 000 "$D/ai-workstation-data-disk"
+    disk_hc
+    check "unreadable marker: exit 0" test "$rc" -eq 0
+    check "unreadable marker: a warning with the fix" said "Data disk not checked: this user cannot read .*sudo chmod 644"
+    chmod 644 "$D/ai-workstation-data-disk"
+fi
+rm -f "$D/ai-workstation-data-disk"
 SCRIPT="$(cd "$HERE/.." && pwd)/healthcheck.sh"
 
 # The paths the health check passes over are ones update.sh does nothing for: every
