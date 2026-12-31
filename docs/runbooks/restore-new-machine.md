@@ -143,6 +143,9 @@ Take `Last applied commit` (what `update.sh` last put into service) if there is 
 `Commit` (the checkout). `Tracked files changed: yes` means that the checkout also had edits that
 are in no commit: your restored code will lack them. Then go on with step 2.
 
+If the two differ, the last update did not finish, or the checkout was changed without `update.sh`.
+If a service then refuses its database as too new, check out `Commit` instead.
+
 No output (the run was made by an older `backup.sh`), or `Commit: unknown` and no
 `Last applied commit` (no `git` or no checkout where the backup ran, as with a backup started
 from the UI)? Then:
@@ -524,6 +527,9 @@ else
   tar --keep-directory-symlink -xpPzf "$C" -C /
 fi
 ```
+
+`Cannot create symlink ... File exists`: a folder with files is there now, where the run has a link.
+Everything else was unpacked, and nothing in that folder was changed.
 
 Set aside four things before anything starts: the old active loadout and schedule (else the GPUs
 start before the models are there), alert messages that were still to be sent (out of date by now),
