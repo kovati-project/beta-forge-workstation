@@ -148,7 +148,9 @@ find /mnt/old -type f -path '*/scripts/backup.sh' 2>/dev/null | while read -r f;
 done
 ```
 
-Each commit is 40 letters and digits. Take `applied` (what `update.sh` last put into service).
+With several groups, take the one whose folder ends in `src/beta-workstation` (where the guides
+put the repo); without one, the group whose `applied` is not `none`. Each commit is 40 letters and
+digits. Take `applied` (what `update.sh` last put into service).
 Where it says `none`, take `checkout`. `checkout: unreadable` can mean that this PC has no `git`.
 No output: no copy of the repo was found on that partition; look on the other ones.
 
@@ -305,7 +307,7 @@ R=YYYYMMDD-HHMMSS
 old=$(sudo cat "/data/restore/$R/docker-env") && now=$(cat docker/.env) &&
   {
     n=0
-    for k in $(printf '%s\n' "$old" "$now" | sed -nE 's/^(export )?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' | sort -u); do
+    for k in $(printf '%s\n' "$old" "$now" | sed -nE 's/^(export )?([A-Z][A-Z0-9_]*)=.*/\2/p' | LC_ALL=C sort -u); do
       a=$(printf '%s\n' "$old" | grep -E "^(export )?$k=" | tail -n 1)
       b=$(printf '%s\n' "$now" | grep -E "^(export )?$k=" | tail -n 1)
       [ "$a" = "$b" ] || { echo "differs: $k"; n=$((n + 1)); }
@@ -315,7 +317,7 @@ old=$(sudo cat "/data/restore/$R/docker-env") && now=$(cat docker/.env) &&
 unset old now a b
 ```
 
-Expect `0 setting(s) differ`, or only the ones you changed on purpose, such as `WORKSTATION_HOST`.
+Of a value that spans several lines, only the first line is compared. Expect `0 setting(s) differ`, or only the ones you changed on purpose, such as `WORKSTATION_HOST`.
 Any other name: **stop**. This `docker/.env` is not the one your data was made with. Keep it aside
 and copy the run's:
 
@@ -323,7 +325,8 @@ and copy the run's:
 # as you. Replace the run name. Only if the block above named settings you did not change
 cd /srv/src/src/beta-workstation
 R=YYYYMMDD-HHMMSS
-mv -n docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)" &&
+sudo test -f "/data/restore/$R/docker-env" &&
+  { [ ! -e docker/.env ] || mv -n docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)"; } &&
   sudo install -m 600 -o "$(id -un)" -g "$(id -gn)" "/data/restore/$R/docker-env" docker/.env && echo copied
 ```
 
@@ -538,7 +541,7 @@ write a file.
 fix_links() { # <archive name without .tar.gz> <folder>
   tar --numeric-owner --quoting-style=literal -tvzf "${SRC:?}/$1.tar.gz" |
     sed -nE 's|^l[^ ]+ ([0-9]+)/([0-9]+) .* [0-9]{2}:[0-9]{2} (\./)?(.*) -> .*|\1:\2 \4|p' |
-    while read -r owner path; do chown -h "$owner" "$2/$path" && echo "$owner $2/$path"; done
+    while read -r owner path; do chown -h "$owner" "${2:?}/$path" && echo "$owner $2/$path"; done
 }
 fix_links n8n /data/n8n
 fix_links open-webui "$(docker volume inspect -f '{{.Mountpoint}}' ai-webui_open-webui-data)"
@@ -552,7 +555,7 @@ It prints one line for each link it changed, and nothing for an archive without 
 
 ```bash
 # as you
-sudo find /data/checkpoints -mindepth 1 -type d -user root
+sudo find /data/checkpoints/ -mindepth 1 -type d -user root
 ```
 
 If a training run may not write into one of them, give that folder and its content to your user
@@ -615,7 +618,7 @@ Each must end with `none`. If it says `psql failed` or lists errors, use **Go ba
 load it again. If it says `no ... .sql.gz in this run`, best take an older run that has all your
 dumps, and take every dump and `docker-env` from it (copy it as in step 3, check it, compare
 `docker/.env` as in step 4, and put `SRC=/data/restore/THAT-RUN` in front of each `load_dump`
-line). With no such run, use the file copy, as under
+line; a database already loaded from the newer run needs [Go back](#go-back) first). With no such run, use the file copy, as under
 [If a dump does not load](#if-a-dump-does-not-load). Then check the role passwords of the apps:
 
 ```bash
@@ -857,6 +860,7 @@ test -r "$m" && {
   grep -qF 'if [ "$(docker exec <container> psql' "$m"            || echo "DO NOT USE: database command"
   grep -q 'openhands-state is the exception' "$m"                 || echo "DO NOT USE: openhands-state as <dir>"
   grep -q 'extract the archive into the PARENT' "$m"              || echo "DO NOT USE: 'To restore a directory'"
+  grep -qF '<dir>.before-restore' "$m"                            || echo "DO NOT USE: directory command without moving aside"
   echo "checked"
 }
 ```
@@ -868,6 +872,7 @@ wrong with its commands. For each `DO NOT USE`:
 |---|---|---|
 | volume commands (`docker volume create`, then `tar`) | Unpacks over a volume that has data: old and new files stay mixed | New machine: [step 6](#6-docker-volumes). Working machine: [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption) |
 | database command (`gunzip ... \| docker exec ... psql`, no `if`) | Over a database that has data, rows are doubled and no error is shown | New machine: [step 8](#8-databases). Working machine: [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) |
+| directory command (`/data/<dir>`, no `mv` line) | Unpacks over the folder: old and new files stay mixed | Move the folder aside first, or `restore_dir <name> /data/<name>` ([step 6](#6-docker-volumes) defines it) |
 | `openhands-state` listed as a `<dir>` | Makes a new folder `/data/openhands-state`; the real one, `/data/openhands/state`, is not touched | `restore_dir openhands-state /data/openhands/state` (step 6 defines it, step 7 uses it) |
 | `To restore a directory` with `<target-directory>` | The archive holds the folder itself. Unpacked into that folder, the files end up one level too deep | Unpack into the **parent**, listed below. Checkpoints: the block in [step 7](#7-folders-under-data) |
 

@@ -304,7 +304,9 @@ sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes 
 If `cp` says `Invalid cross-device link`, remove what it left of that run in
 `/data/backups-keep` and use `cp -a` instead.
 
-Set aside at least the newest run before step 2.
+Set aside, before step 2, at least the newest run that has all its dumps: `sudo ls
+"/data/backups/RUN"` lists `postgres-dump.sql.gz`, `authentik-db-dump.sql.gz` and, with Dify,
+`dify-db-dump.sql.gz`.
 
 ### 2. Move the code
 
@@ -393,8 +395,10 @@ for c in postgres authentik-postgres dify-db; do
 done
 ```
 
-Expect `running` three times (`dify-db` only if you use Dify). **STOP** otherwise: start the
-database that is not running first, because a run without its dump may still remove older runs.
+Expect a run name from the first command and `running` three times (`dify-db` only if you use
+Dify). **STOP** otherwise. With no run listed, go back to step 1 and set one aside. Start a
+database that is not running before you go on, because a run without its dump may still remove
+older runs.
 
 See which backup fixes the version you just moved to contains (it is checked out since step 2):
 
@@ -426,15 +430,17 @@ unless you turned datasets on: then the console says `Datasets:   included
 Then look at the run itself, not only at the exit code:
 
 ```bash
-B=$(dirname "$(sed -n 's/^Manifest: *//p' "$NBK/backup.log")")
+B=$(sed -n 's/^Manifest: *//p' "$NBK/backup.log"); B=${B%/MANIFEST.txt}
 for n in postgres-dump authentik-db-dump dify-db-dump; do
   if sudo gunzip -c "${B:?}/$n.sql.gz" 2>/dev/null | tail -n 20 | grep -q 'database cluster dump complete'
   then echo "ok $n"; else echo "MISSING or cut off: $n"; fi
 done
-sudo ls "$B"
+sudo ls "${B:?}"
 ```
 
-Expect three `ok` lines (`dify-db-dump` only if you use Dify). The list also has, for each service
+Expect three `ok` lines (`dify-db-dump` only if you use Dify). **STOP** on `MISSING or cut off`
+for a database you use: do not go on to step 4. Set `NBK` again if this is a new shell, start the
+database, run the backup again and repeat this check. The list also has, for each service
 you have used, `invokeai-db.tar.gz`, `comfyui-custom-nodes.tar.gz`, `alertmanager.tar.gz`,
 `notebooks.tar.gz` and Label Studio's `label-studio*.tar.gz`. Runs made by the old version have no
 InvokeAI, custom node, Alertmanager or notebook archive, so this is the first run with them.
