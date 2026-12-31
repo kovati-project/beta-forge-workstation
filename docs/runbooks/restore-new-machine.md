@@ -412,14 +412,17 @@ restore_dir() {  # <archive name without .tar.gz> <folder>
     echo "restored $2"
 }
 
-load_dump() {  # <dump name> <container> <db user> <database that must be empty>
-    local f="$SRC/$1.sql.gz" log="/root/restore-$1.log" n
+load_dump() {  # <dump name> <container> <db user>
+    local f="$SRC/$1.sql.gz" log="/root/restore-$1.log" dbs busy=
     [ -f "$f" ] || { echo "STOP: no $1.sql.gz in this run"; return 1; }
     gunzip -c "$f" | tail -n 20 | grep -q 'database cluster dump complete' ||
         { echo "STOP: $1.sql.gz is cut off. Do not load it"; return 1; }
-    n=$(docker exec "$2" psql -U "$3" -d "$4" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')") ||
-        { echo "STOP: cannot read database $4 in $2"; return 1; }
-    [ "$n" = 0 ] || { echo "STOP: database $4 in $2 already has $n tables"; return 1; }
+    dbs=$(docker exec "$2" psql -U "$3" -d postgres -Atc "select datname from pg_database where datallowconn order by datname") &&
+        [ -n "$dbs" ] &&
+        busy=$(printf '%s\n' "$dbs" | while IFS= read -r db; do
+            [ "$(docker exec -e PGDATABASE="$db" "$2" psql -U "$3" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")" = 0 ] || printf ' %s' "$db"
+        done) && [ -z "$busy" ] ||
+        { echo "STOP: nothing was loaded. $2 cannot be asked, or has databases with tables, or that cannot be read${busy:+:$busy}"; return 1; }
     ( umask 077; gunzip -c "$f" | docker exec -i "$2" psql -U "$3" -d postgres > "$log" 2>&1 ) ||
         { echo "STOP: psql failed, see $log. Use 'Go back' in step 8 before you load again"; return 1; }
     echo "errors other than 'already exists' (expected: none):"
@@ -629,13 +632,14 @@ docker exec dify-db pg_isready -h 127.0.0.1 -U dify      # only with Dify
 docker exec postgres pg_isready -h 127.0.0.1 -U admin && chmod 600 configs/postgres/init.sql
 ```
 
-Load the dumps:
+Load the dumps. A dump loads into every database it holds, so `load_dump` loads only while no
+database of that server has tables. A database that is not there yet is created by the load.
 
 ```bash
 # root shell
 . /root/restore-env.sh
-load_dump postgres-dump     postgres           admin     langfuse
-load_dump authentik-db-dump authentik-postgres authentik authentik
+load_dump postgres-dump     postgres           admin
+load_dump authentik-db-dump authentik-postgres authentik
 ```
 
 Only with Dify:
@@ -643,14 +647,14 @@ Only with Dify:
 ```bash
 # root shell
 . /root/restore-env.sh
-load_dump dify-db-dump      dify-db            dify      dify
+load_dump dify-db-dump      dify-db            dify
 ```
 
 Each must end with `none`. If it says `psql failed` or lists errors, use **Go back** before you
 load it again. If it says `no ... .sql.gz in this run`, best take an older run that has all your
 dumps, and take every dump and `docker-env` from it (copy it as in step 3, check it, compare
 `docker/.env` as in step 4, and put `SRC=/data/restore/THAT-RUN` in front of each `load_dump`
-line; a database already loaded from the newer run needs [Go back](#go-back) first). With no such run, use the file copy, as under
+line; a server already loaded from the newer run needs [Go back](#go-back) first). With no such run, use the file copy, as under
 [If a dump does not load](#if-a-dump-does-not-load). Then check the role passwords of the apps:
 
 ```bash
@@ -695,7 +699,7 @@ docker volume inspect -f '{{.CreatedAt}}' ai-storage_postgres-data   # must be t
 docker volume rm ai-storage_postgres-data
 ```
 
-To load the dump again, start it with `init.sql` readable, then run `load_dump`:
+To load the dump again, start it with `init.sql` readable, then run its `load_dump` line again:
 
 ```bash
 # as you. Waits until postgres is ready. If it goes on for minutes: Ctrl-C, docker logs postgres
