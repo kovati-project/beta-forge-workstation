@@ -14,8 +14,8 @@ node exporter and cAdvisor (docker/compose.monitoring.yml). Adds
 ALERTMANAGER_WEBHOOK_TOKEN to docker/.env when it is missing.
 
 Environment:
-  PHASE10_TIMEOUT        seconds to wait for Prometheus, Alertmanager and Grafana,
-                         this long for each (default 120)
+  PHASE10_TIMEOUT        seconds to wait for Prometheus, Alertmanager, cAdvisor
+                         and Grafana, this long for each (default 120)
   REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
                          to another compose project
 USAGE
@@ -145,10 +145,13 @@ else
     DOWN+=(node-exporter)
 fi
 
-if curl -sf --max-time 10 http://localhost:8989/api/v1.3/machine > /dev/null 2>&1; then
+# Slow to start, so waited for. Down after that, it is down: Prometheus has no
+# container metrics, and validate-phase10.sh fails on the target
+if wait_for_url http://localhost:8989/api/v1.3/machine "$MONITORING_TIMEOUT" 5; then
     echo "✓ cAdvisor running on :8989"
 else
-    echo "⊘ cAdvisor initializing"
+    echo "✗ cAdvisor not responding on :8989 after ${MONITORING_TIMEOUT}s"
+    DOWN+=(cadvisor)
 fi
 
 # Grafana runs its database migrations on first start
