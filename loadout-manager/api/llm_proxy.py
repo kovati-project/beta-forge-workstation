@@ -58,7 +58,8 @@ loadout switch voids both.
 Errors are OpenAI-shaped ({"error": {"message", "type", "param", "code"}}) so the
 tools show them as they would show an OpenAI error. These are local to /v1; the
 main API's exception handlers are not used here.
-  503 loadout_switching   a switch or stop is in progress (Retry-After)
+  503 loadout_switching   a switch or stop is in progress, or cut off a request before
+                          its answer began (Retry-After)
   503 loadout_unknown     what runs is not known yet after a restart: a switch it cut
                           off, or a state file not read yet (Retry-After; see
                           main.what_runs_known)
@@ -75,8 +76,10 @@ instead of retrying it for a minute.
   502 upstream_closed     vLLM took the request, then closed or reset the connection
                           before its answer began (it stopped, or the request made it
                           fail): `x-should-retry: false`, so the request is not sent
-                          again. Never reached at all (refused, connect timeout) is
-                          model_not_ready. A break after the answer began aborts it.
+                          again. While a switch or Stop runs, that is what cut it off:
+                          loadout_switching instead. Never reached at all (refused,
+                          connect timeout) is model_not_ready. A break after the
+                          answer began aborts it.
   504 upstream_timeout    no byte from vLLM within LLM_PROXY_READ_TIMEOUT
 
 GPU rule: this module only forwards. It never starts a service or a loadout and
@@ -714,6 +717,10 @@ async def forward(path: str, request: Request):
         # again can only do that again, so the client is told not to.
         logger.info("llm proxy: %s closed the connection before answering: %s",
                     service, type(e).__name__)
+        if _host is not None and _host.state.get("switching"):
+            # A switch or Stop took the server down, not this request: as for a new request
+            return openai_error(503, "The workstation is switching loadouts or stopping, and "
+                                     "the request was cut off. Retry shortly.", "loadout_switching")
         return openai_error(502, f"The model server ({service}) closed the connection before "
                                  "answering. It may have stopped, or failed on this request, "
                                  "so the request should not be sent again as it is.",

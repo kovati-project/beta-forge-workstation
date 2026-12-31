@@ -4,7 +4,9 @@ answering (llm-proxy-run L3) is not one that "may still be starting": vLLM stopp
 or the request itself made it fail (out of memory on a long prompt). The answer is a
 502 `upstream_closed` without Retry-After and with `x-should-retry: false`, so that
 openai-python and the tools built on it do not send the same generation again. A
-server that was never reached stays the 503 `model_not_ready` with Retry-After.
+server that was never reached stays the 503 `model_not_ready` with Retry-After, and
+one cut off while a switch or Stop runs is the 503 `loadout_switching` (the switch took
+it down, not the request).
 
 vLLM is a small socket server on loopback that reads the whole request and then
 closes the connection in the way each test asks for.
@@ -56,6 +58,7 @@ class ClosingVllm:
 
     def __init__(self, how: str):
         self.how = how
+        self.before_close = lambda: None    # called once the request is read
         self.requests = 0
         self._sock = socket.create_server(("127.0.0.1", 0))
         self._sock.settimeout(0.05)
@@ -79,6 +82,7 @@ class ClosingVllm:
                 conn.settimeout(5)
                 self._read_request(conn)
                 self.requests += 1
+                self.before_close()
                 if self.how == "partial headers":
                     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: applic")
                 elif self.how == "reset":
@@ -155,3 +159,38 @@ def test_a_server_never_reached_may_still_be_starting(monkeypatch):
     assert r.headers["retry-after"] == "30"
     assert "x-should-retry" not in r.headers
     assert len(reached) == 1
+
+
+@pytest.mark.parametrize("vllm", ["close", "partial headers", "reset"], indirect=True)
+@pytest.mark.parametrize("stream", [False, True], ids=["plain", "stream"])
+def test_a_request_a_switch_or_stop_cuts_off_is_retried(vllm, stream):
+    """A switch or Stop sets state["switching"] (main._claim_switch, _claim_stop) and then
+    stops the model server: what it cuts off is not the request's fault, and a new
+    request at that moment gets the same retryable answer (review of #1120)."""
+    state = llm_proxy._host.state
+    vllm.before_close = lambda: state.update(switching=True)
+    r = TestClient(llm_proxy.app).post("/v1/chat/completions", json={**CHAT, "stream": stream})
+    _assert_error(r, 503, "loadout_switching")
+    assert r.headers["retry-after"] == "30"
+    assert "x-should-retry" not in r.headers
+    assert vllm.requests == 1
+    _assert_error(TestClient(llm_proxy.app).post("/v1/chat/completions", json=CHAT),
+                  503, "loadout_switching")
+    assert vllm.requests == 1       # the new one is not forwarded
+
+
+@pytest.mark.parametrize("error, status, code", [
+    (httpx.WriteError("connection reset while sending the body"), 502, "upstream_closed"),
+    (httpx.LocalProtocolError("the request never left"), 503, "model_not_ready"),
+], ids=["write error", "never sent"])
+def test_other_errors_before_the_answer(monkeypatch, error, status, code):
+    """A reset while the body is still being sent reached the server; an error raised
+    before anything was sent did not."""
+    def transport(request: httpx.Request):
+        raise error
+
+    monkeypatch.setattr(llm_proxy, "TRANSPORT", httpx.MockTransport(transport))
+    r = TestClient(llm_proxy.app).post("/v1/chat/completions", json=CHAT)
+    _assert_error(r, status, code)
+    assert ("retry-after" in r.headers) == (status == 503)
+    assert ("x-should-retry" in r.headers) == (status == 502)
