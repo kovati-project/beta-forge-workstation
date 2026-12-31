@@ -204,6 +204,8 @@ jobs:
       - run: bash scripts/tests/test-phase02-storage.sh
       # setup-storage*.sh: a re-run changes no owner, and modes under a strict umask; sudo is a stub.
       - run: bash scripts/tests/test-storage-owner.sh
+      # The data-disk marker: the setting command and the check the scripts make; sudo and findmnt are stubs.
+      - run: bash scripts/tests/test-data-disk.sh
       # Partial installs: phase 02 keyring downloads, phase 04 ComfyUI-Manager; all but dpkg-deb is stubbed.
       - run: bash scripts/tests/test-deploy-partial-installs.sh
       # Container log limits: phase 02 adds them to an existing daemon.json; sudo and docker are stubs.

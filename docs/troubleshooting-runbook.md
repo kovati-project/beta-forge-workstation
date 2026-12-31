@@ -89,6 +89,64 @@ digits on its line, start the `postgres` container if it is not running (`docker
 and run `bash scripts/init-secrets.sh --sync-db-role-passwords`, which sets the database role to
 that value. Then run `start-all.sh`.
 
+### The Data Disk Marker
+
+When `/data` is a disk of its own and is missing or mounted late, an empty folder stands in its
+place: containers start on it, and a backup of it looks like any other. A marker on the disk
+catches that. Only a disk of its own needs a marker: a folder on the system disk cannot go missing.
+
+**Set it** once, while the disk is mounted, and again after you replace the disk:
+
+```bash
+findmnt /data                    # must show your disk
+bash scripts/mark-data-disk.sh   # shows what is on it, asks, then marks it
+```
+
+It writes `/data/ai-workstation-data-disk` (an id) and records that id in `scripts/.data-disk`
+in the checkout, which is not in git or in a backup. From then on, when `/data` does not hold
+that marker:
+
+| Script | What it does |
+|--------|--------------|
+| `start-all.sh` | stops before any stack; also when `/data` is mounted read-only |
+| `backup.sh` | exits 2 before it writes or removes anything (a read-only disk that holds the marker is still backed up, to a `BACKUP_ROOT` elsewhere) |
+| `healthcheck.sh` | fails; also when `/data` is read-only or does not answer |
+
+`update.sh`, the deploy scripts, `sync-checkpoints.sh`, the Loadout Manager's own actions and
+Docker do not look at it.
+
+**When it fires:** mount the disk (`findmnt /data`, `/etc/fstab`). Containers that Docker started
+while it was away still see the empty folder: restart them (`docker restart $(docker ps -q)`), then
+run `bash scripts/start-all.sh`. If Docker's own files are on that disk
+(`docker info --format '{{.DockerRootDir}}'`), run `sudo systemctl restart docker` instead. What was
+written meanwhile is on the system disk, hidden under the mount. `cannot read` or `cannot open` in
+the message is a warning about permissions, with the command that fixes them; nothing is stopped for
+it.
+
+- A new clone of the repo has no record: nothing is checked until you run the command again (it
+  keeps the marker that is on the disk).
+- A copy of the whole checkout takes the record with it: on another machine, delete
+  `scripts/.data-disk` or mark that machine's disk.
+- To stop checking: `rm scripts/.data-disk`.
+- Without a marker everything works as before. Where the storage root has a disk of its own (mounted
+  there, or named in `/etc/fstab`), the three scripts say in one line how to set one.
+
+**Docker starts containers by itself.** At boot it starts every container with a restart policy,
+before any script of ours. To make Docker wait for the disk, add this yourself, and only when `/data`
+is a disk of its own with a line in `/etc/fstab` (`findmnt --fstab /data` shows it). The price:
+while the disk is missing, Docker does not start at all, so no container runs, not even the
+dashboard.
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequiresMountsFor=/data\n' | sudo tee /etc/systemd/system/docker.service.d/wait-for-data.conf
+sudo systemctl daemon-reload
+```
+
+It counts from the next start of Docker. If the checkout lies on a disk other than `/`, add its
+path after `/data`: containers mount files from it too. To remove it:
+`sudo rm /etc/systemd/system/docker.service.d/wait-for-data.conf && sudo systemctl daemon-reload`.
+
 ### Dify Is Down After a Reboot
 
 **Symptom:** after a reboot or a restart of `ai-workstation.service`, n8n and the MCP servers

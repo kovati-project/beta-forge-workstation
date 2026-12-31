@@ -56,6 +56,11 @@ bash scripts/deploy-all.sh         # deploy phases 03–14
 
 `deploy-all.sh` won't run until secrets and `/data/` exist.
 
+If `/data` is a disk of its own, mount it (with a line in `/etc/fstab`) before `setup-storage.sh`:
+a new, empty one then gets a [data-disk marker](docs/troubleshooting-runbook.md#the-data-disk-marker),
+so that the scripts notice when it is missing. For a disk already in use, run
+`bash scripts/mark-data-disk.sh`.
+
 Phase 06 builds the web UI (`ui/`, with Node.js from phase 02) into `loadout-manager/static/` before it builds the loadout-manager image; after a UI-only change, `bash scripts/deploy-ui.sh` rebuilds and restarts just that.
 
 ### deploy-all.sh flags
@@ -301,6 +306,10 @@ A failed run, no successful run for more than 26 hours, or no run to read raises
 alert and shows on Settings → Backups; `healthcheck.sh` reports these and a stopped timer (see
 [Backup alerts](docs/troubleshooting-runbook.md#backup-alerts-failed-overdue-or-no-data)).
 
+The backup service waits for `/data` to be mounted. With a
+[data-disk marker](docs/troubleshooting-runbook.md#the-data-disk-marker) set, `backup.sh` also refuses
+to run when `/data` does not hold it, and then writes and removes nothing.
+
 The Prometheus TSDB is not archived by default — it is the bulk of every nightly backup and a tar
 of a live TSDB is not crash-consistent; `BACKUP_PROMETHEUS=1` archives it anyway. Optional
 sources that are not present (Dify when it is not deployed, Grafana data, the service directories
@@ -503,4 +512,5 @@ Common fixes:
 | GPU not visible | `nvidia-smi` — if fails, reboot and check driver |
 | Secrets missing | `bash scripts/init-secrets.sh` |
 | `/data/` missing | `sudo bash scripts/setup-storage.sh` |
+| `/data` does not hold the data-disk marker | mount the disk; see [The data disk marker](docs/troubleshooting-runbook.md#the-data-disk-marker) |
 | Container keeps restarting | `docker logs <name> --tail 100` |

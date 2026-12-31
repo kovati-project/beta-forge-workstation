@@ -375,6 +375,13 @@ enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
 headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
+Live connections follow changes to access settings and keys. `/ws` and the event
+streams (service logs, stack update, backup, setup, database waits) are checked
+again about once a second against `docker/.env` and the key file, and closed when
+those no longer admit them: `/ws` with code 1008, a stream after the line
+`Live view closed: ...`. What a stream was showing runs on. A `docker/.env` or
+key file that cannot be read closes nothing: it counts as last read.
+
 ### When docker/.env cannot be read (503)
 
 The switches above live in `docker/.env`. If that file is there but cannot be
@@ -417,6 +424,13 @@ it), the API cannot tell what they say and fails closed:
   the write counts as running: the settings as last read are used and nothing is
   refused. A copy equal to `docker/.env`, and a copy under another name, change
   nothing.
+* The loadout manager cleans up temporary files left by an interrupted save, in
+  `docker/`, `docker/env-pending/` and its data folder: one it has seen
+  unchanged for ten minutes is removed. This never removes a `.env.bak-write-*`
+  or a backup, and nothing in the two `docker/` folders while a write is
+  unfinished. In its container `docker/` is read-only: what a host script left
+  there, the next script that looks for an unfinished write removes, and the
+  manager's log names it once.
 * Not detected: a file with no unfinished write beside it that was cut short but
   still holds some settings, or that is valid UTF-8 with wrong content, is read
   as it is. So is an empty file that was never read with settings in it
@@ -542,8 +556,8 @@ but cannot be read (no permission, not JSON, a folder), a request that needs
 sign-in and has only an API key to do it with answers **503**, `API keys cannot
 be checked right now: ...`: the key is not known to be wrong, and nobody is let
 in by it. A sign-in through Authentik works as before, a request without a key
-gets 401 as before, and what is open without credentials stays open; `/ws` is
-refused. The loadout-manager log names the file. Repair or restore it on the
+gets 401 as before, and what is open without credentials stays open; a new `/ws`
+is refused. The loadout-manager log names the file. Repair or restore it on the
 host; it is read again at the next request.
 
 A missing or empty file holds no keys (401). A file in which only some entries
@@ -887,6 +901,22 @@ added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
 
+### An entry that cannot run is named
+
+`GET /schedule` lists an entry as it is, and adds `problems`, a list of
+sentences, to one that:
+
+- has a `time` that is not a 24h HH:MM, or `days` that name no day from 0
+  (Monday) to 6 (Sunday): it never runs;
+- has the same `id` and `time` as an enabled entry above it: it is not run on the
+  days both are due;
+- names a loadout that is not there, or one that is left out, for example a custom
+  loadout whose service was renamed in a compose file (the reason follows).
+
+The file is not changed for this. `DELETE /schedule/{id}` removes every entry
+with that `id`; add the ones you want again. A loadout delete and `POST /schedule`
+take turns, so that no entry is added for a loadout that is being deleted.
+
 ### A schedule file that cannot be used
 
 The schedule is used as a whole or not at all. While the file cannot be read, is
@@ -929,11 +959,29 @@ counted in `loadout_scheduled_switches_total` and raises no alert.
 
 Nothing is reported for an entry added, changed or enabled since the scheduler
 last looked, for a disabled or deleted one, on the first start, for a time that
-daylight saving skips, for a gap of more than a year, or, after a clock that ran
-ahead was set back, until it reaches the time it had shown. The last look is kept
+daylight saving skips, or for a gap of more than a year. The last look is kept
 in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
+
+The scheduler cannot tell a clock that was ahead from one that is behind now.
+Whenever the clock shows an earlier time than at its last look, missed runs are
+looked for again from that time:
+
+- A report for a time that, by this clock, is still to come is removed from the
+  entry, and the Activity feed says so. A clock showing a date before 2026 was
+  never set: nothing is removed then.
+- An entry whose next time it already ran for, too early, is not run at that time
+  ([not started twice](#a-scheduled-switch-is-not-started-twice)). The Activity
+  feed names, once, the entry's loadout and that time. Delete the entry and add it
+  again if it should run then.
+- An entry added or changed while the clock was up to two days ahead is reported
+  only from the time the clock showed when the scheduler first saw it.
+- If the clock was in fact behind, a run reported as missed before is removed and
+  reported again once the clock is right, unless the entry has run later than that
+  or the clock was more than a year behind. A switch that ran while the clock was
+  behind can make a later run that did happen be reported as missed. After more
+  than two days behind, days from before the entry was added can be counted too.
 
 ### A scheduled switch is not started twice
 
