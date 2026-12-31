@@ -186,7 +186,7 @@ fi
 if (( ${#STRANDED[@]} )); then
     echo "Created on the network $SOURCE, which is gone: they cannot be started again without it."
     printf '  . %s\n' "${STRANDED[@]}"
-    echo "  Create it, run this script again, then start them:  docker network create $SOURCE"
+    echo "  Create it, run this script again, then start those you need:  docker network create $SOURCE"
     exit 1
 fi
 

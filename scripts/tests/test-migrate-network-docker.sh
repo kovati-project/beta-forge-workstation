@@ -236,7 +236,7 @@ check "the runbook has the command" [ -n "$runbook" ]
 command_for() {
     local cmd=$runbook
     cmd=${cmd//<project>/$(label "$1" project)}
-    cmd=${cmd//<file>/$(label "$1" project.config_files)}
+    cmd=${cmd//<file>/$(basename "$(label "$1" project.config_files)")}
     echo "${cmd//<service>/$(label "$1" service)}"
 }
 run_in_host() { echo "  running: $1"; (cd "$HOST" && bash -c "$1"); }

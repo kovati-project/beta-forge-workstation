@@ -426,7 +426,7 @@ for args in --check ""; do
     check "...names those of this project that need it" eval \
         'has ". a (running)" && has ". b (exited)" && has ". left (exited)" && has ". dify-db (exited)"'
     check "...not others, nor one created elsewhere" eval 'hasnt ". foreign" && hasnt ". new"'
-    check "...says the way out" eval 'has "run this script again, then start them:  docker network create docker_default"'
+    check "...says the way out" eval 'has "run this script again, then start those you need:  docker network create docker_default"'
     check "...and no recreate command" hasnt "docker compose"
     check "...says they cannot be started again" has "cannot be started again without it"
     check "...and changes nothing" unchanged
@@ -455,7 +455,7 @@ echo "the runbook section the script points to"
 RB="$REPO/docs/troubleshooting-runbook.md"
 check "it is there" grep -qx "### Services Can't Communicate" "$RB"
 check "...with the command that the real-Docker test runs" eval \
-    '[ "$(awk "/<!-- recreate-command/{f=1} f && /^ *docker compose /{sub(/^ +/, \"\"); print; exit}" "$RB")" = "docker compose -p <project> --env-file docker/.env -f <file> up -d --force-recreate --no-deps <service>" ]'
+    '[ "$(awk "/<!-- recreate-command/{f=1} f && /^ *docker compose /{sub(/^ +/, \"\"); print; exit}" "$RB")" = "docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>" ]'
 documented=$(sed -n 's/^ *- `\([a-z-]*\)`: `\([a-z-]*-init-permissions\)`$/\1 \2/p' "$RB" | sort)
 needed=$("${PYTHON:-python3}" - "$REPO"/docker/compose.*.yml <<'EOF'
 import sys, yaml
