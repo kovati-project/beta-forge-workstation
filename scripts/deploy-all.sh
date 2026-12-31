@@ -165,19 +165,21 @@ fi
 
 # ── Bootstrap shared network ──────────────────────────────────────────────────
 # All compose files expect a network named ai-workstation. Create it upfront so
-# every phase joins the same network from the first run. If any containers are
-# still attached to docker_default from an earlier deployment, migrate them now.
+# every phase joins the same network from the first run. If any container
+# of this project is still attached to docker_default from an earlier deployment,
+# migrate it now.
 if [[ "$DRY_RUN" == false ]]; then
     if ! docker network inspect ai-workstation &>/dev/null; then
         log "Creating ai-workstation network..."
         docker network create ai-workstation
     fi
-    LEGACY=$(docker network inspect docker_default \
-        --format '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null | tr -s ' ' || true)
-    if [[ -n "${LEGACY// /}" ]]; then
-        warn "Containers on docker_default detected — migrating to ai-workstation..."
+    # Stopped containers too, which `docker network inspect` does not list.
+    if ! LEGACY=$(docker ps -aq --filter network=docker_default); then
+        warn "Could not look for containers on docker_default (see above); run scripts/migrate-network.sh --check later."
+    elif [[ -n "$LEGACY" ]]; then
+        warn "Containers on docker_default detected — moving this project's to ai-workstation..."
         bash "$REPO_ROOT/scripts/migrate-network.sh" \
-            || warn "Not every container was migrated (see above); run scripts/migrate-network.sh again later."
+            || warn "The network migration did not finish everything: see above."
     fi
 fi
 
