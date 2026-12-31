@@ -179,7 +179,7 @@ Download again, or lost (and everything after the time of the run):
 
 - **Models** (`/data/models`, except ComfyUI LoRAs): download again (step 10). Models you merged, converted or trained yourself are lost. Which model each slot link pointed to is not recorded (only `vllm-models.tar.gz` holds the links).
 - **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoint files not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
-- **Made or set up again:** MinIO buckets `models` and `backups` (empty), Docker images, the built UI, `/etc` (network, firewall, sudoers, systemd units), your home folder, SSH keys.
+- **Made or set up again:** MinIO buckets `models` and `backups` (empty), Docker images, the built UI, `/etc` (network, firewall, sudoers, systemd units), your home folder, SSH keys, the [data-disk marker](../troubleshooting-runbook.md#the-data-disk-marker) (step 12). No run holds the marker and a new clone records none, so no script stops a restore because of it.
 
 ## 2. The new machine
 
@@ -869,6 +869,14 @@ Then start the services at boot and the nightly backup:
 sudo bash scripts/setup-systemd-service.sh && sudo systemctl enable ai-workstation
 sudo systemctl start ai-workstation-backup.service
 systemctl status ai-workstation-backup.service --no-pager
+```
+
+If `/data` is its own disk, mark it, so that the scripts notice when it is missing (an older commit
+does not have the script). It asks a question, so run it on its own:
+
+```bash
+# as you
+bash scripts/mark-data-disk.sh
 ```
 
 **Copy that new run off this machine today.** Reboot once and run `healthcheck.sh` again.

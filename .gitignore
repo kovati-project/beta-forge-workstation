@@ -52,6 +52,10 @@ scripts/.last-applied-commit.running*
 # Loadout stopped for a driver update, re-activated by start-all.sh
 scripts/.resume-loadout
 
+# Which data-disk marker this machine expects (scripts/mark-data-disk.sh)
+scripts/.data-disk
+scripts/.data-disk.*
+
 # Coverage output (pytest --cov; ui/.gitignore has its own)
 .coverage
 .coverage.*

@@ -1226,6 +1226,61 @@ check "storage: a missing directory does not stop the start" bash -c '[ "$RC" = 
 check "storage: a missing directory is not created at start" bash -c '[ ! -d "$0/models/whisper" ] && ! [ -s "$STUB_STORAGE_SETUP_LOG" ]' "$WORK/data"
 mkdir -p "$WORK/data/models/whisper" "$WORK/data/n8n-files"
 
+# The data-disk marker (mark-data-disk.sh): on the wrong disk no stack is started.
+# shellcheck disable=SC2016  # the stub's own expansion
+printf '#!/usr/bin/env bash\necho "hinted=${DATA_DISK_HINTED:-}"\n' > "$REPO/scripts/healthcheck.sh"
+# findmnt: the storage root has a disk of its own; STUB_SYSDISK=1: it is a folder on
+# the system disk. STUB_OPTIONS: the mount options.
+mkdir -p "$WORK/disk-bin"
+cat > "$WORK/disk-bin/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--fstab*) exit 1 ;;
+    *OPTIONS*) echo "${STUB_OPTIONS:-rw,relatime}" ;;
+    *) if [ -n "${STUB_SYSDISK:-}" ]; then echo /; else echo "${!#}"; fi ;;
+esac
+EOF
+chmod +x "$WORK/disk-bin/findmnt"
+OLD_PATH=$PATH; PATH="$WORK/disk-bin:$PATH"
+run start-all.sh STUB_SYSDISK=1 STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "disk, a folder on the system disk: not a word"      bash -c '[ "$RC" = 0 ] && ! grep -qi "data.disk\|marker" "$0" "$1"' "$WORK/out" "$WORK/err"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "disk, never set: exit 0, the stacks start"          bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
+check "disk, never set: one line says how to set it"       test "$(grep -c "Data disk: no marker is set for $WORK/data" "$WORK/out")" -eq 1
+check "disk, never set: the health check will not repeat it" grep -qx "hinted=$WORK/data" "$WORK/out"
+printf 'disk-id-1 %s\n' "$WORK/data" > "$REPO/scripts/.data-disk"
+printf 'disk-id-1\n' > "$WORK/data/ai-workstation-data-disk"
+run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+check "disk, set and present: exit 0, the stacks start"    bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
+check "disk, set and present: not a word about it"         bash -c '! grep -qi "data.disk\|marker" "$0" "$1"' "$WORK/out" "$WORK/err"
+# nothing_started: no compose call, no container removed or started, no loadout asked for
+nothing_started() {
+    ! grep -q '|up|' "$STUB_COMPOSE_LOG" && ! grep -Eq '^docker (rm|start|compose|login)' "$STUB_DOCKER_LOG" && no_post
+}
+disk_refused() { # disk_refused <what> <sentence>
+    run start-all.sh STUB_STATUS_JSON="$ACTIVE_HUIHUI" STUB_CONTAINERS="" STUB_RUNNING=""
+    check "disk, $1: exit 1"                               rc_nonzero
+    check "disk, $1: says why"                             err_has "$2"
+    check "disk, $1: nothing is started"                   nothing_started
+}
+rm "$WORK/data/ai-workstation-data-disk"
+disk_refused "set and absent" "does not hold this machine's data-disk marker"
+echo disk-id-2 > "$WORK/data/ai-workstation-data-disk"
+disk_refused "another disk's marker" "holds the marker of another disk"
+echo disk-id-1 > "$WORK/data/ai-workstation-data-disk"
+export STUB_OPTIONS=ro,relatime
+disk_refused "read-only" "is mounted read-only"
+unset STUB_OPTIONS
+if [ "$(id -u)" -ne 0 ]; then
+    chmod 000 "$WORK/data/ai-workstation-data-disk"
+    run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
+    check "disk, unreadable marker: exit 0, the stacks start" bash -c '[ "$RC" = 0 ] && up_names "^compose.storage.yml\|"'
+    check "disk, unreadable marker: says that it was not checked" grep -q "Data disk not checked" "$WORK/out"
+fi
+rm -f "$REPO/scripts/.data-disk" "$WORK/data/ai-workstation-data-disk"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$REPO/scripts/healthcheck.sh"
+PATH=$OLD_PATH
+
 # #279: no per-start --force-recreate; `up -d` recreates only what changed.
 run start-all.sh STUB_STATUS_JSON="$NONE" STUB_CONTAINERS="" STUB_RUNNING=""
 check "recreate: no --force-recreate on any up"            bash -c '! grep -q -- "--force-recreate" "$STUB_COMPOSE_LOG"'
