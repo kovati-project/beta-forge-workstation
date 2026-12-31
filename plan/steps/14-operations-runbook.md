@@ -362,7 +362,7 @@ df -h /data
 du -sh /data/* | sort -rh | head -20
 
 # Quick wins:
-docker system prune -f          # remove unused images/containers/networks
+docker image prune -f           # dangling images; not `system prune`: it removes stopped containers and unused networks
 rm -rf /data/outputs/comfyui/*  # clear image outputs
 find /data/checkpoints -name "*.bin" -mtime +30 -delete  # old checkpoints
 
