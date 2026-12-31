@@ -46,7 +46,7 @@ def _write(lm, paths, which):
         "alerts": lambda: alerts._save(),
         "alert queue": lambda: alert_queue.save(),
         "custom loadouts": lambda: lm.main.custom_loadouts._save_specs({}, path),
-        "schedule marks": lambda: schedule_missed._write(path, (1, {})),
+        "schedule marks": lambda: schedule_missed._write(path, (1, {}, {}, {})),
         "state": lambda: lm.main.save_state(),
         "schedule": lambda: lm.main.save_schedule([]),
         "stack images": lambda: stack._write_previous({}),

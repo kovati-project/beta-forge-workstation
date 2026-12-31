@@ -693,8 +693,9 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
 
 **Causes and fix:**
 - `unknown profile '…'`: the loadout was renamed or deleted after the entry was
-  made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
-  exists now.
+  made, or it is left out; `problems` on the entry in `GET /schedule` says which.
+  Repair the loadout, or delete the entry (`DELETE /schedule/<id>`) and add one for
+  the loadout that exists now.
 - `refused: …` (for example not enough free VRAM, an incompatible loadout, an
   invalid environment, or a switch, Stop, secret rotation or update in progress):
   the reason says which. Most often something else held the GPUs or the switch slot
