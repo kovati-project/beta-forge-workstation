@@ -88,10 +88,11 @@ def test_a_qdrant_that_stopped_answering_is_not_asked_again(api, storage, monkey
     _qdrant(monkeypatch, storage, _fake_qdrant(105, _hang, asked))
     monkeypatch.setattr(storage, "_QDRANT_REQUEST_TIMEOUT", 0.2)
     body, took = _summary(api)
-    assert len(asked) == 8 and took < 2
+    sent = len(asked)
+    assert 16 <= sent <= 23 and took < 2
     assert _rows(body) == (
-        [(f"c{n:03d}", None, "Cannot read the collection's info") for n in range(8)]
-        + [(f"c{n:03d}", None, "Not read: Qdrant had stopped answering") for n in range(8, 105)])
+        [(f"c{n:03d}", None, "Cannot read the collection's info") for n in range(sent)]
+        + [(f"c{n:03d}", None, "Not read: Qdrant had stopped answering") for n in range(sent, 105)])
     assert "qdrant" not in body.get("errors", {})
 
 
@@ -106,6 +107,42 @@ def test_one_slow_collection_does_not_stop_the_others(api, storage, monkeypatch)
         (f"c{n:03d}", n, None) for n in range(1, 100)]
 
 
+def test_slow_first_collections_do_not_cost_the_others(api, storage, monkeypatch):
+    """A whole first round without an answer is not yet a Qdrant that has stopped."""
+    async def detail(n):
+        await asyncio.sleep(GIVE_UP if n < 8 else 0.001)
+
+    _qdrant(monkeypatch, storage, _fake_qdrant(100, detail))
+    monkeypatch.setattr(storage, "_QDRANT_REQUEST_TIMEOUT", 0.2)
+    body, _ = _summary(api)
+    assert _rows(body) == (
+        [(f"c{n:03d}", None, "Cannot read the collection's info") for n in range(8)]
+        + [(f"c{n:03d}", n, None) for n in range(8, 100)])
+
+
+def test_one_refused_connection_does_not_end_the_asking(api, storage, monkeypatch):
+    async def detail(n):
+        if n == 0:
+            raise httpx.ConnectError("refused")
+
+    _qdrant(monkeypatch, storage, _fake_qdrant(100, detail))
+    body, _ = _summary(api)
+    assert _rows(body) == [("c000", None, "Cannot read the collection's info")] + [
+        (f"c{n:03d}", n, None) for n in range(1, 100)]
+
+
+def test_unanswered_requests_between_answers_do_not_add_up(api, storage, monkeypatch):
+    async def detail(n):
+        if n % 3 == 0:      # 35 of them in all, never two in a row
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    _qdrant(monkeypatch, storage, _fake_qdrant(105, detail))
+    body, _ = _summary(api)
+    assert _rows(body) == [
+        (f"c{n:03d}", None, "Cannot read the collection's info") if n % 3 == 0
+        else (f"c{n:03d}", n, None) for n in range(105)]
+
+
 def test_dropped_connections_in_a_row_end_the_asking(api, storage, monkeypatch):
     """No timeout and no refused connection: each request just gets nothing."""
     asked = []
@@ -115,7 +152,7 @@ def test_dropped_connections_in_a_row_end_the_asking(api, storage, monkeypatch):
 
     _qdrant(monkeypatch, storage, _fake_qdrant(105, dropped, asked))
     body, _ = _summary(api)
-    assert len(asked) < 20
+    assert 16 <= len(asked) <= 23
     assert [r[2] for r in _rows(body)].count("Not read: Qdrant had stopped answering") == 105 - len(asked)
 
 
@@ -130,7 +167,7 @@ def test_a_qdrant_that_dies_midway_keeps_what_was_read(api, storage, monkeypatch
     body, _ = _summary(api)
     rows = _rows(body)
     assert rows[:20] == [(f"c{n:03d}", n, None) for n in range(20)]
-    assert len(asked) < 40
+    assert 20 + 16 <= len(asked) <= 20 + 23
     assert rows[-1] == ("c104", None, "Not read: Qdrant had stopped answering")
 
 
@@ -437,6 +474,22 @@ def test_a_summary_after_one_has_ended_is_read_anew(api, storage, monkeypatch):
 
     asyncio.run(twice())
     assert sorted(asked) == [0, 0, 1, 1, 2, 2]
+
+
+def test_a_caller_arriving_as_the_last_one_leaves_gets_its_own_reading(api, storage, monkeypatch):
+    _qdrant(monkeypatch, storage, _fake_qdrant(3))
+
+    async def run():
+        first = asyncio.ensure_future(storage._shared_summary())
+        await asyncio.sleep(0)      # it waits for its reading
+        first.cancel()
+        second = asyncio.ensure_future(storage._shared_summary())
+        await asyncio.wait((first, second))
+        assert first.cancelled()
+        return second.result()
+
+    body = asyncio.run(run())
+    assert _rows(body) == [(f"c{n:03d}", n, None) for n in range(3)]
 
 
 def test_a_hanging_minio_holds_one_thread_however_often_it_is_asked(api, storage, monkeypatch):

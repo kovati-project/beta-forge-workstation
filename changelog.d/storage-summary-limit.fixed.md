@@ -5,8 +5,8 @@
   not 0; a service of which nothing could be read is marked unavailable, and the rest of
   the page is there. A MinIO that needs more than 120 seconds to list all its objects now
   shows partial counts, marked as such.
-- Qdrant is asked about eight collections at a time, and no longer about the rest once it
-  has stopped answering. A bucket listing that fails partway says that its counts are
-  incomplete.
+- Qdrant is asked about eight collections at a time, and no longer about the rest once
+  sixteen requests in a row have had no answer. A bucket listing that fails partway says that
+  its counts are incomplete.
 - Closing or reloading the browser tab while the Storage page loads now stops the reading
   behind it, and asking again while one runs waits for that one instead of starting another.

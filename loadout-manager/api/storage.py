@@ -479,20 +479,18 @@ async def _qdrant_infos(names: List[str], until: float) -> Tuple[List[Optional[t
     rest are not asked: None, with the returned text as the reason."""
     infos: List[Optional[tuple]] = [None] * len(names)
     queue = iter(enumerate(names))
-    answered = unanswered = 0
+    unanswered = 0      # requests in a row that got no answer
     stopped = False
 
     async def ask():
-        nonlocal answered, unanswered, stopped
+        nonlocal unanswered, stopped
         # A client each: requests at once through one client's pool cost more than one
         # after another.
         async with httpx.AsyncClient(timeout=3.0, verify=SSL_CONTEXT) as client:
             for i, name in queue:
-                answered_before = answered
                 try:
                     resp = await _qdrant_get(
                         client, f"{QDRANT_URL}/collections/{quote(name, safe='')}")
-                    answered += 1
                     unanswered = 0
                     resp.raise_for_status()
                     info = result_of(resp, dict)
@@ -503,13 +501,9 @@ async def _qdrant_infos(names: List[str], until: float) -> Tuple[List[Optional[t
                     infos[i] = (None, None, _QDRANT_INFO_ERROR)
                     if isinstance(e, (httpx.TransportError, TimeoutError)):     # no answer
                         unanswered += 1
-                        # Nothing at all came back while this one waited in vain (one slow
-                        # collection among others that answer is not that), or nothing to
-                        # a whole round of requests.
-                        waited = isinstance(e, (httpx.TimeoutException, httpx.ConnectError,
-                                                TimeoutError))
-                        if ((waited and answered == answered_before)
-                                or unanswered >= _QDRANT_AT_ONCE):
+                        # Two rounds' worth with no answer between: Qdrant has stopped
+                        # answering. A few slow or refused ones are only rows with an error.
+                        if unanswered >= 2 * _QDRANT_AT_ONCE:
                             stopped = True
                 if stopped:
                     return
