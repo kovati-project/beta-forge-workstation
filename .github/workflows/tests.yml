@@ -175,8 +175,7 @@ jobs:
       - run: bash scripts/tests/test-reset-secrets-abort.sh
       # #277: deploy-all.sh phase arguments (08/09 are decimal; bad values refused).
       - run: bash scripts/tests/test-deploy-all-args.sh
-      # migrate-network.sh, pull-voice-models.sh, setup-phase08.sh and how setup-minio-buckets.sh
-      # fails; docker, sudo, wget and mc are stubs.
+      # pull-voice-models.sh, setup-phase08.sh and how setup-minio-buckets.sh fails; docker, sudo, wget and mc are stubs.
       - run: bash scripts/tests/test-setup-scripts.sh
       # install-backup-timer.sh and stage-hf-upload.sh; systemctl and docker are stubs, /etc and
       # /data are temp directories.
@@ -290,6 +289,9 @@ jobs:
       # validate-phase13.sh and the security audit check the networks compose
       # defines, by exact name; docker is a stub. PyYAML reads the compose files.
       - run: PYTHON="$RUNNER_TEMP/yaml/bin/python" bash scripts/tests/test-phase13-networks.sh
+      # migrate-network.sh: stopped containers, whose containers are moved, aliases and errors;
+      # docker is a stub. PyYAML reads the compose files.
+      - run: PYTHON="$RUNNER_TEMP/yaml/bin/python" bash scripts/tests/test-migrate-network.sh
       # Each phase script creates the external ai-workstation network when missing; docker is a stub.
       - run: bash scripts/tests/test-phase-network.sh
       # validate-phase12: speech and Whisper verdicts; docker and curl are stubs.
@@ -363,6 +365,11 @@ jobs:
       # dump, host directories and docker-env, restored with the MANIFEST steps.
       # Creates and removes only brc-test-<random> volumes and containers.
       - run: bash scripts/tests/test-backup-restore-kinds.sh
+      # migrate-network.sh against what Docker really does with stopped containers and aliases.
+      # Creates and removes only mn-test-<random> networks and containers; alpine is pulled above.
+      - run: bash scripts/tests/test-migrate-network-docker.sh
+        env:
+          MIGRATE_NETWORK_REAL_DOCKER: "1"
 
   overseer:
     name: openhands overseer (pytest)

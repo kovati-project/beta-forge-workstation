@@ -973,7 +973,9 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    # Redis, use `--net ai-auth-backend`), and some others are kept off on
    # purpose, such as the Dify database and Redis.
 
-   # Containers left on docker_default: report them (without --check it moves them)
+   # Containers left on docker_default, stopped ones too: report them. Without --check it
+   # moves this project's, with their aliases; containers of others and services that
+   # compose keeps off ai-workstation are named and left where they are.
    bash scripts/migrate-network.sh --check
    ```
 
