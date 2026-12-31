@@ -119,7 +119,7 @@ Each file has limits: at most 100 MB (`--max-file-mb`), a PDF at most 2000 pages
 
 The output comes line by line, also through `ssh` as above, so you can follow the run. If the connection drops or the reader of the output goes away (`| head`), the run goes on to the end without output. So after a dropped connection, check that the first run has ended before you start it again, for example with `ssh ... "pgrep -af '[p]ython.* [^ ]*ingest-documents\.py'"`, which prints nothing once it has ended: two runs of the same files at once can leave a file with chunks of both. To be able to stop it with Ctrl-C, run the ingest command above as `ssh -t ...` instead of `ssh ...`: without `-t`, Ctrl-C ends only the local `ssh`, and the script on the host goes on.
 
-Ctrl-C (or SIGTERM on the host) stops it with a short summary. When the output goes into a pipe or a file, the summary also goes to stderr, because `| tee` gets the same Ctrl-C and may not pass it on; with `2>&1 | tee` both go into the pipe, so use `tee -i` there to keep it: the files done, the file it was on, which may be incomplete until you run again, and exit 130 (143 for SIGTERM). Running the same command again finishes the work.
+Ctrl-C (or SIGTERM on the host) stops it with a short summary: the files done, the file it was on, which may be incomplete until you run again, and exit 130 (143 for SIGTERM). Running the same command again finishes the work. When the output goes into a pipe or a file, the summary also goes to stderr, because `| tee` gets the same Ctrl-C and may not pass it on. With `2>&1 | tee` both go into the pipe, so use `tee -i` there to keep the summary.
 
 To ingest single files, into the `documents` collection unless `--collection` says otherwise:
 ```bash

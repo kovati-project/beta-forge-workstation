@@ -150,19 +150,24 @@ def raise_stop(signum: int):
     raise Stopped if signum == getattr(signal, "SIGTERM", None) else KeyboardInterrupt
 
 class Signals:
-    """Ctrl-C and SIGTERM while a reading process is started or ended are noted and
-    acted on afterwards: raised in os.fork's callbacks, they would be ignored, and the
-    run would go on."""
+    """Ctrl-C and SIGTERM, noted until the run stops on them. Raised in os.fork's
+    callbacks or in a finalizer (of a process, a pipe or a connection), the exception
+    is ignored and the run would go on; so while a reading process is started or ended
+    they are only noted and raised afterwards, and check(), before each file and each
+    chunk, raises one that was lost elsewhere."""
 
     def __init__(self):
         self.held = 0
-        self.pending: Optional[int] = None
+        self.unacted: Optional[int] = None  # the signal, until the run stops on it
 
     def handler(self, signum, frame):
-        if self.held:
-            self.pending = self.pending or signum
-        else:
+        self.unacted = self.unacted or signum
+        if not self.held:
             raise_stop(signum)
+
+    def check(self):
+        if self.unacted and not self.held:
+            raise_stop(self.unacted)
 
     @contextlib.contextmanager
     def hold(self):
@@ -171,9 +176,7 @@ class Signals:
             yield
         finally:
             self.held -= 1
-            if not self.held and self.pending:
-                signum, self.pending = self.pending, None
-                raise_stop(signum)
+            self.check()
 
 SIGNALS = Signals()
 
@@ -541,6 +544,7 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
     receive, send = context.Pipe(duplex=False)
     child = context.Process(target=read_in_child, args=(
         receive, send, os.getpid(), run.max_file_seconds, filepath, source, limits))
+    exitcode = None
     try:
         with SIGNALS.hold():
             child.start()
@@ -550,9 +554,9 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
             raise OverLimit(f"took longer than {run.max_file_seconds} s, the limit of "
                             "--max-file-seconds")
         try:
-            output, (kind, *result) = receive.recv()
+            output, errors, (kind, *result) = receive.recv()
         except EOFError:
-            kind, result, output = "ended", [], ""
+            kind, result, output, errors = "ended", [], "", ""
     finally:
         with SIGNALS.hold():
             receive.close()
@@ -560,13 +564,18 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
                 if child.is_alive():
                     child.kill()
                 child.join()
+                exitcode = child.exitcode
+            # Their finalizers run now, not at some later moment of the run.
+            child.close()
+            del child, receive, send
     sys.stdout.write(output)  # its NOTE lines
+    sys.stderr.write(errors)  # warnings, e.g. of pypdf about a part it could not read
     if kind == "ok":
         parts, count = result
         return parts, count
     if kind == "ended":
         raise IngestError(f"the process reading it ended without an answer (exit code "
-                          f"{child.exitcode})")
+                          f"{exitcode})")
     raise {"over": OverLimit, "ingest": IngestError, "error": ReadError}[kind](*result)
 
 def end_with(parent: int, seconds: int):
@@ -591,8 +600,8 @@ def end_with(parent: int, seconds: int):
 
 def read_in_child(receive, send, parent: int, seconds: int, filepath: Path, source: Path,
                   limits: Tuple[int, int, int]):
-    """read_chunked's child process: sends (its output, ("ok", parts, count)), or the
-    kind and message of the error."""
+    """read_chunked's child process: sends (its output, its errors and warnings,
+    ("ok", parts, count)), or the kind and message of the error."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C is for the run; it ends this
     set_signal("SIGTERM", signal.SIG_DFL)
     # Held, a write to a pipe that nobody reads any more would wait for good.
@@ -603,7 +612,7 @@ def read_in_child(receive, send, parent: int, seconds: int, filepath: Path, sour
     for fd in (0, 1, 2):
         os.dup2(null, fd)
     os.close(null)
-    sys.stdout = output = io.StringIO()
+    sys.stdout, sys.stderr = output, errors = io.StringIO(), io.StringIO()
     try:
         result = ("ok", *count_chunks(filepath, source, *limits))
     except OverLimit as e:
@@ -612,7 +621,7 @@ def read_in_child(receive, send, parent: int, seconds: int, filepath: Path, sour
         result = ("ingest", str(e))
     except Exception as e:
         result = ("error", one_line(e) or type(e).__name__)
-    send.send((output.getvalue(), result))
+    send.send((output.getvalue(), errors.getvalue(), result))
     send.close()
 
 def count_chunks(filepath: Path, source: Path, max_file_mb: int = 0, max_pages: int = 0,
@@ -683,6 +692,7 @@ def store_chunks(run: Run, collection: str, filepath: Path, source: str,
         stored += len(batch)
 
     for i, chunk in enumerate(chunks):
+        SIGNALS.check()
         try:
             embedding = get_embedding(chunk)
         except EmbedError as e:
@@ -789,6 +799,7 @@ def try_file(run: Run, filepath: Path, collection: str,
 
     Returns the number of chunks (0 also for a file over a limit), or None if the
     file failed."""
+    SIGNALS.check()  # a stop that was lost
     run.current = filepath  # left set if the run is stopped: the summary names it
     count = None
     try:
@@ -1079,8 +1090,10 @@ def main(argv=None):
         stdout.reconfigure(errors="backslashreplace", line_buffering=True)
         sys.stdout = Output(stdout, sys.stderr)
 
-    SIGNALS.pending = None
-    old = [set_signal("SIGINT", SIGNALS.handler),
+    SIGNALS.unacted = None
+    # A run started with Ctrl-C ignored (a background job of a script) keeps it so.
+    old = [None if signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+           else set_signal("SIGINT", SIGNALS.handler),
            set_signal("SIGTERM", SIGNALS.handler),
            # A closed pipe is an error of a write (Output), not the end of the run; nor
            # is the end of the terminal session (ssh -t) that the run was started from.

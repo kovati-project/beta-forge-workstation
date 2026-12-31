@@ -12,6 +12,7 @@ import importlib.util
 import io
 import itertools
 import json
+import logging
 import multiprocessing
 import os
 import queue
@@ -1949,7 +1950,7 @@ ingest.main(sys.argv[2:])
         files = [self.write(f"f{i}.md", f"file {i}") for i in range(400)]
         env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
         rand = random.Random(1067)
-        for n in range(24):
+        for n in range(40):
             sig, rc = ((signal.SIGINT, 130), (signal.SIGTERM, 143))[n % 2]
             proc = subprocess.Popen(
                 [sys.executable, "-c", self.CHILD_MANY, str(SCRIPT.parent / "tests"), *files],
@@ -1958,12 +1959,87 @@ ingest.main(sys.argv[2:])
             for line in proc.stdout:  # the files have started
                 if ": 1 chunks" in line:
                     break
-            time.sleep(rand.uniform(0, 0.3))
+            time.sleep(rand.uniform(0, 0.2))
             proc.send_signal(sig)
             out = line + proc.stdout.read()
             self.assertEqual(proc.wait(timeout=60), rc, f"run {n}, {sig!r}:\n{out[-2000:]}")
-            self.assertNotIn("Exception ignored", out)
-            self.assertNotIn("Traceback", out)
+            self.assertIn("=== Stopped by ", out)
+
+    CHILD_NO_INT = """
+import signal, sys
+signal.signal(signal.SIGINT, signal.SIG_IGN)  # as for a background job of a script
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+ingest = t.load(t.Store())
+ingest.main(sys.argv[2:])
+"""
+
+    def test_run_started_with_ctrl_c_ignored_goes_on_after_it(self):
+        files = [self.write(f"f{i}.md", f"file {i}") for i in range(400)]
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        proc = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD_NO_INT, str(SCRIPT.parent / "tests"), *files],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+        self.addCleanup(proc.kill)
+        for line in proc.stdout:
+            if ": 1 chunks" in line:
+                break
+        proc.send_signal(signal.SIGINT)
+        time.sleep(0.3)
+        self.assertIsNone(proc.poll(), "stopped by an ignored Ctrl-C")
+        proc.send_signal(signal.SIGTERM)
+        out = line + proc.stdout.read()
+        self.assertEqual(proc.wait(timeout=60), 143, out[-2000:])
+
+    def test_stop_that_was_lost_on_the_way_still_stops_the_run(self):
+        # As in a finalizer, where Python prints "Exception ignored" and goes on.
+        real = self.ingest.get_embedding
+        sent = []
+
+        def embed(text):
+            sent.append(text)
+            if text == "second":
+                try:
+                    signal.raise_signal(signal.SIGTERM)
+                except self.ingest.Stopped:
+                    pass
+            return real(text)
+
+        files = [self.write(f"{n}.md", n) for n in ("first", "second", "third")]
+        with mock.patch.object(self.ingest, "get_embedding", embed):
+            rc, out = self.run_main(*files)
+        self.assertEqual(rc, 143, out)
+        self.assertIn("=== Stopped by SIGTERM ===", out)
+        self.assertEqual(sent, ["first", "second"])
+
+    def test_warnings_of_the_reading_process_are_shown(self):
+        def extract_text():
+            logging.getLogger("pypdf._reader").warning("Ignoring wrong pointing object 6 0")
+            return "the readable part"
+
+        pypdf = types.ModuleType("pypdf")
+        pypdf.PdfReader = lambda data: Obj(pages=[Obj(extract_text=extract_text)])
+        path = self.write("a.pdf", "%PDF-1.7")
+        for seconds in ("60", "0"):  # in a reading process, and here
+            with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+                rc, out = self.run_main(path, "--max-file-seconds", seconds)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("Ignoring wrong pointing object 6 0", out)
+
+    def test_reading_process_does_not_hold_the_runs_output(self):
+        # A reader such as | tee waits until every writer of its pipe is gone.
+        seen = self.dir / "fds"
+
+        def extract_text():
+            seen.write_text(" ".join(os.readlink(f"/proc/self/fd/{fd}") for fd in (0, 1, 2)))
+            return "text"
+
+        pypdf = types.ModuleType("pypdf")
+        pypdf.PdfReader = lambda data: Obj(pages=[Obj(extract_text=extract_text)])
+        with mock.patch.dict(sys.modules, {"pypdf": pypdf}):
+            rc, out = self.run_main(self.write("a.pdf", "%PDF-1.7"))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(seen.read_text(), " ".join([os.devnull] * 3))
 
 
 if __name__ == "__main__":
