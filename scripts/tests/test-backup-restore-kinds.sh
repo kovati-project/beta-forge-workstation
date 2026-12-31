@@ -164,6 +164,9 @@ echo "lora"            > "$DATA/models/comfyui/loras/readme.txt"
 head -c 30000 /dev/urandom > "$DATA/models/vllm/org/model-a/model.safetensors"
 echo '{"a":1}'         > "$DATA/models/vllm/org/model-a/config.json"
 head -c 10000 /dev/urandom > "$DATA/checkpoints/run 1/step-10/adapter.bin"
+mkdir "$DATA/checkpoints/run 1/empty"
+ln -s step-10 "$DATA/checkpoints/run 1/latest"
+chmod 700 "$DATA/checkpoints/run 1"
 echo "state"           > "$DATA/checkpoints/run 1/trainer_state.json"; chmod 640 "$DATA/checkpoints/run 1/trainer_state.json"
 echo "too old"         > "$DATA/checkpoints/old/stale.bin"
 touch -d '2020-01-01 00:00:00' "$DATA/checkpoints/old/stale.bin"   # outside the 7-day window
@@ -187,6 +190,7 @@ host_snap "$DATA/models/vllm"          > "$WORK/vllm.before"
 (cd "$DATA/checkpoints" && find . -type f -mtime -7 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
     printf '%s|%s|%s\n' "$p" "$(stat -c %a:%s:%Y "$p")" "$(sha256sum < "$p" | cut -d' ' -f1)"; done) > "$WORK/ckpt.before"
 [ "$(wc -l < "$WORK/ckpt.before")" -eq 2 ] || die "expected 2 recent checkpoint files"
+host_snap "$DATA/checkpoints/run 1" | cut -d'|' -f1-3 > "$WORK/ckpt-tree.before"
 cp "$REPO/docker/.env" "$WORK/env.before"
 
 run_host_backup configs "$WORK/backups-configs"
@@ -250,6 +254,12 @@ else
     (cd "$DATA/checkpoints" && find . -type f -mtime -7 -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' p; do
         printf '%s|%s|%s\n' "$p" "$(stat -c %a:%s:%Y "$p")" "$(sha256sum < "$p" | cut -d' ' -f1)"; done) > "$WORK/ckpt.after"
     compare recent-checkpoints "$WORK/ckpt.before" "$WORK/ckpt.after"
+    # onto a new machine: the run folder, its empty folder and its link come back too
+    rm -rf -- "${DATA:?}/checkpoints/run 1"
+    run_step "$CONF_RUN" "${DIR_STEPS[1]}"
+    host_snap "$DATA/checkpoints/run 1" | cut -d'|' -f1-3 > "$WORK/ckpt-tree.after"
+    compare "recent-checkpoints (folders and links)" "$WORK/ckpt-tree.before" "$WORK/ckpt-tree.after"
+    [ "$(stat -c %a "$DATA/checkpoints/run 1")" = 700 ] || fail "the run folder did not get its mode back"
 fi
 
 echo "-- docker-env -> <repo>/docker/.env"

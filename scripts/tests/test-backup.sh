@@ -2400,6 +2400,7 @@ check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt
 #   silent2  archive for real, print nothing, exit 2 (messages lost: full TMPDIR)
 #   vanish   remove $STUB_CKPT_VANISH (one or more paths) first, then the real tar
 #            (Cannot stat, exit 2)
+#   vanish-tree  the same for the folder $STUB_CKPT_VANISH with what is in it
 #   after    the real tar, then remove $STUB_CKPT_VANISH (archived, then rotated)
 # STUB_CKPT_FIND picks what find does:
 #   silent1  list for real, print nothing, exit 1
@@ -2421,6 +2422,7 @@ case "\${STUB_CKPT_TAR:-}" in
            echo "tar: Exiting with failure status due to previous errors" >&2; exit 2 ;;
   silent2) "$REAL_TAR" "\$@" 2>/dev/null; exit 2 ;;
   vanish)  for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done ;;
+  vanish-tree) rm -r -- "\$STUB_CKPT_VANISH" ;;
   after)   "$REAL_TAR" "\$@" || exit \$?
            for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done; exit 0 ;;
 esac
@@ -2568,7 +2570,96 @@ make_ckpt_tar
 make_old "$ROOT/20200101-000000"
 ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100 $CKPT_200"
 expect_ckpt_failed
-check "says none was archived" grep -q "none of the 2 listed files was archived" <<<"$OUT"
+check "says none was archived" grep -q "no recent file is in the archive" <<<"$OUT"
+
+echo "backup.sh: every recent checkpoint gone, a link and an empty folder left -> FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+mkdir -p "$DATA/checkpoints/empty"
+ln -s run1 "$DATA/checkpoints/latest"
+ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100 $CKPT_200"
+expect_ckpt_failed
+check "says none was archived" grep -q "no recent file is in the archive" <<<"$OUT"
+
+echo "backup.sh: a checkpoint folder is rotated away with its file -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+mkdir -p "$DATA/checkpoints/run2"
+echo "step 300" > "$DATA/checkpoints/run2/step-300.pt"
+rm "$CKPT_200"
+# the folder goes too: as many entries are missing as there are files left to list
+ckpt_run STUB_CKPT_TAR=vanish-tree STUB_CKPT_VANISH="$DATA/checkpoints/run1"
+check "exits 0" [ "$RC" -eq 0 ]
+check "warns about the folder and the file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 2 file(s) removed or renamed after they were listed, not in the archive" ]
+check "archives the other checkpoint" bash -c 'tar tzf "$1" | grep -q "run2/step-300\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+
+echo "backup.sh: the checkpoint archive keeps folders, links and their modes"
+new_env
+make_repo
+CK="$DATA/checkpoints"
+mkdir -p "$CK/run 1/checkpoint-10" "$CK/run 1/empty dir" "$CK/old only/step-1" "$CK/old linked" "$DATA/other"
+NL="$CK/run 1/new"$'\n'"line"
+mkdir "$NL"
+echo weights > "$CK/run 1/checkpoint-10/adapter.bin"
+echo x > "$NL/a ] \$(false) .bin"
+echo x > "$CK/-first.bin"
+for f in "$CK/old only/step-1/stale.bin" "$CK/old linked/stale.bin" "$DATA/other/data.bin"; do
+    echo old > "$f"
+    touch -d '2020-01-01 00:00:00' "$f"
+done
+ln -s checkpoint-10 "$CK/run 1/latest"
+ln -s "../../old only/step-1/stale.bin" "$CK/run 1/checkpoint-10/best"
+ln -s "$DATA/other" "$CK/run 1/shared"
+ln -s stale.bin "$CK/old linked/link"
+ln -s nowhere "$CK/dangling"
+chmod 700 "$CK/run 1"
+chmod 750 "$CK/run 1/empty dir"
+tree() { (cd "$CK" && find . -mindepth 1 -printf '%P|%y|%m|%l\0' | LC_ALL=C sort -z | tr '\0' '\036'); }
+# what a restore into an empty folder has to give: everything but the old files and the
+# folders that hold nothing else
+WANT=$( (cd "$CK" && find . -mindepth 1 ! -name stale.bin ! -path './old only*' -printf '%P|%y|%m|%l\0' |
+         LC_ALL=C sort -z | tr '\0' '\036') )
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "without warnings" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+ARCHIVE="$RUN/recent-checkpoints.tar.gz"
+check "no old file is in it, and a link brings nothing it leads to" \
+    bash -c '! tar tzf "$1" | grep -Eq "stale|data\.bin|old only|shared/"' _ "$ARCHIVE"
+# the step unpacks at /, so only run it when every member is below the test folder
+if grep -qv "^${CK#/}/." < <(tar tzf "$ARCHIVE"); then
+    fail "nothing above the checkpoints folder is in it, nor the folder itself (not extracted)"
+else
+    pass "nothing above the checkpoints folder is in it, nor the folder itself"
+    STEP=$(grep '^tar .*recent-checkpoints.tar.gz -C /$' "$RUN/MANIFEST.txt")
+    mv "$CK" "$CK.was"
+    mkdir "$CK"
+    (cd "$RUN" && umask 077 && eval "$STEP")
+    check "the manifest's step brings back folders, links and modes" [ "$(tree)" = "$WANT" ]
+    # over a run folder that is a symlink by now
+    mv "$CK/run 1" "$DATA/moved"
+    ln -s "$DATA/moved" "$CK/run 1"
+    echo damaged > "$DATA/moved/checkpoint-10/adapter.bin"
+    (cd "$RUN" && eval "$STEP")
+    check "a folder that is a link now stays one" [ -L "$CK/run 1" ]
+    check "and is restored through" [ "$(cat "$DATA/moved/checkpoint-10/adapter.bin")" = weights ]
+fi
+
+echo "backup.sh: only old checkpoints, with links and empty folders -> skipped"
+new_env
+make_repo
+mkdir -p "$DATA/checkpoints/run/empty"
+echo old > "$DATA/checkpoints/run/stale.bin"
+touch -d '2020-01-01 00:00:00' "$DATA/checkpoints/run/stale.bin"
+ln -s stale.bin "$DATA/checkpoints/run/latest"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "says none was modified" grep -qx "SKIPPED recent-checkpoints: none modified in the last 7 days" "$RUN/MANIFEST.txt"
+check "and writes no archive" [ ! -e "$RUN/recent-checkpoints.tar.gz" ]
 
 echo "backup.sh: no temporary directory for the checkpoints -> only that source FAILED"
 new_env

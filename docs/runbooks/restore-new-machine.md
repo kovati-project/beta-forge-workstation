@@ -163,7 +163,7 @@ there only if its service or folder existed: see `## Skipped` and `## Volume cop
 Download again, or lost (and everything after the time of the run):
 
 - **Models** (`/data/models`, except ComfyUI LoRAs): download again (step 10). Models you merged, converted or trained yourself are lost. Which model each slot link pointed to is not recorded (only `vllm-models.tar.gz` holds the links).
-- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoints not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
+- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoint files not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
 - **Made or set up again:** MinIO buckets `models` and `backups` (empty), Docker images, the built UI, `/etc` (network, firewall, sudoers, systemd units), your home folder, SSH keys.
 
 ## 2. The new machine
@@ -508,7 +508,8 @@ C=${SRC:?}/recent-checkpoints.tar.gz
 [ ! -f "$C" ] || if tar tzf "$C" | grep -qv '^data/checkpoints/'; then
   echo "STOP: paths outside data/checkpoints in $C"
 else
-  tar xpPzf "$C" -C /     # P: also when /data/checkpoints is a symlink
+  # P: also when /data/checkpoints is a symlink. A folder in it that is one stays one
+  tar --keep-directory-symlink -xpPzf "$C" -C /
 fi
 ```
 
@@ -554,9 +555,11 @@ fix_links open-webui "$(docker volume inspect -f '{{.Mountpoint}}' ai-webui_open
 
 It prints one line for each link it changed, and nothing for an archive without links.
 
-- **Checkpoint folders** that did not exist yet were made by the unpacking and belong to `root`.
-  The archive holds files only, so links and empty folders under `/data/checkpoints` are not
-  restored, and it cannot say who owned a folder. List the `root` folders:
+- **Checkpoint folders**, links and empty folders come back with their owners and modes. Links
+  there point where they did: what they point to is in the run only if it is itself a recent file
+  under `/data/checkpoints`. An archive made by an older `backup.sh` (its `MANIFEST.txt` says
+  nothing about empty folders) holds files only: links and empty folders are not restored, and the
+  folders the unpacking made belong to `root`. List those:
 
 ```bash
 # as you
