@@ -277,7 +277,7 @@ ssh_rule "an interface deny after the allow"       allowed 22 'ufw allow 22/tcp\
 
 # what setup-ufw.sh itself writes must pass: the commands of its dry run
 mkdir -p "$WORK/ufwbin" "$WORK/ufw-etc"
-for c in ufw ss sudo; do printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/ufwbin/$c"; done
+for c in ufw ss sudo ip systemctl; do printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/ufwbin/$c"; done
 chmod +x "$WORK/ufwbin"/*
 setup_ufw_rules_pass() { # setup_ufw_rules_pass <port> <setup-ufw.sh args...>
     local port=$1 rules

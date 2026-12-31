@@ -132,8 +132,23 @@ Only when every run says `copied`: `umount /mnt/usb` and wait until it returns, 
 
 ### Note the commit the old host ran
 
-**A run does not record which version of the code made it.** Find out now, and write the
-commit down for step 2.
+Find out now, and write the commit down for step 2. A run records it. In the run's folder:
+
+```bash
+# root shell. Replace the run name
+grep -E '^(Commit|Tracked files changed|Last applied commit):' /mnt/usb/backups/YYYYMMDD-HHMMSS/MANIFEST.txt
+```
+
+Take `Last applied commit` (what `update.sh` last put into service) if there is such a line, else
+`Commit` (the checkout). `Tracked files changed: yes` means that the checkout also had edits that
+are in no commit: your restored code will lack them. Then go on with step 2.
+
+If the two differ, the last update did not finish, or the checkout was changed without `update.sh`.
+If a service then refuses its database as too new, check out `Commit` instead.
+
+No output (the run was made by an older `backup.sh`), or `Commit: unknown` and no
+`Last applied commit` (no `git` or no checkout where the backup ran, as with a backup started
+from the UI)? Then:
 
 - If you wrote it down somewhere off the lost machine (for example before an update), use that.
 - If the old disk is readable, ask it, while it is still mounted at `/mnt/old`:
@@ -163,7 +178,7 @@ there only if its service or folder existed: see `## Skipped` and `## Volume cop
 Download again, or lost (and everything after the time of the run):
 
 - **Models** (`/data/models`, except ComfyUI LoRAs): download again (step 10). Models you merged, converted or trained yourself are lost. Which model each slot link pointed to is not recorded (only `vllm-models.tar.gz` holds the links).
-- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoints not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
+- **Lost:** `/data/datasets` unless a run has `datasets.tar.gz`; checkpoint files not changed in the 7 days before the run, and MinIO bucket `models` (`sync-checkpoints.sh`); `/data/outputs`, `/data/documents`, `/data/audio`, `/data/unsloth` (InvokeAI's gallery and Label Studio tasks will list files that are not there); `/data/openhands/workspace` and `/data/openhands/overseer`; Prometheus history unless `prometheus.tar.gz` is there; logs; Dify's Redis; alert password files (`ALERT_*_FILE` in `docker/.env`) outside `/data/loadout-manager`; changes in the checkout outside `configs/`.
 - **Made or set up again:** MinIO buckets `models` and `backups` (empty), Docker images, the built UI, `/etc` (network, firewall, sudoers, systemd units), your home folder, SSH keys.
 
 ## 2. The new machine
@@ -508,9 +523,13 @@ C=${SRC:?}/recent-checkpoints.tar.gz
 [ ! -f "$C" ] || if tar tzf "$C" | grep -qv '^data/checkpoints/'; then
   echo "STOP: paths outside data/checkpoints in $C"
 else
-  tar xpPzf "$C" -C /     # P: also when /data/checkpoints is a symlink
+  # P: also when /data/checkpoints is a symlink. A folder in it that is one stays one
+  tar --keep-directory-symlink -xpPzf "$C" -C /
 fi
 ```
+
+`Cannot create symlink ... File exists`: a folder with files is there now, where the run has a link.
+Everything else was unpacked, and nothing in that folder was changed.
 
 Set aside four things before anything starts: the old active loadout and schedule (else the GPUs
 start before the models are there), alert messages that were still to be sent (out of date by now),
@@ -534,29 +553,37 @@ ls /data/loadout-manager /data/authentik
 
 ### Owners after unpacking
 
-Two things do not come back as they were. Repair them only if a service says it may not read or
-write a file.
-
-- **Links** in restored volumes and folders belong to `root`. This gives them the owner recorded
-  in the archive. Name the archive and the folder it went into:
+- **Links** in restored volumes and folders belong to `root`: the `tar` of the `alpine` image does
+  not restore a link's owner. That owner does not decide who may read or write through a link; the
+  file it leads to and the folders do, and theirs come back. It counts only for a link in a sticky
+  folder (mode `drwxrwxrwt`, like `/tmp`), where the kernel lets only certain users follow, rename
+  or remove it, and for a program that checks owners itself. So there is normally nothing to
+  repair. If a service does complain about a link, this gives every link of one archive the owner
+  recorded in it. Name the archive and the folder it went into:
 
 ```bash
 # root shell
 . /root/restore-env.sh
 fix_links() { # <archive name without .tar.gz> <folder>
   tar --numeric-owner --quoting-style=literal -tvzf "${SRC:?}/$1.tar.gz" |
-    sed -nE 's|^l[^ ]+ ([0-9]+)/([0-9]+) .* [0-9]{2}:[0-9]{2} (\./)?(.*) -> .*|\1:\2 \4|p' |
-    while read -r owner path; do chown -h "$owner" "${2:?}/$path" && echo "$owner $2/$path"; done
+    sed -nE 's|^l[^ ]+ ([0-9]+)/([0-9]+) [^:]*:[0-9]{2} (\./)?(.*) -> .*|\1:\2 \4|p' |
+    while read -r owner path; do
+      [ -L "${2:?}/$path" ] || { echo "not a link, left alone: $2/$path"; continue; }
+      chown -h "$owner" "$2/$path" && echo "$owner $2/$path"
+    done
 }
 fix_links n8n /data/n8n
 fix_links open-webui "$(docker volume inspect -f '{{.Mountpoint}}' ai-webui_open-webui-data)"
 ```
 
-It prints one line for each link it changed, and nothing for an archive without links.
+It prints one line for each link it changed, and nothing for an archive without links. A link with
+a line break in its name is not handled.
 
-- **Checkpoint folders** that did not exist yet were made by the unpacking and belong to `root`.
-  The archive holds files only, so links and empty folders under `/data/checkpoints` are not
-  restored, and it cannot say who owned a folder. List the `root` folders:
+- **Checkpoint folders**, links and empty folders come back with their owners and modes. A link
+  there points where it did; an older checkpoint that it leads to is not in the run. An archive
+  made by an older `backup.sh` (its `MANIFEST.txt` says
+  nothing about empty folders) holds files only: links and empty folders are not restored, and the
+  folders the unpacking made belong to `root`. List those:
 
 ```bash
 # as you
@@ -862,7 +889,7 @@ cd /data/restore/YYYYMMDD-HHMMSS
 m=MANIFEST.txt
 test -r "$m" && {
   grep -q 'run these five' "$m"                                   || echo "DO NOT USE: volume commands"
-  grep -qF 'if [ "$(docker exec <container> psql' "$m"            || echo "DO NOT USE: database command"
+  grep -q 'from pg_database where datallowconn' "$m"              || echo "DO NOT USE: database command"
   grep -q 'openhands-state is the exception' "$m"                 || echo "DO NOT USE: openhands-state as <dir>"
   grep -q 'extract the archive into the PARENT' "$m"              || echo "DO NOT USE: 'To restore a directory'"
   grep -qF '<dir>.before-restore' "$m"                            || echo "DO NOT USE: directory command without moving aside"
@@ -876,7 +903,7 @@ wrong with its commands. For each `DO NOT USE`:
 | Line | What goes wrong | Use instead |
 |---|---|---|
 | volume commands (`docker volume create`, then `tar`) | Unpacks over a volume that has data: old and new files stay mixed | New machine: [step 6](#6-docker-volumes). Working machine: [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption) |
-| database command (`gunzip ... \| docker exec ... psql`, no `if`) | Over a database that has data, rows are doubled and no error is shown | New machine: [step 8](#8-databases). Working machine: [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) |
+| database command (`gunzip ... \| docker exec ... psql`, with no `if`, or with an `if` that looks at one database only) | Over a database that has data (with the `if`: another database of the same server), rows are doubled and no error is shown | New machine: [step 8](#8-databases). Working machine: [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) |
 | directory command (`/data/<dir>`, no `mv` line) | Unpacks over the folder: old and new files stay mixed | Move the folder aside first, or `restore_dir <name> /data/<name>` ([step 6](#6-docker-volumes) defines it) |
 | `openhands-state` listed as a `<dir>` | Makes a new folder `/data/openhands-state`; the real one, `/data/openhands/state`, is not touched | `restore_dir openhands-state /data/openhands/state` (step 6 defines it, step 7 uses it) |
 | `To restore a directory` with `<target-directory>` | The archive holds the folder itself. Unpacked into that folder, the files end up one level too deep | Unpack into the **parent**, listed below. Checkpoints: the block in [step 7](#7-folders-under-data) |

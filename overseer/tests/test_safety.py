@@ -5,7 +5,6 @@ import asyncio
 import difflib
 import logging
 import random
-import time
 from pathlib import Path
 
 import httpx
@@ -18,6 +17,7 @@ from overseer.runner import SWAP_KEY, StaleDecision
 from overseer.supervisor import render_review
 
 from conftest import decision, ev, make_config, run_task, state
+from linear_time import SHRINK, assert_linear
 
 WORK = [state(1, "running"), ev(2, "run", args={"command": "python hello.py"}),
         ev(3, "obs:run", extras={"metadata": {"exit_code": 0}}, content="hello")]
@@ -280,10 +280,9 @@ async def test_credentials_are_redacted(text):
 async def test_ordinary_output_is_kept_and_long_output_is_quick():
     text = "3 passed in 0.12s\nREADME.md: usage: cli --verbose\nhttp://localhost:3000/a b@c.d\nkeyboard = 5"
     assert redact(text) == text
-    t0 = time.perf_counter()
-    for blob in ("a" * 200_000, "token" * 20_000, "x_key-" * 20_000, "http://" * 20_000, " --" * 50_000):
-        redact(blob)
-    assert time.perf_counter() - t0 < 5
+    for unit, count in (("a", 200_000), ("token", 20_000), ("x_key-", 20_000), ("http://", 20_000), (" --", 50_000)):
+        # growth, not seconds (linear_time.py): a call under `quick` is not measured further
+        assert_linear(redact, unit * count, unit * (count // SHRINK), repr(unit), quick=1.0)
 
 
 async def test_what_bedrock_and_reviewers_get_is_redacted(harness):

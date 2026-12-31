@@ -92,7 +92,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/lib/wait-helpers.sh": T + "test-phase-leftovers.sh",
     "scripts/lib/webui-admin.sh": T + "test-env-file.sh",
     "scripts/lib/workstation-host.sh": T + "test-env-file.sh",
-    "scripts/migrate-network.sh": T + "test-setup-scripts.sh",
+    "scripts/migrate-network.sh": T + "test-migrate-network.sh",
     "scripts/predeploy-check.sh": T + "test-predeploy-env-keys.sh",
     "scripts/pull-voice-models.sh": T + "test-setup-scripts.sh",
     "scripts/release.sh": T + "test-release.sh",
