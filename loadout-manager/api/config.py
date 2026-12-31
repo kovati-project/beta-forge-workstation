@@ -36,6 +36,9 @@ ALLOWED_VALUES = {
 # The settings that say which Authentik sign-in is an admin's.
 ADMIN_SIGN_IN_SETTINGS = (api_access.ADMIN_GROUP_SETTING, api_access.TRUSTED_PROXIES_SETTING)
 
+# The settings that say which names and browser origins this service accepts.
+NAME_SETTINGS = (api_access.ALLOWED_HOSTS_SETTING, api_access.ALLOWED_ORIGINS_SETTING)
+
 
 class UpdateConfigRequest(BaseModel):
     value: str = Field(max_length=limits.MAX_SETTING_VALUE)
@@ -162,6 +165,19 @@ def _sign_in_refusal(has_admin_key: Optional[bool]) -> str:
             f"sign-in does not count as admin, and {why}.")
 
 
+def _check_reachable(key: str, value: str, request: Request) -> None:
+    """409 for one of NAME_SETTINGS when this page does not stay reachable with
+    ``value``: the request saving it would not be accepted then."""
+    if key not in NAME_SETTINGS:
+        return
+    refused = api_access.refused_address(request, (key, read_back(value)))
+    if refused is not None:
+        raise HTTPException(status_code=409, detail=(
+            "The check that this page stays reachable did not pass: with this value "
+            f"{refused!r}, used by this request, would not be accepted. Keep it in the value, "
+            "or make this change at https://ai.local/loadout/."))
+
+
 @contextlib.contextmanager
 def _admin_can_get_in(key: str, value: str, request: Request) -> Iterator[None]:
     """409, with nothing written, when the check that an admin can still get in
@@ -187,7 +203,9 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
     409 for a change that turns sign-in on (LOADOUT_REQUIRE_AUTH, or
     KOVATI_OS_MODE=appliance) while no admin could get in afterwards. While
     sign-in is on, LOADOUT_ADMIN_GROUP and LOADOUT_TRUSTED_PROXIES get a check
-    that an admin can still get in before saving (409).
+    that an admin can still get in before saving (409). LOADOUT_ALLOWED_HOSTS and
+    LOADOUT_ALLOWED_ORIGINS get a check that this page stays reachable before
+    saving (409).
 
     The value is written to docker/.env, then every affected service that is
     running is recreated and the outcome awaited. If a recreate fails, or a
@@ -221,6 +239,7 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
     # runs; both are refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
+            _check_reachable(key, body.value, request)
             with _admin_can_get_in(key, body.value, request):
                 _write_value(key, body.value)
         except EnvPendingError:

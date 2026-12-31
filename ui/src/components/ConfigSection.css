@@ -105,7 +105,7 @@
   font-weight: 500;
   font-family: 'JetBrains Mono', monospace;
   font-size: var(--fs-2xs);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .config-desc {
@@ -114,9 +114,11 @@
   max-width: 260px;
 }
 
+/* a value can be one long word: a list of addresses, a name */
 .config-value {
   font-family: 'JetBrains Mono', monospace;
   font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
 }
 
 .value-set {
@@ -253,26 +255,10 @@
   color: var(--amber);
 }
 
-/* Phones: columns as wide as their content, not fixed shares that spill into
-   each other. */
-@media (max-width: 600px) {
-  .config-table {
-    table-layout: auto;
-    overflow: visible;
-  }
-
-  .config-table th:nth-child(n) {
-    width: auto;
-  }
-
-  .config-table th,
-  .config-table td {
-    padding-left: 4px;
-    padding-right: 4px;
-  }
-
-  .config-table .config-input {
-    min-width: 96px;
-    width: 96px;
+/* Phones and narrow windows: the rows are stacked (StackedAlerts.css), and a
+   description takes the whole line. */
+@media (max-width: 768px) {
+  .config-desc {
+    max-width: none;
   }
 }

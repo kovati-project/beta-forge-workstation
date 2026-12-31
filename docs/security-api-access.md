@@ -678,6 +678,13 @@ Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
 another DNS name (a tailnet name, a corporate domain), add it there or you will
 see `400 Host ... is not allowed`.
 
+Before saving `LOADOUT_ALLOWED_HOSTS` or `LOADOUT_ALLOWED_ORIGINS`, clearing them
+included, `PATCH /api/config/<key>` (Settings > Configuration) checks that this
+page stays reachable: the `Host` and `Origin` of the request that saves must
+still be accepted with the new value (409, nothing saved). To change either one
+on the host, edit its line in `docker/.env`; it applies at the next request, the
+CORS headers apart (see "When a change takes effect" above).
+
 ## Error responses (#289)
 
 Every error response of the API, whatever its status, has one body:

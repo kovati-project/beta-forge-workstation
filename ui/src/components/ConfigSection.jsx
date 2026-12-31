@@ -11,6 +11,7 @@ import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
 import { busyText, isAdminOnly, noticeKind } from '../utils/apiErrors';
+import './StackedAlerts.css';
 import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
@@ -33,8 +34,10 @@ const SIGN_IN_SETTINGS = {
   },
 };
 
-// With these the API checks that an admin can still get in before saving.
-const ADMIN_SETTINGS = ['LOADOUT_ADMIN_GROUP', 'LOADOUT_TRUSTED_PROXIES'];
+// With these the API checks before saving: that an admin can still get in, or that
+// this page stays reachable.
+const CHECKED_SETTINGS = ['LOADOUT_ADMIN_GROUP', 'LOADOUT_TRUSTED_PROXIES',
+  'LOADOUT_ALLOWED_HOSTS', 'LOADOUT_ALLOWED_ORIGINS'];
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
@@ -146,8 +149,8 @@ export function ConfigSection({ isAppliance }) {
         const text = saidSaved ? err.message
           : mayBeSaved ? `${key} may not have been saved: ${err.message}`
             : `Failed to save ${key}: ${err.message}`;
-        // A refusal about sign-in says what to do first: shown at the field.
-        const atField = (signIn || ADMIN_SETTINGS.includes(key)) && !mayBeSaved;
+        // A refusal of one of these checks says what to do: shown at the field.
+        const atField = (signIn || CHECKED_SETTINGS.includes(key)) && !mayBeSaved;
         setError({ text, mayBeSaved, field: atField ? key : undefined });
         notifyIfGone(text, { kind: saidSaved ? 'error' : noticeKind(err) });
       }
@@ -210,16 +213,16 @@ export function ConfigSection({ isAppliance }) {
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
           <h4 className="config-category-title">{category}</h4>
-          <table className="config-table">
-            <thead>
-              <tr>
-                <th>Key</th>
-                <th>Description</th>
-                <th>Value</th>
-                <th>Action</th>
+          <table className="config-table stacked-alerts" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">Key</th>
+                <th role="columnheader">Description</th>
+                <th role="columnheader">Value</th>
+                <th role="columnheader">Action</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {items.map((entry) => {
                 const isEditing = editing === entry.key;
                 const isSaving = saving === entry.key;
@@ -227,10 +230,10 @@ export function ConfigSection({ isAppliance }) {
                 const problem = isEditing && error?.field === entry.key ? error.text : null;
 
                 return (
-                  <tr key={entry.key} className={isEditing ? 'config-entry editing' : 'config-entry'}>
-                    <td className="config-key">{entry.key}</td>
-                    <td className="config-desc">{entry.description}</td>
-                    <td className="config-value">
+                  <tr key={entry.key} role="row" className={isEditing ? 'config-entry editing' : 'config-entry'}>
+                    <td role="cell" className="config-key stacked-title">{entry.key}</td>
+                    <td role="cell" className="config-desc">{entry.description}</td>
+                    <td role="cell" className="config-value">
                       {isEditing ? (
                         <div className="config-edit-row">
                           {entry.affects?.length > 0 && (
@@ -249,7 +252,11 @@ export function ConfigSection({ isAppliance }) {
                               aria-invalid={problem ? true : undefined}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
+                              onChange={(e) => {
+                                setDraft(e.target.value);
+                                // A refusal at this field was about the value before.
+                                setError((err) => (err?.field === entry.key ? null : err));
+                              }}
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
@@ -291,7 +298,7 @@ export function ConfigSection({ isAppliance }) {
                         </span>
                       )}
                     </td>
-                    <td className="config-actions">
+                    <td role="cell" className="config-actions">
                       {isEditing ? (
                         <>
                           <BusyButton
