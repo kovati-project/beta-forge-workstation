@@ -129,7 +129,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | Script | Purpose |
 | ------ | ------- |
 | `pull-voice-models.sh` | Optional, before phase 12: download the Whisper model and Piper voices ahead of first use (names from `docker/.env`; uses sudo). If `/data/models/piper` is a link, uid 911 (Piper's user) has to be able to write to the folder it leads to: start Piper once (`deploy-phase12.sh`) or give the folder to that user. Started with `sudo`, the Whisper download runs as the user who called it; as root without `sudo` the Whisper model is left out (Whisper downloads it on first use) |
-| `migrate-network.sh` | Move containers still on the `docker_default` network to `ai-workstation`; `--check` only reports |
+| `migrate-network.sh` | Move this project's containers (stopped ones too) still on the `docker_default` network to `ai-workstation`, with their aliases; others are named and left; says when `docker_default` has to stay, and names containers that cannot start without it; `--check` only reports |
 
 ---
 

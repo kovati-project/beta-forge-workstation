@@ -103,8 +103,14 @@ mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm" "$WORK/run-
 sed "s#/data/models/vllm#$WORK/data/models/vllm#g" "$ROOT/scripts/deploy-all.sh" > "$REPO/scripts/deploy-all.sh"
 cp "$ROOT"/scripts/lib/{workstation-host,env-file,phase-warnings,optional-services}.sh "$REPO/scripts/lib/"
 : > "$REPO/docker/.env"
-# docker: the daemon answers, the network is there, nothing is on docker_default
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/run-bin/docker"
+# docker: the daemon answers, the network is there. STUB_STOPPED: a stopped container is on
+# docker_default (`ps -a` lists it, `network inspect` does not). STUB_NO_PS: `ps` fails.
+cat > "$WORK/run-bin/docker" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = ps ] || exit 0
+[ -z "${STUB_NO_PS:-}" ] || exit 1
+[ -z "${STUB_STOPPED:-}" ] || case "$*" in "ps -aq --filter network=docker_default") echo 0123456789ab ;; esac
+EOF
 printf '#!/usr/bin/env bash\n[ "$1" = -n ] && exit 0\nexec "$@"\n' > "$WORK/run-bin/sudo"
 chmod +x "$WORK/run-bin"/*
 
@@ -158,6 +164,20 @@ printf '#!/usr/bin/env bash\nexit 7\n' > "$(phase_script 5)"
 deploy --from 3 --to 6 --keep-going
 expect_run "a missing script and a failed phase: exit 1" 1 "3 6" 'Failed: Phase 5'
 expect_run "...and both are reported" 1 "3 6" 'Not deployed, deploy script missing: phase 4\.'
+
+# containers left on docker_default: deploy-all.sh runs migrate-network.sh (stand-in)
+printf '#!/usr/bin/env bash\necho m >> "%s/ran"\n' "$WORK" > "$REPO/scripts/migrate-network.sh"
+fresh
+deploy --phase 3
+expect_run "nothing on docker_default: no migration" 0 "3" 'All phases completed successfully'
+STUB_STOPPED=1 deploy --phase 3
+expect_run "a stopped container on docker_default: it is migrated" 0 "m 3" 'on docker_default detected'
+printf '#!/usr/bin/env bash\necho m >> "%s/ran"\nexit 1\n' "$WORK" > "$REPO/scripts/migrate-network.sh"
+STUB_STOPPED=1 deploy --phase 3
+expect_run "the migration fails: said, and the run goes on" 0 "m 3" 'did not finish everything: see above'
+if grep -q 'again later' <<<"$OUT"; then fail "...without advice to run it again"; else pass "...without advice to run it again"; fi
+STUB_NO_PS=1 deploy --phase 3
+expect_run "the containers cannot be listed: said, and the run goes on" 0 "3" 'Could not look for containers on docker_default'
 
 # --validate: each validate script records v<phase>
 fresh

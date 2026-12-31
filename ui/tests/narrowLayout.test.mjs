@@ -141,6 +141,18 @@ test('nothing is cut off or runs out of its box just above the phone widths', ()
   }
 });
 
+test('a long key or value wraps in the configuration table at any width', () => {
+  for (const size of ['390', '700', '769', '1280x800']) {
+    for (const part of ['.config-key', '.config-value']) {
+      const css = style('components/ConfigSection.css', part, size);
+      assert.deepEqual([css['overflow-wrap'], css['white-space']], ['anywhere', undefined], `${part} at ${size}`);
+    }
+  }
+  for (const size of ['390', '768x1024']) {
+    assert.equal(style('components/ConfigSection.css', '.config-desc', size)['max-width'], 'none', size);
+  }
+});
+
 // Five columns in 260 to 700 px: what did not fit was off to the side, one row
 // several lines high for each long value.
 test('an alert is stacked, not a table row, on phones and narrow windows', () => {

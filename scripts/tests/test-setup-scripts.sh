@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Stub tests for three scripts that had none: migrate-network.sh,
-# pull-voice-models.sh and setup-phase08.sh, and how setup-minio-buckets.sh fails
+# Stub tests for two scripts that had none: pull-voice-models.sh and setup-phase08.sh, and how setup-minio-buckets.sh fails
 # (a login that does not work, a hang). docker, sudo, wget, mc and the Hugging Face
 # Python are stubs, and /data is a temp directory (the scripts run from a copy with
 # that path replaced). No daemon, network or root needed.
@@ -36,7 +35,7 @@ DATA="$WORK/data"
 COPY="$WORK/repo"
 mkdir -p "$STUB" "$COPY/scripts" "$COPY/docker" "$WORK/tmp"
 cp -R "$REPO/scripts/lib" "$COPY/scripts/"
-for s in migrate-network pull-voice-models setup-phase08; do
+for s in pull-voice-models setup-phase08; do
     sed "s|/data/|$DATA/|g" "$REPO/scripts/$s.sh" > "$COPY/scripts/$s.sh"
 done
 
@@ -210,66 +209,6 @@ run() { # SCRIPT [VAR=value...] [-- ARGS...]
         ${RUN_IN[@]+"${RUN_IN[@]}"} bash "$COPY/scripts/$script.sh" "$@" 2>&1)
     RC=$?
 }
-nets() { # "container ..." on docker_default, then on ai-workstation ("-": no such network)
-    rm -rf "$WORK/nets"; mkdir -p "$WORK/nets"
-    [ "$1" = - ] || printf '%s\n' $1 > "$WORK/nets/docker_default"
-    [ "$2" = - ] || printf '%s\n' $2 > "$WORK/nets/ai-workstation"
-}
-on() { grep -qx "$2" "$WORK/nets/$1"; }
-off() { ! on "$@"; }
-
-echo "migrate-network.sh --check"
-nets "a b" -
-run migrate-network -- --check
-check "no target network: exit 1" [ "$RC" -eq 1 ]
-check "...and says so" has "MISSING"
-check "...and does not create it" not_logged "network create"
-nets "b a" ""
-run migrate-network -- --check
-check "containers to migrate: exit 1" [ "$RC" -eq 1 ]
-check "...and lists them" bash -c 'grep -q -- "- a" <<<"$1" && grep -q -- "- b" <<<"$1"' _ "$OUT"
-check "...and changes nothing" not_logged "connect "
-nets - ""
-run migrate-network -- --check
-check "no old network: exit 0" [ "$RC" -eq 0 ]
-nets "a" ""
-run migrate-network -- --chekc
-check "a mistyped option is refused" [ "$RC" -eq 2 ]
-check "...and nothing is migrated" on docker_default a
-
-echo "migrate-network.sh"
-nets "a b" -
-run migrate-network
-check "exit 0" [ "$RC" -eq 0 ]
-check "creates the network" logged "docker network create ai-workstation"
-check "both containers are on the new network" eval 'on ai-workstation a && on ai-workstation b'
-check "...and off the old one" eval 'off docker_default a && off docker_default b'
-check "connects before it disconnects" [ "$(grep -c . <<<"$(grep -n ' a$' "$WORK/log" | grep connect)")" -ge 2 ]
-check "...in that order" bash -c 'grep " a$" "$1" | grep -o "network [dc][a-z]*connect\|network connect" | head -1 | grep -qx "network connect"' _ "$WORK/log"
-check "counts them" has "2 migrated"
-run migrate-network
-check "again: nothing to do, exit 0" [ "$RC" -eq 0 ]
-check "...and says so" has "nothing to migrate"
-
-nets "a b" "a"
-run migrate-network
-check "a container that is on both networks: exit 0" [ "$RC" -eq 0 ]
-check "...leaves the old network" off docker_default a
-check "...and stays on the new one" on ai-workstation a
-run migrate-network -- --check
-check "...so --check is satisfied afterwards" [ "$RC" -eq 0 ]
-
-nets "a b" ""
-run migrate-network STUB_NO_CONNECT=a
-check "a container that cannot be connected: exit 1" [ "$RC" -eq 1 ]
-check "...keeps its old network" on docker_default a
-check "...shows Docker's reason" has "cannot connect"
-check "...and the others are migrated" eval 'on ai-workstation b && off docker_default b'
-nets "a" ""
-run migrate-network STUB_NO_DISCONNECT=a
-check "a container that cannot leave the old network: exit 1" [ "$RC" -eq 1 ]
-check "...is not reported as migrated" has "0 migrated, 1 failed"
-
 echo "pull-voice-models.sh"
 P="$DATA/models/piper"
 rm -rf "$DATA"

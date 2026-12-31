@@ -301,10 +301,15 @@ def _unknown(key: str) -> bool:
     return key not in os.environ and env_file_settings() is None
 
 
-def _setting(key: str, default: str) -> str:
+def _setting(key: str, default: str, saving: Optional[Tuple[str, str]] = None) -> str:
+    """``saving``: a (setting, value as it will be read) about to be written to
+    docker/.env; the answer is then for the file with it."""
     value = os.environ.get(key)
     if value is None:
-        value = (env_file_settings() or {}).get(key)
+        if saving and saving[0] == key:
+            value = saving[1]
+        else:
+            value = (env_file_settings() or {}).get(key)
     # read_env and compose have already removed the quotes (#408); stripping
     # them again would eat a quote that is part of the value (#429).
     value = (value or "").strip()
@@ -492,7 +497,10 @@ def _hostname_of(value: str) -> str:
     """Lower-case hostname from a Host header or origin: no port, brackets or trailing dot."""
     value = value.strip().lower()
     if "://" in value:
-        value = urlsplit(value).netloc
+        try:
+            value = urlsplit(value).netloc
+        except ValueError:          # "http://[x": names no host
+            return ""
     if value.startswith("["):                       # [::1]:8800
         return value[1:].split("]", 1)[0]
     if value.count(":") == 1:                       # name:8800, 10.0.0.2:8800
@@ -500,16 +508,17 @@ def _hostname_of(value: str) -> str:
     return value.rstrip(".")
 
 
-def allowed_hosts() -> List[str]:
+def allowed_hosts(saving: Optional[Tuple[str, str]] = None) -> List[str]:
     """Host names (and ``*.suffix`` patterns) accepted besides the built-in rules.
 
     WORKSTATION_HOST, ai.local, localhost, the hosts of LOADOUT_ALLOWED_ORIGINS
     and LOADOUT_ALLOWED_HOSTS (comma-separated; ``*.example.com`` or
     ``.example.com`` matches subdomains)."""
     names = [_setting(WORKSTATION_HOST_SETTING, ""), *DEFAULT_ORIGIN_HOSTS]
-    names += [_hostname_of(o) for o in _setting(ALLOWED_ORIGINS_SETTING, "").split(",") if o.strip()]
+    names += [_hostname_of(o) for o in _setting(ALLOWED_ORIGINS_SETTING, "", saving).split(",")
+              if o.strip()]
     result = [_hostname_of(n) for n in names if n.strip()]
-    for pattern in _setting(ALLOWED_HOSTS_SETTING, "").split(","):
+    for pattern in _setting(ALLOWED_HOSTS_SETTING, "", saving).split(","):
         pattern = pattern.strip().lower()
         if pattern.startswith(("*.", ".")):
             result.append("*." + pattern.lstrip("*."))
@@ -518,7 +527,7 @@ def allowed_hosts() -> List[str]:
     return list(dict.fromkeys(n for n in result if n))
 
 
-def host_allowed(host_header: str) -> bool:
+def host_allowed(host_header: str, saving: Optional[Tuple[str, str]] = None) -> bool:
     """Whether a request's Host header names this machine rather than an attacker.
 
     DNS rebinding needs a hostname the attacker's DNS answers for, so the rule
@@ -526,10 +535,11 @@ def host_allowed(host_header: str) -> bool:
     has one), a name with no dot (``localhost``, the Docker service name
     ``loadout-manager`` that Prometheus and Caddy use; a public site always has
     a dot), ``*.local`` (mDNS; cannot be registered in public DNS), or a name
-    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser."""
+    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser; a
+    header that names no host is refused."""
     name = _hostname_of(host_header or "")
     if not name:
-        return True
+        return not (host_header or "").strip()
     try:
         ipaddress.ip_address(name)
         return True
@@ -537,7 +547,7 @@ def host_allowed(host_header: str) -> bool:
         pass
     if "." not in name or name.endswith(DEFAULT_HOST_SUFFIXES):
         return True
-    for allowed in allowed_hosts():
+    for allowed in allowed_hosts(saving):
         if allowed.startswith("*."):
             if name.endswith(allowed[1:]):
                 return True
@@ -559,7 +569,7 @@ def check_host(request: HTTPConnection) -> Optional[JSONResponse]:
 
 # ── Origin / CSRF (FR-03) ────────────────────────────────────────────────────
 
-def allowed_origins() -> List[str]:
+def allowed_origins(saving: Optional[Tuple[str, str]] = None) -> List[str]:
     """Origins allowed to make state-changing browser requests (and CORS).
 
     http/https for WORKSTATION_HOST, ai.local, localhost and 127.0.0.1, on the
@@ -574,14 +584,15 @@ def allowed_origins() -> List[str]:
         host = f"[{host}]" if ":" in host and not host.startswith("[") else host
         for scheme in ("http", "https"):
             origins += [f"{scheme}://{host}", f"{scheme}://{host}:{LOADOUT_PORT}"]
-    for extra in _setting(ALLOWED_ORIGINS_SETTING, "").split(","):
+    for extra in _setting(ALLOWED_ORIGINS_SETTING, "", saving).split(","):
         extra = extra.strip().rstrip("/").lower()
         if extra and extra != "*":
             origins.append(extra)
     return list(dict.fromkeys(origins))
 
 
-def origin_allowed(origin: str, host_header: str = "") -> bool:
+def origin_allowed(origin: str, host_header: str = "",
+                   saving: Optional[Tuple[str, str]] = None) -> bool:
     """Whether an Origin header value may drive this API.
 
     Besides the configured list, an origin whose host is an IP literal and
@@ -591,9 +602,12 @@ def origin_allowed(origin: str, host_header: str = "") -> bool:
     has a hostname origin, never an IP literal. "null" (sandboxed frames) and
     opaque origins never match."""
     origin = origin.strip().rstrip("/").lower()
-    if origin in allowed_origins():
+    if origin in allowed_origins(saving):
         return True
-    parts = urlsplit(origin)
+    try:
+        parts = urlsplit(origin)
+    except ValueError:              # "http://[x": no address
+        return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
     try:
@@ -626,6 +640,16 @@ def check_csrf(request: HTTPConnection) -> Optional[JSONResponse]:
     if browser_like and not (request.headers.get(CSRF_HEADER) or _presented_key(request)):
         return error_response(403, "Missing X-Requested-With header (required on browser writes).")
     return None
+
+
+def refused_address(request: HTTPConnection, saving: Tuple[str, str]) -> Optional[str]:
+    """The Origin or Host of ``request`` that check_csrf or check_host would not
+    accept with ``saving`` (see _setting) written, else None."""
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin")
+    if origin is not None and not origin_allowed(origin, host, saving):
+        return origin
+    return None if host_allowed(host, saving) else host
 
 
 # ── Alertmanager webhook secret ──────────────────────────────────────────────
@@ -714,17 +738,12 @@ def signs_in_as_admin(request: HTTPConnection, saving: Optional[Tuple[str, str]]
     """Whether Authentik says, through the trusted proxy, that this caller is an
     admin, so that sign-in lets them in without an API key.
 
-    ``saving``: a (setting, value as it will be read) about to be written to
-    docker/.env; the answer is then for the settings with it."""
-    def setting(key: str, default: str) -> str:
-        if saving and saving[0] == key and key not in os.environ:
-            return saving[1].strip() or default
-        return _setting(key, default)
-
+    ``saving``: the answer for a value about to be written (see _setting)."""
     if not request.headers.get(IDENTITY_HEADER, "").strip():
         return False
-    proxies = _networks(setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies()))
-    return _in_admin_group(request, setting(ADMIN_GROUP_SETTING, DEFAULT_ADMIN_GROUP), proxies)
+    proxies = _networks(_setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies(), saving))
+    return _in_admin_group(request, _setting(ADMIN_GROUP_SETTING, DEFAULT_ADMIN_GROUP, saving),
+                           proxies)
 
 
 def unauthorized() -> JSONResponse:
