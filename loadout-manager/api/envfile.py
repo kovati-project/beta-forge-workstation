@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -145,6 +146,28 @@ def literal(value: str) -> str:
 def read_back(value: str) -> str:
     """What read_env() gives for a key written as ``literal(value)``."""
     return _pair(f"KEY={literal(value)}")[1]
+
+
+def control_character(value: str) -> Optional[str]:
+    """The kind of control character ``value`` holds, in words, or None. A tab is
+    not counted: compose and the host scripts keep it."""
+    for char in value:
+        if char != "\t" and unicodedata.category(char) == "Cc":
+            if char in "\r\n":
+                return "a line break"
+            return {"\0": "a NUL character", "\x1b": "an escape character"}.get(
+                char, f"a control character (U+{ord(char):04X})")
+    return None
+
+
+def escapes_control_character(value: str) -> bool:
+    """Whether compose reads a control character in ``literal(value)`` that is not
+    in ``value`` itself: a backslash escape between double quotes."""
+    if control_character(read_back(value)):
+        return True
+    # the escapes compose resolves and read_env() keeps as written
+    quoted = _QUOTED['"'].match(literal(value).lstrip(_GAP_CHARS))
+    return bool(quoted) and bool(_UNREAD_ESCAPES.intersection(re.findall(r"\\(.)", quoted[1], re.S)))
 
 
 def _key_pattern(key: str) -> "re.Pattern[str]":

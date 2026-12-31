@@ -10,6 +10,7 @@ answers, or which fields its traces carry.
 import asyncio
 import gzip
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -139,6 +140,105 @@ def test_auth_status_gives_up_on_an_answer_that_does_not_end(lm, monkeypatch):
     body, _ = auth_status(lm, monkeypatch, lambda request: httpx.Response(200, content=trickle()))
 
     assert body["running"] is False and "did not answer" in body["reason"]
+
+
+# ── one shared reading of Authentik ──────────────────────────────────────────
+
+@pytest.fixture
+def probe(lm, monkeypatch):
+    """api/authentik_probe with Authentik played by ``probe.answer``: the URLs asked, the
+    clients made and their verify=."""
+    from api import authentik_probe
+    p = SimpleNamespace(module=authentik_probe, asked=[], clients=[], verify=[], answer=None)
+
+    async def handler(request):
+        p.asked.append(str(request.url))
+        return await p.answer(request)
+
+    def factory(**kw):
+        p.verify.append(kw.get("verify"))
+        p.clients.append(REAL_CLIENT(transport=httpx.MockTransport(handler), **kw))
+        return p.clients[-1]
+    monkeypatch.setattr(authentik_probe.httpx, "AsyncClient", factory)
+    return p
+
+
+def after(seconds, status=200):
+    async def answer(request):
+        await asyncio.sleep(seconds)
+        return httpx.Response(status, json=CONFIG)
+    return answer
+
+
+@pytest.mark.parametrize("status, running", [(200, True), (500, False)])
+def test_calls_at_the_same_time_share_one_reading_of_authentik(probe, status, running):
+    from api import auth
+    probe.answer = after(0.2, status)
+
+    async def run():
+        calls = [asyncio.ensure_future(auth.get_auth_status()) for _ in range(50)]
+        await asyncio.sleep(0.05)
+        calls[0].cancel()                           # the one that started it leaves
+        return await asyncio.gather(*calls[1:])
+    answers = asyncio.run(run())
+
+    assert len(probe.asked) == 1
+    assert len(answers) == 49 and all(a == answers[0] for a in answers)
+    assert answers[0]["running"] is running
+    assert [c.is_closed for c in probe.clients] == [True]
+
+
+def test_a_reading_of_authentik_that_has_ended_is_not_handed_out_again(probe):
+    """Up, down and up again: each call asks, and says what it finds."""
+    async def refuse(request):
+        raise httpx.ConnectError("refused")
+
+    async def run():
+        reasons = []
+        for answer in (after(0), refuse, after(0)):
+            probe.answer = answer
+            reasons.append((await probe.module.check("http://authentik.test"))[0])
+        return reasons
+
+    assert asyncio.run(run()) == [None, probe.module.UNREACHABLE, None]
+    assert len(probe.asked) == 3
+
+
+def test_another_address_does_not_get_the_reading_of_the_first(probe):
+    async def by_host(request):
+        await asyncio.sleep(0.05)
+        return httpx.Response(200 if request.url.host == "one.test" else 500, json=CONFIG)
+    probe.answer = by_host
+
+    async def run():
+        return await asyncio.gather(probe.module.check("http://one.test"),
+                                    probe.module.check("http://two.test"))
+    first, second = asyncio.run(run())
+
+    assert first == (None, 200) and second[1] == 500
+    assert len(probe.asked) == 2
+
+
+def test_a_reading_of_authentik_on_another_event_loop_is_not_awaited(probe):
+    probe.answer = after(0.05)
+    url = "http://authentik.test"
+    other = asyncio.new_event_loop()
+    try:
+        left = other.create_task(probe.module.check(url))
+        other.run_until_complete(asyncio.sleep(0.01))       # under way; the loop then stands still
+        assert asyncio.run(probe.module.check(url)) == (None, 200)
+        assert other.run_until_complete(left) == (None, 200)
+    finally:
+        other.close()
+
+
+def test_the_reading_of_authentik_uses_the_shared_ssl_context(probe):
+    from api import upstream
+    probe.answer = after(0)
+
+    asyncio.run(probe.module.check("https://authentik.test"))
+
+    assert probe.verify == [upstream.SSL_CONTEXT]
 
 
 def test_a_date_range_is_sent_to_langfuse_as_timestamps(api, lf):

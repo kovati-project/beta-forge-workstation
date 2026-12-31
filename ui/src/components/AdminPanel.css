@@ -634,6 +634,13 @@
   grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 2fr) minmax(0, 1.5fr) minmax(0, 1.5fr) 6rem;
 }
 
+/* Why a revoke was refused, under its row. */
+::where(.admin-container) .keys-table .key-error {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: var(--fs-base);
+}
+
 .col-access {
   font-size: var(--fs-base);
   white-space: nowrap;

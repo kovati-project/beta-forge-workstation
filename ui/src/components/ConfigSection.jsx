@@ -52,6 +52,7 @@ export function ConfigSection({ isAppliance }) {
   const problemId = useId();
   const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
+  const [note, setNote] = useState(null);  // { key, text }: saved, but not as typed
 
   // On mount, on Refresh and after a save; a late or superseded answer is
   // dropped (#287).
@@ -82,6 +83,7 @@ export function ConfigSection({ isAppliance }) {
     setEditing(entry.key);
     setDraft(entry.sensitive ? '' : entry.current_value);
     setShowValue(false);
+    setNote(null);
     dropRefusal();
   }
 
@@ -129,7 +131,11 @@ export function ConfigSection({ isAppliance }) {
     setBusy(null);
     try {
       // An entry without `affects` may recreate services: not limited (updateConfig).
-      await updateConfig(key, draft, { affects: entry.affects });
+      const result = await updateConfig(key, draft, { affects: entry.affects });
+      if (result?.note) {
+        setNote({ key, text: result.note });
+        notifyIfGone(result.note, { kind: 'warning' });
+      }
       setSaved(key);
       // Not the "Saved" of a row saved since.
       setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
@@ -291,11 +297,16 @@ export function ConfigSection({ isAppliance }) {
                           )}
                         </div>
                       ) : (
-                        <span className={entry.value_set ? 'value-set' : 'value-unset'}>
-                          {entry.sensitive
-                            ? (entry.value_set ? '••••••' : 'not set')
-                            : (entry.current_value || 'not set')}
-                        </span>
+                        <>
+                          <span className={entry.value_set ? 'value-set' : 'value-unset'}>
+                            {entry.sensitive
+                              ? (entry.value_set ? '••••••' : 'not set')
+                              : (entry.current_value || 'not set')}
+                          </span>
+                          {note?.key === entry.key && (
+                            <LiveStatus className="literal-notice">{note.text}</LiveStatus>
+                          )}
+                        </>
                       )}
                     </td>
                     <td role="cell" className="config-actions">

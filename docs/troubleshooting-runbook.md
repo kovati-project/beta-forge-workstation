@@ -661,6 +661,10 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
+If a deploy script sent you here because a new container would not use an old one's volume: `V` is
+the new volume, and the run to restore is the one you made before removing the old container, not
+the last good run of step 3, which may hold the new, empty volume.
+
 **Fix (if corrupted):** restore it from a backup (onto a new machine:
 [Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
 
@@ -739,14 +743,14 @@ again first.
 ```bash
 # as you. RUN = the folder name of the run
 RUN=<run>
-V=ai-storage_postgres-data; DUMP=postgres-dump; C=postgres; U=admin; DB=langfuse; F=docker/compose.storage.yml
+V=ai-storage_postgres-data; DUMP=postgres-dump; C=postgres; U=admin; F=docker/compose.storage.yml
 ```
 
 For Dify, instead:
 
 ```bash
 RUN=<run>
-V=ai-agentic_dify-db-data; DUMP=dify-db-dump; C=dify-db; U=dify; DB=dify; F=docker/compose.agentic.yml
+V=ai-agentic_dify-db-data; DUMP=dify-db-dump; C=dify-db; U=dify; F=docker/compose.agentic.yml
 ```
 
 **2. Check the dump.** Go on only if it prints `database cluster dump complete`:
@@ -814,31 +818,32 @@ if [ "$C" = postgres ]; then chmod 600 configs/postgres/init.sql; fi
 It ends with `accepting connections`. If it goes on for minutes: Ctrl-C, then `docker logs "$C"`,
 and for the shared postgres `chmod 600 configs/postgres/init.sql`.
 
-**6. Load the dump.** It loads only a complete dump, into a database that is empty or not there
-yet:
+**6. Load the dump.** A dump loads into every database it holds. So the block loads only a complete
+dump, and only while no database of that server has tables; a database that is not there yet is
+created by the load:
 
 ```bash
 # as you
-q() { docker exec "${C:?}" psql -U "${U:?}" -d "$1" -Atc "$2"; }
+busy=
 if ! sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep -q 'database cluster dump complete'
 then
   echo "STOP: no complete dump for this RUN. Nothing was loaded"
-else
-  have=$(q postgres "select count(*) from pg_database where datname='${DB:?}'")
-  if [ "$have" = 0 ] ||
-     { [ "$have" = 1 ] && [ "$(q "$DB" "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")" = 0 ]; }
+elif dbs=$(docker exec "${C:?}" psql -U "${U:?}" -d postgres -Atc "select datname from pg_database where datallowconn order by datname") &&
+  [ -n "$dbs" ] &&
+  busy=$(printf '%s\n' "$dbs" | while IFS= read -r db; do
+    [ "$(docker exec -e PGDATABASE="$db" "$C" psql -U "$U" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")" = 0 ] || printf ' %s' "$db"
+  done) && [ -z "$busy" ]
+then
+  if ( umask 077; sudo gunzip -c "/data/backups/$RUN/$DUMP.sql.gz" |
+         docker exec -i "$C" psql -U "$U" -d postgres > ~/"$DUMP".log 2>&1 )
   then
-    if ( umask 077; sudo gunzip -c "/data/backups/$RUN/$DUMP.sql.gz" |
-           docker exec -i "$C" psql -U "$U" -d postgres > ~/"$DUMP".log 2>&1 )
-    then
-      echo loaded
-      grep -E '(ERROR|FATAL|PANIC):|invalid command' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
-    else
-      echo "STOP: psql failed, see ~/$DUMP.log"
-    fi
+    echo loaded
+    grep -E '(ERROR|FATAL|PANIC):|invalid command' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
   else
-    echo "STOP: database $DB has tables already, or $C does not answer. Nothing was loaded"
+    echo "STOP: psql failed, see ~/$DUMP.log"
   fi
+else
+  echo "STOP: nothing was loaded. $C cannot be asked, or has databases with tables, or that cannot be read${busy:+:$busy}"
 fi
 ```
 
@@ -995,9 +1000,8 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    - **Named volumes** (`docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' <name>`):
      back up first (`sudo bash scripts/backup.sh`). The image version may change to the one in
      today's file. The volumes belong to the container's old project: keeping `-p` keeps them.
-     Deploy scripts expect the project named in the compose file: they can remove a stopped
-     container of another project, and what they then create starts with new, empty volumes
-     (the old data stays in the old volume).
+     Deploy scripts expect the project named in the compose file: at a container of another
+     project that has a named volume they stop, and say how to back it up and restore it.
    - **Stopped now, or a model or GPU tool** (inference, training, studio): use
      `up --no-start` in place of `up -d`, so that nothing starts. Run models with a loadout
      switch as usual.

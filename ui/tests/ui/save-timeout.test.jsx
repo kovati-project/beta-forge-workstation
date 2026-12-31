@@ -75,6 +75,8 @@ const advance = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms);
 const reads = (api, path) => api.callsTo(path, 'GET').length;
 const warnings = () => [...document.querySelectorAll('[data-kind="warning"] .notice-text')].map((n) => n.textContent);
 const KEY_TAKEN = (name) => `Key name '${name}' already exists`;
+// A refused create is said in its dialog.
+const refusal = () => dialog('Create New API Key')?.querySelector('[role="alert"]')?.textContent ?? null;
 const keyTakenText = (name) => `${KEY_TAKEN(name)}. The earlier request that got no answer may have created it, `
   + `and then its value cannot be shown again: if the key list has "${name}" with a Created time of that `
   + 'request, revoke it and create a new one.';
@@ -313,7 +315,8 @@ describe('API key dialog', () => {
     const api = createMockApi({ overrides: { 'POST /api/keys/generate': () => error(409, "Key name 'new-laptop' already exists") } });
     await creating(api);
     await settle(api);
-    expect(notices()).toEqual(["Failed to create key: Key name 'new-laptop' already exists"]);
+    expect(refusal()).toBe("Failed to create key: Key name 'new-laptop' already exists");
+    expect(notices()).toEqual([]);
     const before = reads(api, '/api/keys');
     await click(button('Cancel'));
     await settle(api);
@@ -509,7 +512,7 @@ describe('Expose API keys after a save that got no answer', () => {
     const { api } = await pressedOnce({ overrides: { 'POST /api/keys/generate': () => error(409, KEY_TAKEN('ci')) } });
     await type(screen.getByLabelText('Key Name'), 'ci');
     await generate(api);
-    expect(notices()).toContain(`Failed to create key: ${KEY_TAKEN('ci')}`);
+    expect(refusal()).toBe(`Failed to create key: ${KEY_TAKEN('ci')}`);
   });
 
   it('forgets the unanswered create once a later one succeeds', async () => {
@@ -526,7 +529,7 @@ describe('Expose API keys after a save that got no answer', () => {
     await click(button('+ Create New Key'));
     await type(screen.getByLabelText('Key Name'), 'new-laptop');
     await generate(api);
-    expect(notices()).toContain(`Failed to create key: ${KEY_TAKEN('new-laptop')}`);
+    expect(refusal()).toBe(`Failed to create key: ${KEY_TAKEN('new-laptop')}`);
   });
 
   it('calls a list that fails after a good read unavailable again, not out of date', async () => {

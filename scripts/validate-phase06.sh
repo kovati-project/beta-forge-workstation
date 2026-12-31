@@ -78,15 +78,22 @@ docker_ask || check "$DOCKER_WHY" false
 need_tools curl jq || check "$TOOLS_WHY" false
 
 # The manager asks for a key in appliance mode and with LOADOUT_REQUIRE_AUTH. What it
-# refuses for want of one is not looked at, which is no missing profile.
+# refuses for want of one (401, 403), or while it cannot check access (503), is not
+# looked at, which is no missing profile. A route has 503s of its own (/loadouts with
+# an unreadable profiles.yaml): the access check's are known by their text
+# (api/access.py), and any other is that route's failure.
+ACCESS_503='Access settings are unavailable|API keys cannot be checked'
 loadout_load_api_key
 declare -A REFUSED=()
 REFUSED_CODE=""
 if ! tool_missing curl; then
     for path in /status /loadouts /; do
-        code=$(_loadout_curl 10 -s -o /dev/null -w '%{http_code}' "http://localhost:8800$path" 2>/dev/null) || true
+        # the body and the status of one request: a second one may be answered otherwise
+        answer=$(_loadout_curl 10 -s -w '\n%{http_code}' "http://localhost:8800$path" 2>/dev/null) || true
+        code=${answer##*$'\n'}
         [[ "$code" != 000 ]] || break   # no answer: the checks say so, do not wait three times
-        [[ "$code" != 401 && "$code" != 403 ]] || { REFUSED[$path]=$code; REFUSED_CODE=$code; }
+        [[ "$code" == 401 || "$code" == 403 || ( "$code" == 503 && "$answer" =~ $ACCESS_503 ) ]] || continue
+        REFUSED[$path]=$code; REFUSED_CODE=$code
     done
 fi
 # api_check <path> <tools> <description> <command>...: tool_check for a request to <path>.
@@ -99,7 +106,10 @@ api_check() {
         tool_check "$@"
     fi
 }
-if [[ -n "$REFUSED_CODE" ]]; then
+if [[ "$REFUSED_CODE" == 503 ]]; then
+    echo "-  The Loadout Manager cannot check access right now (HTTP 503)."
+    echo "   Next: see what it cannot read with: docker logs loadout-manager (docs/security-api-access.md)"
+elif [[ -n "$REFUSED_CODE" ]]; then
     if [[ -n "${LOADOUT_API_KEY:-}" ]]; then
         why="it does not accept the LOADOUT_API_KEY of the environment or docker/.env"
     elif [[ -f "$REPO_ROOT/docker/.env" && ! -r "$REPO_ROOT/docker/.env" ]]; then
