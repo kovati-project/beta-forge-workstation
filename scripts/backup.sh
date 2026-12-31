@@ -34,7 +34,12 @@
 #                 minio-sync failure does not stop the pruning of old local runs.
 #             1 = at least one backup/verification step failed, or nothing was
 #                 backed up at all
-#             2 = bad usage / missing prerequisite (docker, free disk space)
+#             2 = bad usage / missing prerequisite (docker, free disk space, the data
+#                 disk)
+#
+# Once mark-data-disk.sh has marked the data disk, a DATA_ROOT without that marker
+# (the disk not mounted, or another one) ends the run before anything is made or
+# removed (scripts/lib/data-disk.sh). The marker is in no archive.
 #
 # Environment:
 #   DATA_ROOT            service data root           (default /data)
@@ -110,6 +115,8 @@ BACKUP_DIR="$BACKUP_ROOT/$DATE"
 # shellcheck source=lib/optional-services.sh
 source "$SCRIPT_DIR/lib/optional-services.sh"   # service_disabled (DISABLED_SERVICES, #24)
                                                 # and env_file_pending, from env-file.sh
+# shellcheck source=lib/data-disk.sh
+source "$SCRIPT_DIR/lib/data-disk.sh"           # data_disk_check
 
 # Results, reported in the summary and reflected in the exit code
 FAILED=()
@@ -174,6 +181,8 @@ crash-consistent).
 Writes $BACKUP_ROOT/<YYYYmmdd-HHMMSS>/: one archive per source plus MANIFEST.txt,
 and copies them to the MinIO bucket 'backups' when the minio container exists (its
 mc alias is saved again if it was lost). A copy that cannot be made is a failure.
+After mark-data-disk.sh: no backup, and nothing made or removed, when $DATA_ROOT
+does not hold the data-disk marker.
 Exit: 0 ok, 1 something failed, 2 bad usage or missing prerequisite.
 USAGE
 }
@@ -210,6 +219,16 @@ if ! [[ "$BACKUP_MIN_FREE_GB" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 BACKUP_MIN_FREE_GB=$((10#$BACKUP_MIN_FREE_GB))     # 08 is not octal
+
+# Before anything is made under the storage root: a data disk that is not mounted
+# leaves empty folders, which would be saved as a good backup. A read-only disk can
+# still be read, so that alone does not stop a run.
+if ! data_disk_check "$DATA_ROOT"; then
+    log_error "$DATA_DISK_SAYS"
+    log_error "No backup was made, and no old run was removed."
+    exit 2
+fi
+[ -z "$DATA_DISK_SAYS" ] || log_warn "$DATA_DISK_SAYS"
 
 # Prerequisites. Volume and dataset backups use docker; configs/models are plain tar.
 if [ "$BACKUP_MODE" = "all" ] || [ "$BACKUP_MODE" = "volumes" ] || [ "$BACKUP_MODE" = "datasets" ]; then

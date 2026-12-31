@@ -31,7 +31,7 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Dict, Iterator, Optional, Tuple
+from typing import Callable, Dict, Iterator, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -119,6 +119,15 @@ def _hash(key: str) -> str:
 
 
 _store_cache = FileCache()
+# The keys the store accepted when it was last read, {hash: (name, access)}: what
+# open connections are judged by while the file cannot be read.
+_accepted: Dict[str, Tuple[str, str]] = {}
+
+
+def _remember(store: Dict) -> None:
+    global _accepted
+    _accepted = {meta["hash"]: (name, access_for_scope(meta.get("scope")))
+                 for name, meta in store.items() if meta.get("hash")}
 
 
 def _read_store_file(path: str):
@@ -153,6 +162,18 @@ def _is_entry(name: str, meta) -> bool:
 
 
 def _open_store() -> Dict:
+    """_read_store, noting what it accepts (_accepted). The caller holds _STORE_LOCK."""
+    try:
+        store = _read_store()
+    except _StoreUnreadable as e:
+        if e.bad_entry:
+            _remember(e.usable)
+        raise
+    _remember(store)
+    return store
+
+
+def _read_store() -> Dict:
     """Read the store, upgrading legacy entries. The caller holds _STORE_LOCK.
 
     {} for a missing or empty file (a fresh install). _StoreUnreadable for one
@@ -303,6 +324,19 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
                             logger.warning("Could not record last_used for API key %r: %s", name, e)
                 return name, access_for_scope(meta.get("scope"))
     return None
+
+
+def lookup_for_open_connections() -> Callable[[str], Optional[Tuple[str, str]]]:
+    """lookup_api_key for looking again at connections that are already open. The
+    store is read here, once for however many keys are then asked for; no use is
+    recorded, and while the file cannot be read the answers are as last read."""
+    with _STORE_LOCK:
+        try:
+            _open_store()
+        except _StoreUnreadable as e:
+            _warn_unreadable(e)
+        accepted = _accepted
+    return lambda presented: accepted.get(_hash(presented))
 
 
 def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:

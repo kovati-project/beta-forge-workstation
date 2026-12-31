@@ -108,6 +108,9 @@ check "...in the checkout" line_in "$SVC" "WorkingDirectory=$PROJ"
 check "...once per start" line_in "$SVC" "Type=oneshot"
 check "...after Docker" line_in "$SVC" "After=docker.service"
 check "...and with it" line_in "$SVC" "Requires=docker.service"
+# shellcheck disable=SC2016  # expanded when the check runs
+check "...not before the data disk is mounted" \
+    eval 'sed -n "/^\[Unit\]/,/^\[Service\]/p" "$SVC" | grep -qx "RequiresMountsFor=/data"'
 check "nightly at 03:30 by default" line_in "$TMR" "OnCalendar=*-*-* 03:30:00"
 check "a missed run is caught up" line_in "$TMR" "Persistent=true"
 check "the timer starts that service" line_in "$TMR" "Unit=ai-workstation-backup.service"
