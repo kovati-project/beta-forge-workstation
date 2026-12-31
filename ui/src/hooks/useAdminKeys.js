@@ -17,6 +17,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
   const [keyFormError, setKeyFormError] = useState(null);
   const [keyFormUnsure, setKeyFormUnsure] = useState(false); // shown amber, not red
   const [keyFormBusy, setKeyFormBusy] = useState(false);
+  const [revokeError, setRevokeError] = useState(null); // { name, text }, shown under its row
   const generating = useRef(false); // the busy button does not stop a second submit in the same tick
   // Names whose generate got no answer and has not succeeded since.
   const unsureNames = useRef(new Set());
@@ -81,6 +82,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
     }))) return;
     await deleting.run(`key:${name}`, async () => {
       setError(null);
+      setRevokeError(null);
       try {
         await adminAPI.deleteKey(name);
         setApiKeys(prev => prev.filter(k => k.name !== name));
@@ -90,7 +92,8 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
           notify(said, { kind: 'warning' }); // amber, here or on another page
           readKeysAgain();
         } else {
-          setError(`Revoke key failed: ${err.message}`);
+          setRevokeError({ name, text: `Revoke key failed: ${err.message}` });
+          failed.deliver('revokeKey');
           notifyIfGone(said, { kind: 'error' });
         }
       }
@@ -100,7 +103,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
   return {
     newKeyName, setNewKeyName,
     newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormUnsure, keyFormBusy,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy, revokeError, setRevokeError,
     handleGenerateKey, handleDeleteKey,
   };
 }

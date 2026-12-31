@@ -1,3 +1,4 @@
+import { Fragment } from 'react';
 import { KEY_SCOPES, keyAccess } from '../../utils/keyScopes';
 import { localTime } from '../../utils/localTime';
 import { Btn } from '../Btn';
@@ -8,7 +9,7 @@ import { KeyReveal } from './KeyReveal';
 export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, actions }) {
   const {
     newKeyName, setNewKeyName, newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormUnsure, keyFormBusy, handleGenerateKey, handleDeleteKey,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy, revokeError, handleGenerateKey, handleDeleteKey,
   } = actions;
 
   return (
@@ -54,26 +55,33 @@ export function KeysSection({ apiKeys, keysReason, keysStale, failed, deleting, 
             <span className="col-actions"></span>
           </div>
           {apiKeys.map((k) => (
-            <div key={k.name} className="table-row">
-              <span className="col-username">{k.name}</span>
-              <span className={`col-access access-${keyAccess(k)}`} data-label="Access" title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
-                {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
-              </span>
-              <span className="col-email" data-label="Key (prefix)"><code>{k.prefix}</code></span>
-              <span className="col-created" data-label="Created">{localTime(k.created)}</span>
-              <span className="col-last" data-label="Last Used">{k.last_used ? localTime(k.last_used) : 'Never'}</span>
-              <span className="col-actions">
-                <Btn
-                  variant="red"
-                  size="sm"
-                  onClick={() => handleDeleteKey(k.name)}
-                  busy={deleting.isBusy(`key:${k.name}`)}
-                  aria-label={`Revoke API key ${k.name}`}
-                >
-                  {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
-                </Btn>
-              </span>
-            </div>
+            <Fragment key={k.name}>
+              <div className="table-row">
+                <span className="col-username">{k.name}</span>
+                <span className={`col-access access-${keyAccess(k)}`} data-label="Access" title={k.scope ? `scope: ${k.scope}` : 'no scope (legacy key): full access'}>
+                  {keyAccess(k) === 'admin' ? 'Full access' : 'Read-only'}
+                </span>
+                <span className="col-email" data-label="Key (prefix)"><code>{k.prefix}</code></span>
+                <span className="col-created" data-label="Created">{localTime(k.created)}</span>
+                <span className="col-last" data-label="Last Used">{k.last_used ? localTime(k.last_used) : 'Never'}</span>
+                <span className="col-actions">
+                  <Btn
+                    variant="red"
+                    size="sm"
+                    onClick={() => handleDeleteKey(k.name)}
+                    busy={deleting.isBusy(`key:${k.name}`)}
+                    aria-label={`Revoke API key ${k.name}`}
+                  >
+                    {deleting.isBusy(`key:${k.name}`) ? 'Revoking…' : 'Revoke'}
+                  </Btn>
+                </span>
+              </div>
+              {revokeError?.name === k.name && (
+                <div key={failed.key('revokeKey')} role={failed.role('revokeKey')} className="error-banner key-error">
+                  {revokeError.text}
+                </div>
+              )}
+            </Fragment>
           ))}
         </div>
       )}

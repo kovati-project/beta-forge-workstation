@@ -268,6 +268,10 @@ use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`;
 `healthcheck.sh` reads only its environment): put the new one there before you
 revoke the old one.
 
+If the key file cannot be written (a read-only folder, a full disk), creating or
+revoking a key answers 500 and says that nothing was changed: no key is added,
+and the one to revoke is still accepted.
+
 While sign-in is on, revoking the last admin key answers 409 and removes
 nothing: create another admin key first. An Authentik admin signed in through
 `https://ai.local/loadout/` may still revoke it, because they can create a new
@@ -531,6 +535,21 @@ A 200 there means sign-in is now off: compare the sign-in lines with your copy
 again. Only when the answer is right, remove the copies; each one holds every
 secret: `rm -f docker/.env.bak-encoding-* docker/.env.bak-converted`.
 
+### When the API key file cannot be read (503)
+
+The API keys are in `/data/loadout-manager/api_keys.json`. If that file is there
+but cannot be read (no permission, not JSON, a folder), a request that needs
+sign-in and has only an API key to do it with answers **503**, `API keys cannot
+be checked right now: ...`: the key is not known to be wrong, and nobody is let
+in by it. A sign-in through Authentik works as before, a request without a key
+gets 401 as before, and what is open without credentials stays open; `/ws` is
+refused. The loadout-manager log names the file. Repair or restore it on the
+host; it is read again at the next request.
+
+A missing or empty file holds no keys (401). A file in which only some entries
+cannot be used keeps accepting the others; `GET /api/keys`, creating and
+revoking answer 503 until it is repaired on the host.
+
 ### Trusted proxy
 
 Caddy is the only thing that may vouch for an Authentik identity. It reaches
@@ -710,8 +729,9 @@ Every error response of the API, whatever its status, has one body:
   `GET /api/voice/status` (`whisper`, `piper`, `whisper_reason`).
 * The access layer's own answers (400 Host not allowed, 403 Origin / CSRF /
   admin only / read-only key, 401 with `WWW-Authenticate: Bearer`, 503 while
-  [docker/.env cannot be read](#when-dockerenv-cannot-be-read-503)) use the same
-  body. In appliance mode the 401 used to be the plain text `Unauthorized`.
+  [docker/.env cannot be read](#when-dockerenv-cannot-be-read-503) or
+  [the API key file cannot be read](#when-the-api-key-file-cannot-be-read-503))
+  use the same body. In appliance mode the 401 used to be the plain text `Unauthorized`.
 * An unexpected exception is a 500 with the message
   `Internal server error; see the loadout-manager log`.
 
@@ -1000,3 +1020,9 @@ host scripts (`scripts/lib/env-file.sh`) keep the escapes. So editing a value th
 unchanged stays as it was. The loadout manager does not expand references in the variables
 above anyway; for a setting that compose reads and should follow another variable, edit
 `docker/.env` on the host.
+
+Quotes or spaces around a value, and anything after a closing quote (`"a" b` is read as `a`),
+are not kept: it is saved, and the answer's `note`, which the page shows, says that it was not
+saved exactly as typed. A value with a control character (a line break, NUL, escape and the
+like; a tab is allowed) is refused with 400 and nothing is written, as is one that double
+quotes would turn into a control character (`"a\nb"`).

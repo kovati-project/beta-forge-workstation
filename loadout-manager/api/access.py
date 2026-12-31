@@ -64,7 +64,7 @@ from starlette.requests import HTTPConnection
 from .envfile import PENDING_COMMAND, PENDING_DIR, pending_write_age, read_env
 from .errors import error_response
 from .filecache import FileCache
-from .keys import ACCESS_ADMIN, KEY_PREFIX, key_count, lookup_api_key
+from .keys import ACCESS_ADMIN, KEY_PREFIX, KeysUnreadable, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +86,12 @@ WEBHOOK_PATH = "/api/alerts/webhook"
 UNAVAILABLE_MESSAGE = ("Access settings are unavailable: docker/.env cannot be read, so sign-in "
                        "is required and requests that need it are refused. Fix the file on the "
                        "host (docs/security-api-access.md).")
+
+# For a request whose key is all it signs in with. No path: the caller is not
+# signed in.
+KEYS_UNAVAILABLE_MESSAGE = ("API keys cannot be checked right now: the key file cannot be read. "
+                            "Repair it on the host (the loadout-manager log names it), or sign in "
+                            "through https://ai.local/loadout/.")
 
 # Caddy is the only front end that may vouch for an Authentik identity, and it
 # reaches this service over the ai-loadout bridge. docker/compose.loadout.yml
@@ -706,10 +712,16 @@ def authenticate(request: HTTPConnection) -> Optional[Tuple[str, str]]:
     """(method, principal) for a request that proves who sent it, else None.
 
     Every X-Authentik-* header is only believed when the socket peer is a
-    trusted proxy; from anyone else it is ignored, in every mode."""
+    trusted proxy; from anyone else it is ignored, in every mode.
+    ``request.state.keys_unreadable`` is set when a key was sent and the key
+    file could not be read to check it."""
     key = _presented_key(request)
     if key and key.startswith(KEY_PREFIX):
-        found = lookup_api_key(key)
+        try:
+            found = lookup_api_key(key)
+        except KeysUnreadable:
+            found = None
+            request.state.keys_unreadable = True
         if found:
             name, request.state.key_access = found
             return "api_key", name
@@ -757,10 +769,15 @@ def unauthorized() -> JSONResponse:
 
 
 def authenticate_request(request: Request) -> Optional[JSONResponse]:
-    """Authenticate and record who/role on request.state; a 401 response if not."""
+    """Authenticate and record who/role on request.state; a 401 response if not,
+    or a 503 when the key sent with it could not be checked."""
     who = authenticate(request)
     if who is None:
         client = request.client.host if request.client else "?"
+        if getattr(request.state, "keys_unreadable", False):
+            logger.info("503 %s %s from %s: the API key cannot be checked",
+                        request.method, request.url.path, client)
+            return error_response(503, KEYS_UNAVAILABLE_MESSAGE)
         logger.info("401 %s %s from %s: no valid credentials",
                     request.method, request.url.path, client)
         return unauthorized()
@@ -839,6 +856,8 @@ def check_websocket(websocket: HTTPConnection) -> Optional[str]:
     if origin is not None and not origin_allowed(origin, websocket.headers.get("host", "")):
         return f"origin {origin!r} not allowed"
     if auth_enforced() and is_protected("GET", websocket.url.path) and authenticate(websocket) is None:
+        if getattr(websocket.state, "keys_unreadable", False):
+            return "the API key cannot be checked: the key file cannot be read"
         return "authentication required"
     return None
 

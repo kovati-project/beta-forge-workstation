@@ -122,7 +122,8 @@ EOF
 # reads (default 0; "always" never stops), then switching:false. STUB_STATUS_FAIL=1:
 # the manager cannot be reached. STUB_SLOW_READS=" 1 2 ": those reads (from 0) get
 # no answer in time; STUB_GONE_AFTER=n: from read n on, refused. STUB_KEY=k: as in
-# appliance mode, 401 unless k comes as a Bearer token on stdin (-K -). /health answers.
+# appliance mode, 401 (or STUB_REFUSAL) unless k comes as a Bearer token on stdin (-K -).
+# /health answers.
 # STUB_BUSY_FOR=n: not switching but busy with STUB_BUSY until the n-th read ("always"
 # never stops). STUB_IDLE_FIELDS: more fields of an idle answer (none: an older manager).
 cat > "$STUB/curl" <<'EOF'
@@ -136,7 +137,7 @@ case "$url" in
       [[ "$*" != *nk_* ]] || echo "key on argv" >> "$STUB_LOG"
       if [ "$cfg" != "header = \"Authorization: Bearer $STUB_KEY\"" ]; then
         echo "status refused" >> "$STUB_LOG"
-        case "$*" in *'%{http_code}'*) printf 401; exit 0 ;; esac
+        case "$*" in *'%{http_code}'*) printf '%s' "${STUB_REFUSAL:-401}"; exit 0 ;; esac
         exit 22
       fi
     fi
@@ -227,7 +228,7 @@ check "slow answers count towards the limit"                    bash -c 'case "$
 
 # appliance mode refuses GET /status without a key, and state.json never records a switch
 no_key_shown() { ! grep -q '^key on argv$' "$STUB_LOG" && ! out_has 'nk_'; }
-refusals_warned() { [ "$(grep -c 'WARNING: the Loadout Manager refuses GET /status (HTTP 401; '"$1" "$WORK/err")" = 1 ]; }
+refusals_warned() { [ "$(grep -c 'WARNING: the Loadout Manager refuses GET /status (HTTP '"${2:-401}; $1" "$WORK/err")" = 1 ]; }
 no_sleep() { ! grep -q '^sleep ' "$STUB_LOG"; }
 for from in environment docker/.env; do
     if [ "$from" = environment ]; then
@@ -251,6 +252,11 @@ run STUB_KEY=nk_good STUB_SWITCH_FOR=always
 check "401, no key: exits 0, restarted as before"               eval 'rc_is 0 && restarted'
 check "401, no key: does not wait"                              no_sleep
 check "401, no key: one warning, saying so"                     refusals_warned 'no LOADOUT_API_KEY in'
+run STUB_KEY=nk_good LOADOUT_API_KEY=nk_good_elsewhere STUB_REFUSAL=503 STUB_SWITCH_FOR=always
+check "503: exits 0, restarted as before"                       eval 'rc_is 0 && restarted'
+check "503: does not wait"                                      no_sleep
+check "503: one warning, saying so"                             refusals_warned 'it cannot check access right now' 503
+check "503: the key is not said to be wrong"                    bash -c '! grep -q "does not accept" "$0"' "$WORK/err"
 run STUB_STATUS_FAIL=1
 check "manager unreachable: no word of a key"                   bash -c '! grep -q "refuses GET" "$0"' "$WORK/err"
 # the waits after a POST /activate and /stop read /status with the key too

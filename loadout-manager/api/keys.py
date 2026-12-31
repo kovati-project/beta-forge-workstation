@@ -36,7 +36,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from . import state_files
-from .errors import unavailable
+from .errors import DISK_FULL_ADVICE, disk_full, unavailable
 from .filecache import FileCache
 from .log_limit import warn_occasionally
 
@@ -216,6 +216,11 @@ def _warn_unreadable(error: _StoreUnreadable) -> None:
                           "accepted until it is repaired", KEYS_FILE, str(error))
 
 
+class KeysUnreadable(Exception):
+    """Nothing can be had from the key file, so a presented key can be neither
+    accepted nor said to be wrong."""
+
+
 def _load_keys() -> Optional[Dict]:
     """For key_count and admin_key_check: the keys that can be had from the file
     (the trouble is logged), or None when it is there and none can. Not to be
@@ -248,12 +253,26 @@ def _save_keys(store: Dict) -> None:
                                 before_replace=lambda tmp: os.chmod(tmp, 0o600))
 
 
+def _save_requested(store: Dict, outcome: str) -> None:
+    """_save_keys for a change a caller asked for: 500, with ``outcome``, when the
+    file cannot be written. It is then as it was (replace_durably), so that can be
+    said. The caller holds _STORE_LOCK."""
+    try:
+        _save_keys(store)
+    except OSError as e:
+        logger.error("Could not write the API key file %s: %s", KEYS_FILE, e)
+        why = DISK_FULL_ADVICE if disk_full(e) else "See the loadout-manager log."
+        raise HTTPException(status_code=500, detail=(
+            f"The API key file could not be written, so {outcome} and nothing was changed. {why}"))
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, str]]:
     """(name, access) of the key matching ``presented``, or None. Updates last_used.
+    KeysUnreadable when the key file is there and nothing can be had from it.
 
     ``access`` is "admin" or "read-only" (access_for_scope of the stored scope)."""
     if not presented or not presented.startswith(KEY_PREFIX):
@@ -264,6 +283,8 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
             store, whole = _open_store(), True
         except _StoreUnreadable as e:
             _warn_unreadable(e)
+            if not e.bad_entry:
+                raise KeysUnreadable() from None
             store, whole = e.usable, False      # saving these would drop the rest
         for name, meta in store.items():
             if hmac.compare_digest(meta.get("hash", ""), digest):
@@ -286,7 +307,10 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
 
 def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
     """Name of the key matching ``presented``, or None. Updates last_used."""
-    found = lookup_api_key(presented, touch)
+    try:
+        found = lookup_api_key(presented, touch)
+    except KeysUnreadable:
+        return None
     return found[0] if found else None
 
 
@@ -377,7 +401,7 @@ def create_key(name: str, scope: Optional[str] = None, bootstrap: bool = False) 
             raise HTTPException(status_code=409, detail=f"Key name '{name}' already exists")
         store[name] = {"hash": _hash(key), "prefix": key[:DISPLAY_PREFIX_LEN],
                        "created": created, "last_used": None, "scope": scope}
-        _save_keys(store)
+        _save_requested(store, "no key was created")
     return {"name": name, "key": key, "created": created, "scope": scope,
             "access": access_for_scope(scope)}
 
@@ -460,7 +484,7 @@ async def touch_api_key(name: str) -> Dict:
         if name not in store:
             raise HTTPException(status_code=404, detail="Key not found")
         last_used = store[name]["last_used"] = _now_iso()
-        _save_keys(store)
+        _save_requested(store, "the time was not recorded")
     return {"status": "ok", "name": name, "last_used": last_used}
 
 
@@ -489,5 +513,5 @@ async def delete_api_key(name: str, request: Request = None) -> Dict:
         revoked = {name: store.pop(name)}
         if holds_admin_key(revoked) and not holds_admin_key(store):
             _keep_a_way_in(request)
-        _save_keys(store)
+        _save_requested(store, "the key was not revoked")
     return {"status": "deleted", "name": name}

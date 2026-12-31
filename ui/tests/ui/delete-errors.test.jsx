@@ -105,7 +105,8 @@ describe('Expose > API keys: a refused revoke', () => {
     });
     await click(api, byName(container, 'Revoke API key legacy'));
     await answer(api, 'Revoke');
-    expect(notices()).toEqual(['Failed to revoke key: Admin role required']);
+    expect(banner(container)).toBe('Failed to revoke key: Admin role required');
+    expect(notices()).toEqual([]);
     expect(buttonState(byName(container, 'Revoke API key legacy'))).toBe('ready');
   });
 });
