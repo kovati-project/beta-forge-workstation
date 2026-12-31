@@ -2,6 +2,8 @@
 // jsdom does no layout: checked here are the markup the stacking rules reach
 // (StackedAlerts.css, itself in tests/narrowLayout.test.mjs) and the rules that
 // let long words wrap.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { act, fireEvent } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
@@ -32,6 +34,13 @@ describe.each([
       cells.forEach((td, i) => { if (td.dataset.label) expect(td.dataset.label).toBe(headers[i]); });
     }
   });
+});
+
+// jsdom is given no stylesheet, and another table on the page may bring this one:
+// read from the source.
+it('the configuration table imports the stylesheet that stacks it', () => {
+  const source = readFileSync(join(process.cwd(), 'src/components/ConfigSection.jsx'), 'utf8');
+  expect(source).toMatch(/^import '\.\/StackedAlerts\.css';$/m);
 });
 
 describe('long words', () => {

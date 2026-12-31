@@ -252,7 +252,11 @@ export function ConfigSection({ isAppliance }) {
                               aria-invalid={problem ? true : undefined}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
+                              onChange={(e) => {
+                                setDraft(e.target.value);
+                                // A refusal at this field was about the value before.
+                                setError((err) => (err?.field === entry.key ? null : err));
+                              }}
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {

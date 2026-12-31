@@ -6,6 +6,7 @@ request that saves must still be accepted with the new value.
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from test_sign_in_lockout import ADMIN_HEADERS, CADDY_IP, lock  # noqa: F401 (lock is a fixture)
 
@@ -152,6 +153,56 @@ def test_an_entry_that_is_no_address_is_passed_over(names):
     page = Page(names).saved(LISTED[HOSTS], f"{ORIGINS}=http://[x,{ORIGIN}\n")
     assert page.read() == 200
     _accepted(page, ORIGINS, f"http://a[b],{ORIGIN}")
+
+
+def test_a_page_whose_own_entry_is_no_address(names):
+    odd = "http://[x"
+    page = Page(names, "http://localhost:8800", odd).saved(f"{ORIGINS}={odd}\n")
+    assert f"'{odd}'" in _refused(page, ORIGINS, "")
+
+
+WS = "ws.example.test"
+
+
+@pytest.mark.parametrize("host,origin,key,value,passes", [
+    ("10.1.2.3:8800", None, HOSTS, "", True),
+    ("[::1]:8800", "http://[::1]:8800", ORIGINS, "", True),
+    ("loadout-manager:8800", None, HOSTS, "", True),
+    ("box.local", None, HOSTS, "", True),
+    ("ai.local", "https://ai.local", ORIGINS, "", True),
+    ("", None, HOSTS, "", True),
+    (WS, f"https://{WS}", ORIGINS, "", True),
+    (NAME, None, HOSTS, NAME, True),
+    (f"{NAME}:8800", None, HOSTS, "*.example.test", True),
+    (NAME, None, ORIGINS, ORIGIN, True),
+    (NAME, ORIGIN, ORIGINS, ORIGIN, True),
+    (NAME, "http://[x", ORIGINS, f"http://[x,{ORIGIN}", True),
+    (NAME, None, HOSTS, "", False),
+    (NAME, None, HOSTS, "other.example.test", False),
+    (NAME, ORIGIN, ORIGINS, "", False),
+    (NAME, ORIGIN, ORIGINS, f"http://{NAME}", False),
+    ("other.example.test", ORIGIN, ORIGINS, ORIGIN, False),
+    ("10.1.2.3:8800", "http://10.9.9.9:8800", ORIGINS, "", False),
+    (NAME, "http://[x", ORIGINS, ORIGIN, False),
+    ("http://[x", None, HOSTS, "", False),
+    (":8800", None, HOSTS, "", False),
+])
+def test_the_check_agrees_with_the_real_ones(names, host, origin, key, value, passes):
+    """refused_address is None exactly when check_host and check_csrf both pass
+    with the value written."""
+    headers = {"host": host, "x-requested-with": "test"}
+    if origin:
+        headers["origin"] = origin
+    request = Request({"type": "http", "method": "PATCH", "scheme": "https", "query_string": b"",
+                       "server": ("testserver", 443), "client": (CADDY_IP, 50000),
+                       "path": f"/api/config/{key}",
+                       "headers": [(k.encode(), v.encode()) for k, v in headers.items()]})
+    before = f"LOADOUT_REQUIRE_AUTH=false\nWORKSTATION_HOST={WS}\n"
+    names.env_file.write_text(before)
+    refused = names.access.refused_address(request, (key, value))
+    names.env_file.write_text(f"{before}{key}={value}\n")
+    real = names.access.check_host(request) is None and names.access.check_csrf(request) is None
+    assert (refused is None, real) == (passes, passes)
 
 
 @pytest.mark.parametrize("key,value", [("WANDB_API_KEY", "other"), ("LOADOUT_ADMIN_GROUP", "")])

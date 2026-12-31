@@ -32,7 +32,7 @@ def web(lm, access):
 
 @pytest.mark.parametrize("method,path", WRITES)
 @pytest.mark.parametrize("origin", [EVIL, "null", "https://ai.local.evil.example",
-                                    "http://localhost:3000", "http://ai.local:8801"])
+                                    "http://localhost:3000", "http://ai.local:8801", "http://[x"])
 def test_foreign_origin_write_is_403(lm, web, method, path, origin):
     r = web.request(method, path, headers={"Origin": origin, **XRW})
     assert r.status_code == 403, (method, path, origin)

@@ -535,10 +535,11 @@ def host_allowed(host_header: str, saving: Optional[Tuple[str, str]] = None) -> 
     has one), a name with no dot (``localhost``, the Docker service name
     ``loadout-manager`` that Prometheus and Caddy use; a public site always has
     a dot), ``*.local`` (mDNS; cannot be registered in public DNS), or a name
-    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser."""
+    the operator listed. No Host header (HTTP/1.0 scripts) is not a browser; a
+    header that names no host is refused."""
     name = _hostname_of(host_header or "")
     if not name:
-        return True
+        return not (host_header or "").strip()
     try:
         ipaddress.ip_address(name)
         return True
@@ -603,7 +604,10 @@ def origin_allowed(origin: str, host_header: str = "",
     origin = origin.strip().rstrip("/").lower()
     if origin in allowed_origins(saving):
         return True
-    parts = urlsplit(origin)
+    try:
+        parts = urlsplit(origin)
+    except ValueError:              # "http://[x": no address
+        return False
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return False
     try:
