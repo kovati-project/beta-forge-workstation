@@ -1,0 +1,1 @@
+- The Loadout Manager now cleans up temporary files left by an interrupted save.
