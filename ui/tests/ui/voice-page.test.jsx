@@ -308,6 +308,27 @@ describe('Voice: which voice Speak uses', () => {
 });
 
 describe('Voice: status', () => {
+  it('reads the status again at once after a failed transcription (V3)', async () => {
+    fakePollTimers();
+    let whisper = 'ready';
+    const { api, container } = await renderVoice({
+      'GET /api/voice/status': () => (whisper === 'ready'
+        ? { whisper, piper: 'ready' }
+        : reply(503, { detail: { message: 'Voice services not ready', whisper, piper: 'ready' } })),
+      'POST /api/voice/transcribe': () => {
+        whisper = 'error: transcription failed (GPU or model fault)';
+        return reply(502, { detail: { message: 'Whisper returned HTTP 500' } });
+      },
+    });
+    expect(pageText(container)).toMatch(/STT: Ready/);
+    await record(api, container);
+    expect(alertText(container)).toBe('Transcription failed: Whisper returned HTTP 500');
+    // no poll interval has passed: the page read the status because of the failure
+    expect(api.callsTo('/api/voice/status')).toHaveLength(2);
+    expect(pageText(container)).not.toMatch(/STT: Ready/);
+    expect(pageText(container)).toMatch(/Speech-to-text is not ready \(transcription failed \(GPU or model fault\)\)/);
+  });
+
   it('reads the status again on the poll, and stops when the page is left', async () => {
     fakePollTimers();
     let whisper = 'error: unreachable';

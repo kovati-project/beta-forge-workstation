@@ -204,8 +204,10 @@ async def get_voice_status():
         results["whisper"] = "unavailable"
         results["whisper_reason"] = unavailable
 
-    # /health stays 200 after a failed model load, which the watch sees (#403)
-    broken = None if unavailable else fault("load") or fault("memory")
+    # /health stays 200 after a failed model load, which the watch sees (#403),
+    # and after a transcription that failed with a GPU or model fault: the same
+    # known failure, in the same words, that turns Tools' whisper-stt degraded.
+    broken = None if unavailable else known_fault()
     if broken:
         results["whisper"] = f"error: {broken}"
 
@@ -555,6 +557,7 @@ def record_transcription(ok: bool, detail: str = "") -> None:
         logger.error("whisper transcription fault: %s", detail)
     _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+    _probe_cache["result"] = None  # the cached verdict is out of date
 
 
 def fault(kind: str) -> Optional[str]:
@@ -743,12 +746,19 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     return False, f"transcription probe failed: HTTP {resp.status_code}"
 
 
+def known_fault() -> Optional[str]:
+    """Why whisper is known to be broken (model_fault), else None. The one
+    source for both /voice/status and the services list's degraded detail."""
+    if not model_fault():
+        return None
+    return fault("load") or fault("memory") or _transcription["result"][1]
+
+
 def _known_failure() -> Optional[Tuple[bool, str]]:
     """What to report when a look at whisper says nothing while a failure is
     known (model_fault), else None."""
-    if not model_fault():
-        return None
-    return False, fault("load") or fault("memory") or _transcription["result"][1]
+    broken = known_fault()
+    return None if broken is None else (False, broken)
 
 
 async def _check() -> Tuple[Optional[bool], str]:
