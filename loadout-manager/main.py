@@ -1543,6 +1543,14 @@ def _loadout_catalog() -> Dict[str, Dict]:
 def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str,
                    version: Optional[str] = None) -> Dict:
     """Create/update/delete a custom loadout. Raises HTTPException."""
+    # A delete and POST /schedule take turns, so that no entry is added for a
+    # loadout on its way out. Taken before any lock either of them takes.
+    with _schedule_loadout_lock if op == "delete" else contextlib.nullcontext():
+        return _apply_loadout_change(op, name, spec, actor, version)
+
+
+def _apply_loadout_change(op: str, name: str, spec: Optional[Dict], actor: str,
+                          version: Optional[str]) -> Dict:
     builtins = load_builtin_profiles()
     # An unusable entry keeps its name; deleting a custom loadout of that name is allowed.
     if name in builtins or (op != "delete" and name in builtins.unusable):
@@ -2100,6 +2108,8 @@ schedule: List[Dict] = []
 # is not what the file holds. Nothing runs from it and nothing is saved over it.
 _schedule_unreadable = False
 _schedule_lock = threading.Lock()
+# Held by a loadout delete (_write_loadout) and by POST /schedule.
+_schedule_loadout_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
@@ -2524,10 +2534,56 @@ async def scheduler_loop() -> None:
         await asyncio.sleep(30)
 
 
+def _due_weekdays(days: Optional[list]) -> set:
+    """The weekdays _entry_due() lets an entry with `days` run on."""
+    return {day for day in range(7) if not days or day in days}
+
+
+def _missing_loadout(name: str, profiles: Dict) -> Optional[str]:
+    """What to say about an entry's loadout when `profiles` does not have it."""
+    if name in profiles:
+        return None
+    skipped = custom_loadouts.skipped()
+    # Left out, or in a file that cannot be read: not the same as never made.
+    why = (skipped.get(name) or skipped.get("(custom loadouts file)")
+           or skipped.get("(custom loadouts)"))
+    return f"loadout '{name}' cannot be used: {why}" if why else f"there is no loadout '{name}'"
+
+
+def _with_problems(entries: List[Dict]) -> List[Dict]:
+    """`entries` as GET /schedule lists them: a copy of one that cannot run as
+    written, or whose loadout is not there, says so in `problems`."""
+    try:
+        profiles = load_profiles()
+    except Exception as e:      # the list is still given; what is there is not known
+        warn_occasionally(logger, "GET /schedule: cannot read the loadouts (%s)",
+                          type(e).__name__)
+        profiles = None
+    listed, taken = [], {}      # taken: (id, time) -> weekdays of the enabled entries above
+    for entry in entries:
+        found = []
+        days = _due_weekdays(entry.get("days"))
+        if _normalize_time(entry["time"]) != entry["time"]:
+            found.append("time is not HH:MM (24h), so it never runs")
+        if not days:
+            found.append("days names no day (0 = Monday to 6 = Sunday), so it never runs")
+        if entry.get("enabled", True):
+            same = (entry["id"], entry["time"])     # _last_fired is by id
+            if days & taken.get(same, set()):
+                found.append("an entry above has the same id and time, so this one is not "
+                             "run when both are due")
+            taken[same] = days | taken.get(same, set())
+        missing = None if profiles is None else _missing_loadout(entry["profile"], profiles)
+        if missing:
+            found.append(missing)
+        listed.append({**entry, "problems": found} if found else entry)
+    return listed
+
+
 @app.get("/schedule")
 async def list_schedule():
     _require_schedule()         # an empty list would say there are none
-    return {"schedule": schedule, "timezone": _schedule_tz_label()}
+    return {"schedule": _with_problems(schedule), "timezone": _schedule_tz_label()}
 
 
 def _schedule_fields(entry: Dict) -> Dict:
@@ -2566,11 +2622,18 @@ def _schedule_fields(entry: Dict) -> Dict:
 
 @app.post("/schedule")
 async def add_schedule(entry: Dict):
-    fields = _schedule_fields(entry)
-    _require_schedule()
-    new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
-    _save_schedule_change(schedule + [new], "the entry was not added")
-    schedule.append(new)
+    # A loadout delete holds the lock in a worker thread while it writes: waited
+    # for without blocking the event loop. Nothing below awaits.
+    while not _schedule_loadout_lock.acquire(blocking=False):
+        await asyncio.sleep(0.05)
+    try:
+        fields = _schedule_fields(entry)
+        _require_schedule()
+        new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
+        _save_schedule_change(schedule + [new], "the entry was not added")
+        schedule.append(new)
+    finally:
+        _schedule_loadout_lock.release()
     return new
 
 
