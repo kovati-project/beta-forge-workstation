@@ -1,10 +1,10 @@
 """Live connections follow changes to access settings and keys.
 
-Access is checked when a connection starts (api/access.py). While the /ws socket or
-an event stream stays open, the same checks are made again every LOOK_SECONDS, and it
-is closed once they would refuse it. All open connections share one look at
-docker/.env and the key file, so more of them do not mean more reads. A file that
-cannot be read closes nothing: it counts as last read. A look records no use of a key.
+While the /ws socket or an event stream stays open, the checks of api/access.py are
+made again every LOOK_SECONDS, and it is closed once they would refuse it. All open
+connections share one look at docker/.env and the key file, so more of them do not mean
+more reads. A file that cannot be read closes nothing: it counts as last read. A look
+records no use of a key.
 """
 
 import asyncio

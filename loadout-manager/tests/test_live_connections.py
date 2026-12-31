@@ -7,6 +7,7 @@ asserted after several looks have judged the connection, not after a fixed time.
 """
 
 import asyncio
+import gc
 import json
 import threading
 
@@ -78,6 +79,8 @@ class Peer:
         self.sent = []          # every message the app sent
         self.left = asyncio.Event()
         self.close_hangs = False
+        self.takes_no_data = False      # from the next part of an answer on
+        self.stalled = False
         self._opened = False
         self.task = asyncio.ensure_future(app(scope, self._receive, self._send))
 
@@ -98,6 +101,9 @@ class Peer:
             if self.close_hangs:
                 await asyncio.sleep(LIMIT)
             self.left.set()     # the peer answers a close
+        if self.takes_no_data and message.get("body"):
+            self.stalled = True
+            await self.left.wait()      # as uvicorn: a send waits until the client has gone
 
     # -- socket
     def events(self):
@@ -443,10 +449,13 @@ def test_nothing_is_looked_at_once_the_connection_is_gone(lm, access, looks):
         backup._job = job
         ws = await _ws(lm.main.app)
         stream = Peer(lm.main.app, "/api/backup/job/stream")
+        left = Peer(lm.main.app, "/api/backup/job/stream")      # leaves while the run goes on
         job.add("one")
         await stream.says("one")
+        await left.says("one")
         await looks.more()
         await ws.leave()
+        await left.leave()
         job.finish("success", "✓ done")
         await stream.ended()
         before = looks.count
@@ -665,12 +674,17 @@ class QuietLog:
         self.closed.set()
 
 
-def test_an_ended_log_stream_closes_dockers_and_gives_its_slot_back(lm, access, looks,
-                                                                   monkeypatch):
+class BusyLog(QuietLog):
+    """One that never stops talking."""
+
+    def __next__(self):
+        if self.closed.wait(0.005):
+            raise StopIteration
+        return b"2026-01-01T00:00:00.000000001Z line\n"
+
+
+def _container_with(monkeypatch, log):
     from api import services
-    _settings(access, ON)
-    old, kept = _make_key(access, "old"), _make_key(access, "kept")
-    log = QuietLog()
 
     class Container:
         attrs = {"Config": {}}
@@ -679,6 +693,15 @@ def test_an_ended_log_stream_closes_dockers_and_gives_its_slot_back(lm, access, 
             return log
 
     monkeypatch.setattr(services, "_get_container", lambda name: Container())
+    return log
+
+
+def test_an_ended_log_stream_closes_dockers_and_gives_its_slot_back(lm, access, looks,
+                                                                   monkeypatch):
+    from api import services
+    _settings(access, ON)
+    old, kept = _make_key(access, "old"), _make_key(access, "kept")
+    log = _container_with(monkeypatch, QuietLog())
 
     async def run():
         stream = Peer(lm.main.app, "/api/services/vllm-a/logs/stream", headers=_key(old))
@@ -687,5 +710,57 @@ def test_an_ended_log_stream_closes_dockers_and_gives_its_slot_back(lm, access, 
         assert await stream.ended() == _closed_event()
         assert log.closed.is_set()
         await _until(lambda: services._open_log_streams == 0)
+
+    asyncio.run(run())
+
+
+def test_a_log_stream_nobody_reads_gives_its_slot_back_when_it_is_ended(lm, access, looks,
+                                                                       monkeypatch):
+    """The end comes while a send waits: the slot is free then, not only once the
+    garbage collector has found the stream."""
+    from api import services
+    _settings(access, ON)
+    old, kept = _make_key(access, "old"), _make_key(access, "kept")
+    log = _container_with(monkeypatch, BusyLog())
+
+    async def run():
+        stream = Peer(lm.main.app, "/api/services/vllm-a/logs/stream", headers=_key(old))
+        await stream.says("line")
+        stream.takes_no_data = True
+        await _until(lambda: stream.stalled)
+        assert services._open_log_streams == 1
+        await _revoke(lm.main.app, "old", kept)
+        await _until(lambda: log.closed.is_set() and services._open_log_streams == 0)
+        await stream.leave()
+
+    gc.disable()
+    try:
+        asyncio.run(run())
+    finally:
+        gc.enable()
+        log.close()
+
+
+@pytest.mark.parametrize("line", ["LOADOUT_TRUSTED_PROXIES=172.29.250.254/32,nonsense",
+                                  "CADDY_LOADOUT_IP=nonsense"])
+def test_looks_do_not_report_a_bad_proxy_setting_each_time(lm, access, looks, caplog, line):
+    _settings(access, ON, line)
+
+    def reports():
+        return sum("Ignoring invalid" in r.getMessage() for r in caplog.records)
+
+    async def run():
+        app = lm.main.app
+        ws = await _ws(app, ip=CADDY_IP, headers=ADMINS)
+        caplog.clear()
+        await looks.more()
+        assert ws.close_code() is None and reports() <= 1
+        await ws.leave()
+        counted = []
+        for _ in range(2):      # a request reports it every time, as before
+            caplog.clear()
+            await Peer(app, "/api/keys", ip=CADDY_IP, headers=ADMINS).ended()
+            counted.append(reports())
+        assert counted[0] == counted[1] > 0
 
     asyncio.run(run())

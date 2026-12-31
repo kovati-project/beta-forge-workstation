@@ -376,11 +376,11 @@ headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
 Live connections follow changes to access settings and keys. `/ws` and the event
-streams (service logs, stack update, backup, setup, database waits) are looked at
-again about once a second and closed once they would be refused: `/ws` with code
-1008, a stream after the line `Live view closed: ...`. What a stream was showing
-runs on. A `docker/.env` or key file that cannot be read closes nothing: it
-counts as last read.
+streams (service logs, stack update, backup, setup, database waits) are checked
+again about once a second against `docker/.env` and the key file, and closed when
+those no longer admit them: `/ws` with code 1008, a stream after the line
+`Live view closed: ...`. What a stream was showing runs on. A `docker/.env` or
+key file that cannot be read closes nothing: it counts as last read.
 
 ### When docker/.env cannot be read (503)
 

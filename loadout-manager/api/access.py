@@ -65,6 +65,7 @@ from starlette.requests import HTTPConnection
 from .envfile import PENDING_COMMAND, PENDING_DIR, pending_write_age, read_env
 from .errors import error_response
 from .filecache import FileCache
+from .log_limit import warn_occasionally
 from .keys import ACCESS_ADMIN, KEY_PREFIX, KeysUnreadable, key_count, lookup_api_key
 
 logger = logging.getLogger(__name__)
@@ -391,13 +392,22 @@ def _refused_as_unavailable(method: str, path: str) -> bool:
     return is_protected(method, path) and settings_unavailable()
 
 
+def _warn_ignored(message: str, *args) -> None:
+    """A setting that cannot be used is reported each time a request reads it, but
+    only now and then by the looks at open connections, which come every second."""
+    if _held_settings.get() is None:
+        logger.warning(message, *args)
+    else:
+        warn_occasionally(logger, message, *args)
+
+
 def _default_trusted_proxies() -> str:
     """Caddy's pinned address (CADDY_LOADOUT_IP) as a /32, else the built-in default."""
     ip = _setting(CADDY_IP_SETTING, DEFAULT_CADDY_IP)
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
-        logger.warning("Ignoring invalid %s: %r", CADDY_IP_SETTING, ip)
+        _warn_ignored("Ignoring invalid %s: %r", CADDY_IP_SETTING, ip)
         return DEFAULT_TRUSTED_PROXIES
     return f"{addr}/{addr.max_prefixlen}"
 
@@ -419,7 +429,7 @@ def _networks(value: str) -> List[Network]:
         try:
             nets.append(ipaddress.ip_network(part, strict=False))
         except ValueError:
-            logger.warning("Ignoring invalid %s entry: %r", TRUSTED_PROXIES_SETTING, part)
+            _warn_ignored("Ignoring invalid %s entry: %r", TRUSTED_PROXIES_SETTING, part)
     return nets
 
 
