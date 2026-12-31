@@ -916,6 +916,11 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# STUB_CURL_REFUSE=<part of a URL>: refused, the first STUB_CURL_REFUSALS times (all)
+if [[ -n "${STUB_CURL_REFUSE:-}" && "$url" == *"$STUB_CURL_REFUSE"* ]] \
+    && (( $(grep -c '^curl-refused' "$STUB_LOG") < ${STUB_CURL_REFUSALS:-999999} )); then
+    echo curl-refused >> "$STUB_LOG"; exit 7
+fi
 case "$url" in
     */transcriptions) body='The quick brown fox' ;;
     */audio/speech) body='RIFF0000WAVE, more than the 44 bytes of a WAV header' ;;
@@ -1128,6 +1133,11 @@ check "validate-phase10 asks to import only 893" eval \
     '! grep -qE "ID (12239|1860)" "$REPO/scripts/validate-phase10.sh" && grep -qF "Import → ID 893" "$REPO/scripts/validate-phase10.sh"'
 urun deploy-phase10 PHASE10_TIMEOUT=soon
 check "10: a timeout that is a word is warned about" ran 0 "PHASE10_TIMEOUT is not a whole number"
+urun deploy-phase10 STUB_CURL_REFUSE=:8989 PHASE10_TIMEOUT=0
+check "10: cAdvisor down after its wait fails" ran 1 "cAdvisor not responding on :8989 after 0s"
+check "...named with its log, no 'Setup Complete'" eval 'has "cadvisor (not running) logs:" && hasnt "Setup Complete"'
+urun deploy-phase10 STUB_CURL_REFUSE=:8989 STUB_CURL_REFUSALS=2 PHASE10_TIMEOUT=20
+check "10: a slow cAdvisor is waited for" ran 0 "cAdvisor running on :8989"
 urun deploy-phase12;                 check "12 with an empty docker/.env" ran 0 "Setup Complete"
 urun deploy-phase12 PHASE12_TIMEOUT=never
 check "12: a timeout that is a word is warned about" ran 0 "PHASE12_TIMEOUT is not a whole number"
