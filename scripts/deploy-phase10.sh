@@ -94,9 +94,7 @@ env_file_complete "$REPO_ROOT/docker/.env" || exit 1
 
 # Start services
 echo "Starting monitoring stack..."
-for _c in prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor; do
-    remove_orphan "$_c" ai-monitoring
-done
+remove_orphans ai-monitoring prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 ensure_workstation_network
 docker compose -f docker/compose.monitoring.yml up -d prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor
 echo "✓ Containers started"

@@ -833,6 +833,11 @@ case "$1 ${2:-}" in
             case "$*" in *Labels*) echo elsewhere ;; *State.Running*) echo true ;; esac
             exit 0
         fi
+        # STUB_LEFTOVER=<name>: a stopped one of another project
+        if [[ "${!#}" == "${STUB_LEFTOVER:-}" ]]; then
+            case "$*" in *Labels*) echo elsewhere ;; *State.Running*) echo false ;; esac
+            exit 0
+        fi
         grep -q '^docker compose .* up ' "$STUB_LOG" || exit 1
         case "$*" in
             *State.Restarting*) [ "${STUB_DB_STATE:-}" != gone ] || exit 1
@@ -1061,6 +1066,10 @@ check "...and no unbound variable" hasnt "unbound variable"
 mv "$WORK/aside" "$T/scripts/init-secrets.sh"
 urun deploy-phase10 STUB_ORPHAN=grafana
 check "10: a running container of another project is kept" ran 1 "REFUSING to remove running container grafana"
+urun deploy-phase10 STUB_LEFTOVER=prometheus STUB_ORPHAN=grafana
+check "10: ...and nothing before it is removed" eval '[ "$RC" -ne 0 ] && not_logged "docker rm"'
+urun deploy-phase09 STUB_LEFTOVER=minio STUB_ORPHAN=postgres
+check "09: a refusal removes nothing before it" eval '[ "$RC" -ne 0 ] && has "running container postgres" && not_logged "docker rm"'
 urun deploy-phase12 STUB_ORPHAN=piper REMOVE_ORPHAN_FORCE=1
 check "12: REMOVE_ORPHAN_FORCE removes it" ran 0 "Removing orphaned container piper"
 urun deploy-phase10;                 check "10 with an empty docker/.env" ran 0 "Setup Complete"

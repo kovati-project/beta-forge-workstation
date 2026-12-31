@@ -246,7 +246,7 @@ while IFS='|' read -r name project service wd hash cstate; do
         if ! volumes_left_behind "$name" "$declared" 2>/dev/null; then
             note="$note (its volumes cannot be read: check them first)"
         elif [[ -n "$LEFT_VOLUMES" ]]; then
-            note="$note (a new one would not use the data in $LEFT_VOLUMES: back up first, scripts/backup.sh)"
+            note="$note (a new one would not use the data in $LEFT_VOLUMES: back up first: sudo bash scripts/backup.sh)"
         fi
         printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$note"
         bad=1

@@ -14,20 +14,80 @@ ensure_workstation_network() {
 # volumes_left_behind <container> <compose_project>: the volumes of the container that
 # a new one of that project would not use. Compose names a service's volumes
 # <project>_<volume>, and no compose file here gives one a fixed name (name: or
-# external:; test-script-defects.sh checks that). Sets LEFT_VOLUMES (named ones) and
-# LEFT_ANONYMOUS (those Docker named itself), each a space-separated list. Returns 1
-# when the mounts cannot be read.
+# external:; test-script-defects.sh checks that). caddy-config is not counted: it holds
+# only Caddy's autosave. Sets LEFT_VOLUMES (named ones) and LEFT_ANONYMOUS (those
+# Docker named itself), each a space-separated list. Returns 1 when the mounts cannot
+# be read.
 volumes_left_behind() {
     local mounts vol dest
     LEFT_VOLUMES="" LEFT_ANONYMOUS=""
-    mounts=$(docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{println}}{{end}}{{end}}' "$1") || return 1
+    mounts=$(docker inspect --type container --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{println}}{{end}}{{end}}' "$1") || return 1
     while read -r vol dest; do
         if [[ "$vol" =~ ^[0-9a-f]{64}$ ]]; then
             LEFT_ANONYMOUS+="${LEFT_ANONYMOUS:+ }$vol($dest)"
-        elif [[ -n "$vol" && "$vol" != "${2}_"* ]]; then
+        elif [[ -n "$vol" && "$vol" != "${2}_"* && ! "$vol" =~ (^|_)caddy-config$ ]]; then
             LEFT_VOLUMES+="${LEFT_VOLUMES:+ }$vol"
         fi
     done <<<"$mounts"
+}
+
+# check_orphan <container_name> <expected_compose_project_name>: may remove_orphan go
+# on? Returns 1, saying why, when it may not. Removes nothing. Sets ORPHAN (1: the
+# container is there under another project), ORPHAN_PROJECT and LEFT_*.
+check_orphan() {
+    local cname="$1"
+    local expected_project="$2"
+    local proj running vol n new=""
+    ORPHAN="" ORPHAN_PROJECT="" LEFT_VOLUMES="" LEFT_ANONYMOUS=""
+    # --type container: an image, volume or network may have the same name.
+    docker inspect --type container "$cname" &>/dev/null || return 0
+    proj=$(docker inspect --type container --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cname" 2>/dev/null || true)
+    [[ "$proj" != "$expected_project" ]] || return 0
+    ORPHAN=1 ORPHAN_PROJECT=$proj
+    running=$(docker inspect --type container --format '{{.State.Running}}' "$cname" 2>/dev/null || true)
+    # Explicit returns: a caller in an `if` or `||` runs this without `set -e`.
+    if ! volumes_left_behind "$cname" "$expected_project"; then
+        echo "  [idempotency] STOPPING: cannot read the volumes of container $cname (project: ${proj:-none}), so it is not removed. Check: docker inspect $cname" >&2
+        return 1
+    fi
+    if [[ -n "$LEFT_VOLUMES" && "${REMOVE_ORPHAN_NEW_VOLUMES:-0}" != "1" ]]; then
+        for vol in $LEFT_VOLUMES; do
+            n="${expected_project}_<name>"
+            [[ -z "$proj" || "$vol" != "${proj}_"* ]] || n="${expected_project}_${vol#"${proj}_"}"
+            new+="${new:+ }$n"
+        done
+        {
+            echo "  [idempotency] STOPPING: a new $cname (project $expected_project, not ${proj:-none}) would not use this one's data; not removed"
+            echo "    data stays in: $LEFT_VOLUMES   (the new one gets: $new)"
+            # The containers that backup.sh takes an SQL dump of, when they run.
+            if [[ "$running" != "true" && ( "$cname" == postgres || "$cname" == dify-db ) ]]; then
+                echo "    1. docker start $cname (for an SQL dump); sudo bash scripts/backup.sh; docker stop $cname"
+                echo "       If it will not start (port taken?), back up anyway: a failed dump and exit 1 are then expected"
+            else
+                echo "    1. sudo bash scripts/backup.sh"
+            fi
+            echo "       It knows only the compose files' volume names (not dify-redis-data; Prometheus: BACKUP_PROMETHEUS=1)"
+            echo "    2. Copy that run's folder out of /data/backups: old runs are removed after 30 days"
+            if [[ "$running" == "true" ]]; then
+                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (all containers) and, as it runs, REMOVE_ORPHAN_FORCE=1"
+            else
+                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (counts for every container of the run)"
+            fi
+            echo "    4. Restore into the NEW volume, from the run of step 1 (a later one holds it empty):"
+            echo "       \"Docker Volume Corruption\" in docs/troubleshooting-runbook.md"
+        } >&2
+        return 1
+    fi
+    if [[ "$running" == "true" && "${REMOVE_ORPHAN_FORCE:-0}" != "1" ]]; then
+        {
+            echo "  [idempotency] REFUSING to remove running container $cname"
+            echo "    compose project: ${proj:-none} (expected: $expected_project)"
+            echo "    image:           $(docker inspect --type container --format '{{.Config.Image}}' "$cname" 2>/dev/null || echo unknown)"
+            echo "    Remove it yourself if it is safe to lose:  docker rm -f $cname"
+            echo "    or re-run with REMOVE_ORPHAN_FORCE=1 to let this script do it."
+        } >&2
+        return 1
+    fi
 }
 
 # remove_orphan: remove a container if it exists under a different Compose project.
@@ -47,53 +107,24 @@ volumes_left_behind() {
 #
 # Usage: remove_orphan <container_name> <expected_compose_project_name>
 remove_orphan() {
-    local cname="$1"
-    local expected_project="$2"
-    if docker inspect "$cname" &>/dev/null; then
-        local proj running
-        proj=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cname" 2>/dev/null || true)
-        if [[ "$proj" != "$expected_project" ]]; then
-            running=$(docker inspect --format '{{.State.Running}}' "$cname" 2>/dev/null || true)
-            # Explicit returns: a caller in an `if` runs this without `set -e`.
-            if ! volumes_left_behind "$cname" "$expected_project"; then
-                echo "  [idempotency] STOPPING: cannot read the volumes of container $cname (project: ${proj:-none}), so it is not removed. Check: docker inspect $cname" >&2
-                return 1
-            fi
-            if [[ -n "$LEFT_VOLUMES" && "${REMOVE_ORPHAN_NEW_VOLUMES:-0}" != "1" ]]; then
-                {
-                    echo "  [idempotency] STOPPING: a new $cname would not use the volumes of this one"
-                    echo "    compose project: ${proj:-none} (expected: $expected_project)"
-                    echo "    volumes:         $LEFT_VOLUMES"
-                    echo "    The data stays in them. Created again under $expected_project, the service gets"
-                    echo "    volumes of that project, empty where they are new. Nothing was done to $cname."
-                    echo "    To go on:"
-                    echo "      1. While the container exists: bash scripts/backup.sh"
-                    echo "         (it finds the compose files' volume names under any project, not other"
-                    echo "         names or dify-redis-data; Prometheus only with BACKUP_PROMETHEUS=1)"
-                    if [[ "$running" != "true" && "$LEFT_VOLUMES" =~ (postgres|dify-db)-data ]]; then
-                        echo "         (A stopped database gets no SQL dump; its volume is archived all the same.)"
-                    fi
-                    echo "      2. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (it counts for every container of the run)."
-                    [[ "$running" != "true" ]] || echo "         It is running, so REMOVE_ORPHAN_FORCE=1 is needed as well."
-                    echo "      3. To restore into the new volume: \"Docker Volume Corruption\" in"
-                    echo "         docs/troubleshooting-runbook.md"
-                } >&2
-                return 1
-            fi
-            if [[ "$running" == "true" && "${REMOVE_ORPHAN_FORCE:-0}" != "1" ]]; then
-                {
-                    echo "  [idempotency] REFUSING to remove running container $cname"
-                    echo "    compose project: ${proj:-none} (expected: $expected_project)"
-                    echo "    image:           $(docker inspect --format '{{.Config.Image}}' "$cname" 2>/dev/null || echo unknown)"
-                    echo "    Remove it yourself if it is safe to lose:  docker rm -f $cname"
-                    echo "    or re-run with REMOVE_ORPHAN_FORCE=1 to let this script do it."
-                } >&2
-                return 1
-            fi
-            echo "  [idempotency] Removing orphaned container $cname (project: ${proj:-none})"
-            docker rm -f "$cname" || return 1
-            [[ -z "$LEFT_VOLUMES" ]] || echo "    Not used by the new one, and kept: $LEFT_VOLUMES"
-            [[ -z "$LEFT_ANONYMOUS" ]] || echo "    Unnamed volumes, kept, the new one gets others: $LEFT_ANONYMOUS"
-        fi
+    check_orphan "$1" "$2" || return 1
+    [[ -n "$ORPHAN" ]] || return 0
+    echo "  [idempotency] Removing orphaned container $1 (project: ${ORPHAN_PROJECT:-none})"
+    docker rm -f "$1" || return 1
+    if [[ -n "$LEFT_VOLUMES" ]]; then
+        echo "    Kept, not used by the new one: $LEFT_VOLUMES"
+        echo "    If you need that data, restore it into the new volume from a backup made before this removal:"
+        echo "    \"Docker Volume Corruption\" in docs/troubleshooting-runbook.md"
     fi
+    [[ -z "$LEFT_ANONYMOUS" ]] || echo "    Unnamed volumes, kept, the new one gets others: $LEFT_ANONYMOUS"
+}
+
+# remove_orphans <expected_compose_project_name> <container_name>...: remove_orphan for
+# each, but nothing is removed when one of them stops it; each of those is reported.
+remove_orphans() {
+    local project=$1 c rc=0
+    shift
+    for c in "$@"; do check_orphan "$c" "$project" || rc=1; done
+    (( rc == 0 )) || return 1
+    for c in "$@"; do remove_orphan "$c" "$project" || return 1; done
 }

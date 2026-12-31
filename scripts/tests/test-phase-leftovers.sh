@@ -465,6 +465,9 @@ case "$1" in
   image) echo sha:new ;;
   inspect)
     case "$*" in
+      # remove_orphan: the containers there are belong to the project of their phase
+      *compose.project*)
+        case "$last" in authentik*) echo ai-auth-stack ;; *) echo ai-storage ;; esac ;;
       "inspect --type container "*) in_list "${STUB_HAVE:-}" "$last" || exit 1 ;;
       *State.Health*)
         health=healthy restarting=false

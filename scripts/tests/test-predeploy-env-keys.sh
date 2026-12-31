@@ -273,7 +273,7 @@ case "\$*" in
     esac ;;
   "ps -a --format"*)
     for c in \$STUB_PS; do echo "\${c}|$TMP/repo/docker|h|running"; done ;;
-  "inspect --format"*Mounts*)
+  inspect*Mounts*)
     [ -z "\${STUB_MOUNTS_FAIL:-}" ] || exit 1
     [ -z "\${STUB_MOUNTS:-}" ] || echo "\$STUB_MOUNTS /in/it" ;;
 esac
@@ -317,7 +317,7 @@ check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*n
 # shellcheck disable=SC2016
 {
 STUB_MOUNTS=docker_postgres-data ps_run "postgres|docker|postgres"
-check "old volume: named in the note" 'grep -qE "^MISMATCH +postgres .*a new one would not use the data in docker_postgres-data: back up first, scripts/backup.sh" <<<"$out"'
+check "old volume: named in the note" 'grep -qE "^MISMATCH +postgres .*a new one would not use the data in docker_postgres-data: back up first: sudo bash scripts/backup.sh" <<<"$out"'
 STUB_MOUNTS=ai-storage_postgres-data ps_run "postgres|docker|postgres"
 check "the volume the new one uses: not said" 'grep -qE "^MISMATCH +postgres " <<<"$out" && ! grep -qE "would not use|cannot be read" <<<"$out"'
 STUB_MOUNTS_FAIL=1 ps_run "postgres|docker|postgres"

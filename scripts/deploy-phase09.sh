@@ -130,11 +130,11 @@ echo ""
 
 # Start services
 echo "Starting services..."
+_orphans=()
 for _c in minio qdrant postgres langfuse; do
-    if ! service_disabled "$_c"; then
-        remove_orphan "$_c" ai-storage
-    fi
+    service_disabled "$_c" || _orphans+=("$_c")
 done
+remove_orphans ai-storage "${_orphans[@]}"
 
 # init.sql is rendered mode 600 (it holds passwords) but the postgres image reads it
 # as the in-container "postgres" user, which cannot open a 600 file owned by the
