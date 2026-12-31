@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useRef } from 'react';
+import { Fragment, useState, useEffect, useId, useRef } from 'react';
 import { getAPIKeys, createAPIKey, revokeAPIKey } from '../utils/exposeAPI';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { RefreshButton } from './RefreshButton';
@@ -40,6 +40,9 @@ export function APIKeysSection() {
   // Names whose create got no answer and has not succeeded since.
   const unsureNames = useRef(new Set());
   const [staleReason, setStaleReason] = useState(null);
+  // Why a create or a revoke was refused, shown where it was pressed.
+  const [createError, setCreateError] = useState(null);
+  const [revokeError, setRevokeError] = useState(null);  // { name, text }
   const { confirm, notify, notifyIfGone } = useDialogs();
   const nameId = useId();
   const scopeId = useId();
@@ -77,9 +80,15 @@ export function APIKeysSection() {
     failed.deliver('keys');
   };
 
+  const refresh = () => {
+    setRevokeError(null);
+    return reloadAndTell();
+  };
+
   const closeCreate = () => {
     if (creating) return;
     setShowModal(false);
+    setCreateError(null);
     if (unconfirmed.current) {
       unconfirmed.current = false;
       reloadAndTell();
@@ -91,6 +100,7 @@ export function APIKeysSection() {
 
     creatingRef.current = true;
     setCreating(true);
+    setCreateError(null);
     const name = newKeyName;
     try {
       const result = await createAPIKey(name, newKeyScope);
@@ -112,7 +122,9 @@ export function APIKeysSection() {
         unread.current = true;
         notify((taken ? keyTakenAfterUnconfirmed : keyUnconfirmed)(name, error), { kind: 'warning' });
       } else {
-        notify(`Failed to create key: ${error.message}`, { kind: 'error' });
+        const said = `Failed to create key: ${error.message}`;
+        setCreateError(said);
+        notifyIfGone(said, { kind: 'error' });
       }
     } finally {
       creatingRef.current = false;
@@ -143,6 +155,7 @@ export function APIKeysSection() {
 
     revokingRef.current = true;
     setRevoking(name);
+    setRevokeError(null);
     try {
       await revokeAPIKey(name);
       await reloadAndTell();
@@ -152,7 +165,9 @@ export function APIKeysSection() {
         notify(errorNotice(`revoking API key "${name}"`, error), { kind: 'warning' });
         await reloadAndTell();
       } else {
-        notify(`Failed to revoke key: ${error.message}`, { kind: 'error' });
+        const said = `Failed to revoke key: ${error.message}`;
+        setRevokeError({ name, text: said });
+        notifyIfGone(said, { kind: 'error' });
       }
     } finally {
       revokingRef.current = false;
@@ -165,7 +180,7 @@ export function APIKeysSection() {
       <div className="section-header">
         <h3>API Keys</h3>
         <span>
-          <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="API keys" />{' '}
+          <RefreshButton onClick={refresh} refreshing={refreshing} what="API keys" />{' '}
           <Btn
             label="+ Create New Key"
             onClick={() => setShowModal(true)}
@@ -201,24 +216,33 @@ export function APIKeysSection() {
               </tr>
             ) : (
               keys.map((key) => (
-                <tr key={key.name}>
-                  <td className="key-name">{key.name}</td>
-                  <td>{key.scope || (key.access ? `${key.access} (no scope)` : '—')}</td>
-                  <td>{localTime(key.created)}</td>
-                  <td>{localTime(key.last_used)}</td>
-                  <td>
-                    <BusyButton
-                      className="revoke-btn"
-                      onClick={() => handleRevokeKey(key.name)}
-                      busy={revoking === key.name}
-                      disabled={revoking !== null}
-                      title="Revoke key"
-                      aria-label={`Revoke API key ${key.name}`}
-                    >
-                      Revoke
-                    </BusyButton>
-                  </td>
-                </tr>
+                <Fragment key={key.name}>
+                  <tr>
+                    <td className="key-name">{key.name}</td>
+                    <td>{key.scope || (key.access ? `${key.access} (no scope)` : '—')}</td>
+                    <td>{localTime(key.created)}</td>
+                    <td>{localTime(key.last_used)}</td>
+                    <td>
+                      <BusyButton
+                        className="revoke-btn"
+                        onClick={() => handleRevokeKey(key.name)}
+                        busy={revoking === key.name}
+                        disabled={revoking !== null}
+                        title="Revoke key"
+                        aria-label={`Revoke API key ${key.name}`}
+                      >
+                        Revoke
+                      </BusyButton>
+                    </td>
+                  </tr>
+                  {revokeError?.name === key.name && (
+                    <tr>
+                      <td colSpan="5">
+                        <div role="alert" className="error-banner key-error">{revokeError.text}</div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               ))
             )}
           </tbody>
@@ -236,7 +260,7 @@ export function APIKeysSection() {
               type="text"
               placeholder="e.g., laptop-kasemo"
               value={newKeyName}
-              onChange={(e) => setNewKeyName(e.target.value)}
+              onChange={(e) => { setNewKeyName(e.target.value); setCreateError(null); }}
               readOnly={creating}
             />
           </div>
@@ -246,7 +270,7 @@ export function APIKeysSection() {
             <select
               id={scopeId}
               value={newKeyScope}
-              onChange={(e) => setNewKeyScope(e.target.value)}
+              onChange={(e) => { setNewKeyScope(e.target.value); setCreateError(null); }}
               disabled={creating}
             >
               {SCOPES.map((scope) => (
@@ -256,6 +280,8 @@ export function APIKeysSection() {
               ))}
             </select>
           </div>
+
+          {createError && <div role="alert" className="error-banner key-error">{createError}</div>}
 
           <div className="modal-buttons">
             <button

@@ -8,7 +8,7 @@ import { FakeEventSource } from './setup.js';
 import { fakePollTimers, pageText, renderPage, settle } from './helpers.jsx';
 import { createMockApi, reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
-import { confirmIfAsked, notices } from './dialogHelpers.jsx';
+import { confirmIfAsked } from './dialogHelpers.jsx';
 // Loaded up front. The setup page is lazy, and "does not redirect away after it
 // has been left" has to see it before its redirect timer fires: fetching its
 // code must not be part of that wait.
@@ -249,7 +249,8 @@ describe('API key creation', () => {
     });
     await type(within(container).getByPlaceholderText(/laptop-kasemo/), 'ci-bot');
     await click(api, button(container, 'Generate Key'));
-    expect(notices()).toContain("Failed to create key: Key name 'ci-bot' already exists");
+    expect(within(container).getByRole('alert').textContent)
+      .toBe("Failed to create key: Key name 'ci-bot' already exists");
     expect(alert).not.toHaveBeenCalled();
     expect(pageText(container)).not.toMatch(/Save Your Token/);
   });

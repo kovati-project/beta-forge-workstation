@@ -348,12 +348,14 @@ _loadout_curl() {
 }
 
 # _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
-# so when it was for want of a key the manager takes (401, 403).
+# so when it was for want of a key the manager takes (401, 403), or because it
+# cannot check access at the moment (503).
 _loadout_warn_if_refused() {
     local code why="no LOADOUT_API_KEY in the environment or docker/.env"
     code=$(_loadout_curl 5 -s -o /dev/null -w '%{http_code}' "$LOADOUT_API/status" 2>/dev/null) || return 0
-    [[ "$code" == 401 || "$code" == 403 ]] || return 0
+    [[ "$code" == 401 || "$code" == 403 || "$code" == 503 ]] || return 0
     [[ -z "${LOADOUT_API_KEY:-}" ]] || why="it does not accept LOADOUT_API_KEY"
+    [[ "$code" != 503 ]] || why="it cannot check access right now, see its log"
     echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch or other work of the manager cannot be seen, so it is not waited for." >&2
 }
 

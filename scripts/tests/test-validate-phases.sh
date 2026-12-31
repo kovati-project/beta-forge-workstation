@@ -514,6 +514,11 @@ keyed LOADOUT_API_KEY=nk_not-a-real-other-key
 check "a wrong key: says it is not accepted"              says 'it does not accept the LOADOUT_API_KEY'
 keyed STUB_REFUSAL=403 LOADOUT_API_KEY=nk_not-a-real-other-key
 check "403: named"                                        says '(HTTP 403)'
+keyed STUB_REFUSAL=503 LOADOUT_API_KEY=nk_not-a-real-other-key
+check "503: says access cannot be checked"                says 'The Loadout Manager cannot check access right now (HTTP 503)'
+check "503: the key is not said to be wrong"              lacks 'does not accept'
+check "503: the profile is not checked"                   says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
+check "503: no profile is called missing"                 lacks 'missing from GET /loadouts'
 keyed LOADOUT_API_KEY="$KEY"
 check "the key from the environment: all 9 pass"          says 'Result: 9 passed, 0 failed'
 echo "LOADOUT_API_KEY=$KEY" > "$REPO/docker/.env"

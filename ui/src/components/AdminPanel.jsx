@@ -72,8 +72,10 @@ export function AdminPanel() {
   // every action be. Nothing is broken, so it is said once and in no warning colour.
   const adminOnly = [statusReason, usersReason, groupsReason, appsReason, policiesReason, logsReason, keysReason]
     .find(isAdminOnly);
-  // An action refused for that same reason has nothing to add to the note.
-  const banner = adminOnly && error?.includes(adminOnly) ? null : error;
+  // An action refused for that same reason has nothing to add to the note. The note
+  // takes the place of the key list, so a refused revoke goes above it.
+  const said = error || (adminOnly && keyActions.revokeError?.text) || null;
+  const banner = adminOnly && said?.includes(adminOnly) ? null : said;
 
   const header = (
     <PageHeader title="Admin & Security" className="admin-header">
