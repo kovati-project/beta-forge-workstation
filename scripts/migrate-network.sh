@@ -54,10 +54,9 @@ KEPT_OFF=" compose.agentic.yml:dify-db compose.agentic.yml:dify-redis
  compose.auth.yml:postgres compose.auth.yml:redis "
 KEPT_OFF=" ${KEPT_OFF//$'\n'/} "
 
-# The command that recreates one of them from its compose file. -p with the project it
-# has now: named volumes belong to the project, and another name starts with empty ones.
-RECREATE="docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>"
-RECREATE_NOTE="<project>: the one the container has now, or its volumes stay behind. A database: back it up first. See docs/troubleshooting-runbook.md."
+# How to recreate a container differs by service (init services, extra compose files,
+# volumes), so no command is printed here.
+RUNBOOK="docs/troubleshooting-runbook.md, \"Services Can't Communicate\""
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -163,7 +162,7 @@ fi
 if (( ${#KEPT[@]} )); then
     echo "Kept off $TARGET by their compose file, left on $SOURCE:"
     printf '  . %s\n' "${KEPT[@]}"
-    echo "  Each gets its own networks when it is recreated from that file (a database: back it up first)."
+    echo "  Each gets its own networks when it is recreated; how depends on the service: $RUNBOOK."
     echo "  Until then, containers that were moved cannot reach them."
     echo ""
 fi
@@ -185,11 +184,9 @@ if ! grep -qx "$SOURCE" <<<"$NETWORKS"; then
     fi
 fi
 if (( ${#STRANDED[@]} )); then
-    echo "Created on the network $SOURCE, which is gone: they cannot be started without it."
+    echo "Created on the network $SOURCE, which is gone: they cannot be started again without it."
     printf '  . %s\n' "${STRANDED[@]}"
     echo "  Create it, run this script again, then start them:  docker network create $SOURCE"
-    echo "  Or recreate each:  $RECREATE"
-    echo "  $RECREATE_NOTE"
     exit 1
 fi
 
@@ -283,8 +280,7 @@ done
 echo ""
 echo "Done: $MIGRATED migrated, $FAILED failed"
 if [[ "$NEEDED" == true ]]; then
-    echo "Keep the network $SOURCE: containers created on it need it at every start until recreated (docker network prune and system prune remove it)."
-    echo "Recreate each:  $RECREATE"
-    echo "  $RECREATE_NOTE"
+    echo "Keep the network $SOURCE until these containers have been recreated: they need it at every start (docker network prune and system prune remove it)."
+    echo "How to recreate one depends on the service: $RUNBOOK."
 fi
 [[ "$FAILED" -eq 0 ]]

@@ -172,6 +172,10 @@ deploy --phase 3
 expect_run "nothing on docker_default: no migration" 0 "3" 'All phases completed successfully'
 STUB_STOPPED=1 deploy --phase 3
 expect_run "a stopped container on docker_default: it is migrated" 0 "m 3" 'on docker_default detected'
+printf '#!/usr/bin/env bash\necho m >> "%s/ran"\nexit 1\n' "$WORK" > "$REPO/scripts/migrate-network.sh"
+STUB_STOPPED=1 deploy --phase 3
+expect_run "the migration fails: said, and the run goes on" 0 "m 3" 'did not finish everything: see above'
+if grep -q 'again later' <<<"$OUT"; then fail "...without advice to run it again"; else pass "...without advice to run it again"; fi
 STUB_NO_PS=1 deploy --phase 3
 expect_run "the containers cannot be listed: said, and the run goes on" 0 "3" 'Could not look for containers on docker_default'
 

@@ -179,7 +179,7 @@ if [[ "$DRY_RUN" == false ]]; then
     elif [[ -n "$LEGACY" ]]; then
         warn "Containers on docker_default detected — moving this project's to ai-workstation..."
         bash "$REPO_ROOT/scripts/migrate-network.sh" \
-            || warn "Not every container was migrated (see above); run scripts/migrate-network.sh again later."
+            || warn "The network migration did not finish everything: see above."
     fi
 fi
 

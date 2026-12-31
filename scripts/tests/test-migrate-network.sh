@@ -391,9 +391,10 @@ echo "what was created on the old network"
 two ai-workstation
 run
 check "after a move: says the old network has to stay" has "Keep the network docker_default"
-check "...and how to recreate, with the project and the env file" \
-    has "docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>"
-check "...once, not per container" eval '[ "$(grep -c "Recreate each" <<<"$OUT")" -eq 1 ]'
+check "...and where to read how to recreate" \
+    has "How to recreate one depends on the service: docs/troubleshooting-runbook.md, \"Services Can't Communicate\"."
+check "...no command to copy" hasnt "docker compose"
+check "...once, not per container" eval '[ "$(grep -c "How to recreate" <<<"$OUT")" -eq 1 ]'
 run
 check "...not again when nothing is moved" hasnt "Keep the network"
 reset docker_default ai-workstation
@@ -425,7 +426,9 @@ for args in --check ""; do
     check "...names those of this project that need it" eval \
         'has ". a (running)" && has ". b (exited)" && has ". left (exited)" && has ". dify-db (exited)"'
     check "...not others, nor one created elsewhere" eval 'hasnt ". foreign" && hasnt ". new"'
-    check "...says the way out" eval 'has "docker network create docker_default" && has "docker compose -p <project>"'
+    check "...says the way out" eval 'has "run this script again, then start them:  docker network create docker_default"'
+    check "...and no recreate command" hasnt "docker compose"
+    check "...says they cannot be started again" has "cannot be started again without it"
     check "...and changes nothing" unchanged
     check "...with one listing and one inspect of them all" eval \
         '[ "$(grep -c "^docker ps " "$WORK/log")" -eq 1 ] && [ "$(grep -c "^docker inspect " "$WORK/log")" -eq 1 ]'
@@ -447,6 +450,24 @@ run STUB_NO_PS=every -- --check
 check "the containers cannot all be listed: exit 1, said" eval 'rc_is 1 && has "cannot list the containers"'
 run STUB_NO_SCAN=1 -- --check
 check "...nor inspected: exit 1, said" eval 'rc_is 1 && has "cannot inspect the containers"'
+
+echo "the runbook section the script points to"
+RB="$REPO/docs/troubleshooting-runbook.md"
+check "it is there" grep -qx "### Services Can't Communicate" "$RB"
+check "...with the command that the real-Docker test runs" eval \
+    '[ "$(awk "/<!-- recreate-command/{f=1} f && /^ *docker compose /{sub(/^ +/, \"\"); print; exit}" "$RB")" = "docker compose -p <project> --env-file docker/.env -f <file> up -d --force-recreate --no-deps <service>" ]'
+documented=$(sed -n 's/^ *- `\([a-z-]*\)`: `\([a-z-]*-init-permissions\)`$/\1 \2/p' "$RB" | sort)
+needed=$("${PYTHON:-python3}" - "$REPO"/docker/compose.*.yml <<'EOF'
+import sys, yaml
+for path in sys.argv[1:]:
+    for service, spec in yaml.safe_load(open(path))["services"].items():
+        for other in spec.get("depends_on") or []:
+            if other.endswith("-init-permissions"):
+                print(service, other)
+EOF
+)
+needed=$(sort <<<"$needed")
+check "...and the init services the compose files have" eval '[ -n "$needed" ] && [ "$documented" = "$needed" ]'
 
 echo "docker does not answer"
 for args in "" --check; do

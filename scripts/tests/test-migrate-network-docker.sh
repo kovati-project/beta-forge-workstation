@@ -5,8 +5,8 @@
 #
 # The script runs from a copy whose two network names are replaced by names of this
 # run, so it sees only the containers made here. The last part makes a container
-# with compose as an old host has it, moves it and runs the recreate command the
-# script prints. Creates and removes only its own mn-test-<random> networks,
+# with compose as an old host has it, moves it and runs the recreate command of
+# docs/troubleshooting-runbook.md. Creates and removes only its own mn-test-<random> networks,
 # containers and volumes. Needs docker with compose, and alpine.
 
 # shellcheck disable=SC2016  # the single-quoted words after `eval` are expanded by eval
@@ -27,8 +27,9 @@ DST="$P-dst"
 IMAGE=alpine
 OLD_PROJECT="${P}old"           # the project the compose-made container starts under
 OLD_NET="${OLD_PROJECT}_default"
-CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder" "$P-left" "$P-both" "$P-cmp")
-VOLUMES=("${OLD_PROJECT}_data" "${P}_data")    # the second only if compose is run without -p
+CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder" "$P-left" "$P-both" "$P-cmp" "$P-cinit" "$P-cidle")
+# the ${P}_ ones only if compose is run without -p
+VOLUMES=("${OLD_PROJECT}_data" "${OLD_PROJECT}_kept" "${P}_data" "${P}_kept")
 WORK="$(mktemp -d)" || exit 1
 cleanup() {
     local project ids
@@ -182,62 +183,99 @@ only_new both
 migrate
 check "again: nothing to migrate, exit 0" eval '[ "$RC" -eq 0 ] && has "nothing to migrate"'
 
-echo "the recreate command, on a container made with compose"
+echo "the runbook's recreate command, on containers made with compose"
 HOST="$WORK/old-host"
 FILE=compose.mnreal.yml
-SVC="$P-csvc"
+SVC="$P-csvc"     # container $P-cmp, running; needs the init service
+IDLE="$P-cidle"   # stopped when it is moved
+INIT="$P-cinit"   # one-shot that hands a file to $SVC's volume
 copy_script "$HOST" "$OLD_NET"
 echo "MN_MARK=$P" > "$HOST/docker/.env"
 # compose_file [network]: without one, as on an old host (the project's default network)
 compose_file() {
-    printf '%s\n' "name: $P" "services:" "  $SVC:" "    image: $IMAGE" "    container_name: $P-cmp" \
+    printf '%s\n' "name: $P" "services:" \
+        "  $INIT:" "    image: $IMAGE" "    container_name: $INIT" "    network_mode: none" \
+        '    command: ["sh", "-c", "echo ok > /data/handed"]' "    volumes:" "      - data:/data" \
+        "  $SVC:" "    image: $IMAGE" "    container_name: $P-cmp" \
         '    command: ["sleep", "600"]' "    stop_grace_period: 1s" "    volumes:" "      - data:/data" \
-        "volumes:" "  data:"
+        "    depends_on:" "      $INIT:" "        condition: service_completed_successfully" \
+        "  $IDLE:" "    image: $IMAGE" "    container_name: $IDLE" \
+        '    command: ["sleep", "600"]' "    stop_grace_period: 1s" "    volumes:" "      - kept:/data" \
+        "volumes:" "  data:" "  kept:"
     [ $# -eq 0 ] || printf '%s\n' "networks:" "  default:" "    name: $1" "    external: true"
 }
 compose_file > "$HOST/docker/$FILE"
 (cd "$HOST" && docker compose -p "$OLD_PROJECT" --env-file docker/.env -f "docker/$FILE" up -d) || die "compose up"
 compose_file "$DST" > "$HOST/docker/$FILE"   # the file as it is today
 docker exec "$P-cmp" sh -c "echo $P > /data/marker" || die "marker"
-marker() { [ "$(docker exec "$P-cmp" cat /data/marker)" = "$P" ]; }
-volumes() { docker volume ls -q --filter "name=$P" | sort; }
-label() { docker inspect --format "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$P-cmp"; }
-running_on_new() {
-    check "...it runs" [ "$(docker inspect --format '{{.State.Running}}' "$P-cmp")" = true ]
-    check "...on the new network only" [ "$(networks "$P-cmp")" = "$DST" ]
-    check "...its service name resolves" resolves "$SVC"
-    check "...and the marker is in its volume" marker
+docker exec "$IDLE" sh -c "echo $P > /data/marker" || die "marker"
+docker stop "$IDLE" >/dev/null || die "stop $IDLE"
+marker() { [ "$(docker exec "$1" cat /data/marker)" = "$P" ]; }
+volumes() { docker volume ls -q --filter "name=$P" | sort | tr '\n' ' '; }
+label() { docker inspect --format "{{index .Config.Labels \"com.docker.compose.$2\"}}" "$1"; }
+running() { [ "$(docker inspect --format '{{.State.Running}}' "$1")" = "$2" ]; }
+created_on_new() { [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$1")" = "$DST" ]; }
+# works <container> <service>
+works() {
+    check "...$1 runs" running "$1" true
+    check "...on the new network only" [ "$(networks "$1")" = "$DST" ]
+    check "...its service name resolves" resolves "$2"
+    check "...and the marker is in its volume" marker "$1"
 }
-check "it starts on the project's default network only" [ "$(networks "$P-cmp")" = "$OLD_NET" ]
+check "one starts on the project's default network only" [ "$(networks "$P-cmp")" = "$OLD_NET" ]
 
 OUT=$(bash "$HOST/scripts/migrate-network.sh" 2>&1); RC=$?
 echo "$OUT"
-check "moved" eval '[ "$RC" -eq 0 ] && has "Done: 1 migrated, 0 failed"'
+check "both moved" eval '[ "$RC" -eq 0 ] && has "Done: 2 migrated, 0 failed"'
 check "says that the old network has to stay" has "Keep the network $OLD_NET"
-recreate=$(sed -n 's/^Recreate each:  //p' <<<"$OUT")
-check "prints a compose command to recreate" eval '[[ "$recreate" == "docker compose -p <project> "* ]]'
-recreate=${recreate//<file>/$FILE}
-recreate=${recreate//<service>/$(label service)}
-without_p=${recreate//-p <project> /}
-recreate=${recreate//<project>/$(label project)}
-echo "  running: $recreate"
-check "the command works" eval '(cd "$HOST" && bash -c "$recreate")'
-running_on_new
-check "...it was created on the new network" \
-    [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$P-cmp")" = "$DST" ]
-check "...and no second volume was made" [ "$(volumes)" = "${OLD_PROJECT}_data" ]
 
-# Not asserted: what a given compose does without -p. It cannot reach the volume above,
-# which belongs to the other project.
+runbook=$(awk '/<!-- recreate-command/{f=1} f && /^ *docker compose /{sub(/^ +/, ""); print; exit}' \
+    "$REPO/docs/troubleshooting-runbook.md")
+check "the runbook has the command" [ -n "$runbook" ]
+# command_for <container>: the runbook's line, filled in as the runbook says
+command_for() {
+    local cmd=$runbook
+    cmd=${cmd//<project>/$(label "$1" project)}
+    cmd=${cmd//<file>/$(label "$1" project.config_files)}
+    echo "${cmd//<service>/$(label "$1" service)}"
+}
+run_in_host() { echo "  running: $1"; (cd "$HOST" && bash -c "$1"); }
+
+# the init service: the same command ending in "up --no-deps <init service>"
+init_cmd=$(command_for "$P-cmp")
+init_cmd="${init_cmd%% up -d *} up --no-deps $INIT"
+docker exec "$P-cmp" rm /data/handed || die "the init service left no file"
+check "the init command works" run_in_host "$init_cmd"
+check "...and hands the same volume its file again" docker exec "$P-cmp" test -f /data/handed
+
+recreate=$(command_for "$P-cmp")
+check "the command works" run_in_host "$recreate"
+works "$P-cmp" "$SVC"
+check "...it was created on the new network" created_on_new "$P-cmp"
+
+idle_cmd=$(command_for "$IDLE")
+idle_cmd=${idle_cmd/ up -d / up --no-start }
+check "for the stopped one, with --no-start, it works" run_in_host "$idle_cmd"
+check "...it is not running" running "$IDLE" false
+check "...it is on the new network only" [ "$(networks "$IDLE")" = "$DST" ]
+check "...and was created on it" created_on_new "$IDLE"
+check "...with its volume" \
+    [ "$(docker inspect --format '{{range .Mounts}}{{.Name}}{{end}}' "$IDLE")" = "${OLD_PROJECT}_kept" ]
+check "no other volume was made" [ "$(volumes)" = "${OLD_PROJECT}_data ${OLD_PROJECT}_kept " ]
+
+# Not asserted: what a given compose does without -p. It cannot reach the volumes above,
+# which belong to the other project.
 echo "  the same command without -p says:"
-(cd "$HOST" && bash -c "$without_p") 2>&1 | sed 's/^/    /'
-echo "  volumes of this run afterwards:"
-volumes | sed 's/^/    /'
-check "the container and its data are as before" marker
+project=$(label "$P-cmp" project)
+(cd "$HOST" && bash -c "${recreate//-p $project /}") 2>&1 | sed 's/^/    /'
+echo "  volumes of this run afterwards: $(volumes)"
+check "the container and its data are as before" marker "$P-cmp"
 
 check "the old network can be removed" docker network rm "$OLD_NET"
-check "it restarts" docker restart "$P-cmp"
-running_on_new
+check "one restarts" docker restart "$P-cmp"
+works "$P-cmp" "$SVC"
+check "the other starts" docker start "$IDLE"
+works "$IDLE" "$IDLE"
 
 echo
 echo "$PASSES passed, $FAILS failed"

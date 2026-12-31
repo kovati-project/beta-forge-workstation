@@ -987,18 +987,44 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    attached to it any more. If it is gone, `migrate-network.sh --check` names the containers;
    `docker network create docker_default`, run the script, then `docker start <name>`.
 
-   To recreate one from its compose file (a database: back it up first):
+   **Recreating such a container** is only needed to get rid of `docker_default`. Keeping the
+   network is safe. Leave a database (`postgres`, `authentik-postgres`, `dify-db`, Qdrant) as
+   it is; to move it, follow the backup and restore guide
+   ([restore-new-machine.md](runbooks/restore-new-machine.md)). Before you recreate:
+
+   - **Named volumes** (`docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' <name>`):
+     back up first (`sudo bash scripts/backup.sh`). The image version may change to the one in
+     today's file. The volumes belong to the container's old project: keeping `-p` keeps them.
+     Deploy scripts expect the project named in the compose file: they can remove a stopped
+     container of another project, and what they then create starts with new, empty volumes
+     (the old data stays in the old volume).
+   - **Stopped now, or a model or GPU tool** (inference, training, studio): use
+     `up --no-start` in place of `up -d`, so that nothing starts. Run models with a loadout
+     switch as usual.
+   - **More than one compose file** in the label below: give each as its own `-f`.
+   - **An init service** hands these their files. Run it first, with the same command ending
+     in `up --no-deps <init service>` (if its name is in use, `docker rm` that one-shot):
+     - `alertmanager`: `alertmanager-init-permissions`
+     - `caddy`: `caddy-init-permissions`
+     - `dify-api`: `dify-init-permissions`
+     - `dify-plugin-daemon`: `dify-init-permissions`
+     - `minio`: `minio-init-permissions`
+     - `qdrant`: `qdrant-init-permissions`
+
+   The project, service and compose files of a container:
 
    ```bash
-   # as you; <name> is the container, <file> and <service> its compose file and service
-   P=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' <name>)
-   docker compose -p "$P" --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>
+   docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}
+   {{index .Config.Labels "com.docker.compose.service"}}
+   {{index .Config.Labels "com.docker.compose.project.config_files"}}' <name>
    ```
 
-   Keep `-p`: named volumes belong to the project. Without it, compose takes the name in the
-   file, the old container still holds the container name, and once that is removed the new
-   one starts with empty volumes. For a GPU service use `up --no-start` in place of `up -d`,
-   which creates it without starting it.
+   Then, as you, in the repository folder:
+
+   <!-- recreate-command: test-migrate-network-docker.sh runs the line below -->
+   ```bash
+   docker compose -p <project> --env-file docker/.env -f <file> up -d --force-recreate --no-deps <service>
+   ```
 
 2. **Ports not exposed correctly**
    ```bash
