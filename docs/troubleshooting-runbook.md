@@ -73,16 +73,18 @@ before the file was damaged, as a later one holds the damaged file. The copy hol
 ```bash
 sudo ls /data/backups                                   # pick a run
 B=/data/backups/<date-time>/docker-env
-sudo test -s "$B" && (umask 077
+sudo test -f "$B" && sudo test -s "$B" && (umask 077
   { [ ! -f docker/.env ] || cp docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)"; } &&
   sudo cat "$B" > docker/.env)
 bash scripts/start-all.sh                               # at boot: sudo systemctl start ai-workstation
 ```
 
 If the last `sudo cat` fails, the `.bak-before-restore-` copy beside `docker/.env` has the old one.
-Settings added since that run have to be added again. Without a copy, add the missing lines with
-the values the stacks were set up with. Do not run `init-secrets.sh` without an option: it makes
-new passwords, which the existing databases refuse.
+Settings added since that run have to be added again. If `docker/.env` had been removed, or replaced
+by another file, also run `docker restart loadout-manager`: it still holds the old one.
+
+Without a copy, add the missing lines with the values the stacks were set up with. Do not run
+`init-secrets.sh` without an option: it makes new passwords, which the existing databases refuse.
 
 A lost `LANGFUSE_DB_PASSWORD` need not be the old one: put a new value of at least 16 letters and
 digits on its line, start the `postgres` container if it is not running (`docker start postgres`),

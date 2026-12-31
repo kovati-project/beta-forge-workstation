@@ -1882,7 +1882,7 @@ check "empty file: says what was done and how to get the file back" bash -c \
     'grep -q "Nothing was started and nothing was added to the file" "$WORK/err" \
      && grep -q "do not replace it" "$WORK/err" \
      && grep -qxF "    b=$WORK/data/backups/<date-time>/docker-env" "$WORK/err" \
-     && grep -qxF "    (umask 077; sudo test -s \"\$b\" && { [ ! -f $0 ] || cp $0 $0.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $0)" "$WORK/err" \
+     && grep -qxF "    (umask 077; sudo test -f \"\$b\" && sudo test -s \"\$b\" && { [ ! -f $0 ] || cp $0 $0.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $0)" "$WORK/err" \
      && grep -q "If the last .sudo cat. fails, the .bak-before-restore- copy" "$WORK/err" \
      && grep -q "Do not run init-secrets.sh" "$WORK/err"' "$ENVF"
 check "empty file: Docker answered, and it does not say otherwise" bash -c '! grep -q "Docker did not say" "$WORK/err"'
@@ -2091,6 +2091,9 @@ for how in printed runbook; do
         old_env; restore "$how" "$bad"
         check "$how command, $bad run: the file is as it was"  kept
     done
+    # pasted as it is: the shell reads <...> as a redirect, and the folder is left
+    old_env; restore "$how" "<date-time>"
+    check "$how command, run name not filled in: the file is as it was"  kept
     old_env; restore "$how" good
     check "$how command, good run: restored"                   restored
     check "$how command, good run: the old file kept, 0600"    copy_is_old

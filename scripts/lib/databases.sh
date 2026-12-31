@@ -421,9 +421,10 @@ require_db_settings() {
         echo "  Put it back from a copy by writing into it (do not replace it: the Loadout Manager"
         echo "  mounts this one file):"
         # The shell empties the file before `cat` runs: test the copy and keep the file first.
+        # -f: with <date-time> left in, b is the backup folder, and -s is true for a folder.
         printf -v quoted '%q' "$file"
         echo "    b=/data/backups/<date-time>/docker-env"
-        echo "    (umask 077; sudo test -s \"\$b\" && { [ ! -f $quoted ] || cp $quoted $quoted.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $quoted)"
+        echo "    (umask 077; sudo test -f \"\$b\" && sudo test -s \"\$b\" && { [ ! -f $quoted ] || cp $quoted $quoted.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $quoted)"
         echo "  If the last \`sudo cat\` fails, the .bak-before-restore- copy beside the file has the old one."
         echo "  Take the newest backup run that still has these settings. Without a copy, add the"
         echo "  lines with the values the stacks were set up with. Do not run init-secrets.sh"
