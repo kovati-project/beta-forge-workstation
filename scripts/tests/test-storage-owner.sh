@@ -34,7 +34,8 @@ LOG="$WORK/log"
 ME=4242     # the user who runs the scripts
 SCRIPTS=(setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh)
 mkdir -p "$STUB" "$COPY/scripts/lib"
-cp "$REPO/scripts/lib/args.sh" "$REPO/scripts/lib/storage-owner.sh" "$COPY/scripts/lib/"
+cp "$REPO/scripts/lib/args.sh" "$REPO/scripts/lib/storage-owner.sh" "$REPO/scripts/lib/data-disk.sh" "$COPY/scripts/lib/"
+cp "$REPO/scripts/mark-data-disk.sh" "$COPY/scripts/"   # setup-storage.sh calls it; tested in test-data-disk.sh
 for s in "${SCRIPTS[@]}"; do
     sed "s#/data\([/ \"']\|\$\)#$DATA\1#g" "$REPO/scripts/$s" > "$COPY/scripts/$s"
 done

@@ -296,7 +296,9 @@ switch ($Method) {
             "--exclude=/scripts/.deployed-commit",
             "--exclude=/scripts/.last-applied-commit",
             "--exclude=/scripts/.last-applied-commit.running*",
-            "--exclude=/scripts/.resume-loadout"
+            "--exclude=/scripts/.resume-loadout",
+            "--exclude=/scripts/.data-disk",
+            "--exclude=/scripts/.data-disk.*"
         )
         if ($Delete) { $rsyncArgs += "--delete" }
         if ($DryRun) { $rsyncArgs += "--dry-run" }

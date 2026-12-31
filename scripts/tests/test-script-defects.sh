@@ -1901,6 +1901,7 @@ chmod +x "$ISTUB/id"
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
 done
+cp "$REAL_ROOT/scripts/mark-data-disk.sh" "$REPO/scripts/"   # setup-storage.sh calls it
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
     check "$s: exits 0"                                      rc_is 0

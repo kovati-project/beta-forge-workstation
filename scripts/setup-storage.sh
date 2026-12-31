@@ -13,6 +13,8 @@ Creates the base directories under /data with sudo (loadout-manager, models/vllm
 models/hf-cache, docker, checkpoints, datasets) and gives the models, checkpoints and
 datasets ones to the user running it, also under sudo. Only a directory that still
 belongs to root changes owner, never what is inside it. Safe to re-run.
+A /data that is a disk of its own and holds no file yet is marked as the data disk
+(mark-data-disk.sh).
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -45,6 +47,10 @@ if [ -n "$closed" ]; then
     echo "NOTE: only root can open ${closed//$'\n'/ }. If that is not on purpose:"
     echo "  sudo chmod 755 ${closed//$'\n'/ }"
 fi
+
+# A new data disk is marked; any other gets one line that says how (mark-data-disk.sh)
+bash "$(dirname "${BASH_SOURCE[0]}")/mark-data-disk.sh" --new-disk /data \
+    || echo "Data disk: not marked (see above). Later: bash scripts/mark-data-disk.sh"
 
 echo "Storage layout created:"
 df -h /data 2>/dev/null || df -h /

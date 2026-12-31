@@ -375,6 +375,13 @@ enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
 headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
+Live connections follow changes to access settings and keys. `/ws` and the event
+streams (service logs, stack update, backup, setup, database waits) are checked
+again about once a second against `docker/.env` and the key file, and closed when
+those no longer admit them: `/ws` with code 1008, a stream after the line
+`Live view closed: ...`. What a stream was showing runs on. A `docker/.env` or
+key file that cannot be read closes nothing: it counts as last read.
+
 ### When docker/.env cannot be read (503)
 
 The switches above live in `docker/.env`. If that file is there but cannot be
@@ -549,8 +556,8 @@ but cannot be read (no permission, not JSON, a folder), a request that needs
 sign-in and has only an API key to do it with answers **503**, `API keys cannot
 be checked right now: ...`: the key is not known to be wrong, and nobody is let
 in by it. A sign-in through Authentik works as before, a request without a key
-gets 401 as before, and what is open without credentials stays open; `/ws` is
-refused. The loadout-manager log names the file. Repair or restore it on the
+gets 401 as before, and what is open without credentials stays open; a new `/ws`
+is refused. The loadout-manager log names the file. Repair or restore it on the
 host; it is read again at the next request.
 
 A missing or empty file holds no keys (401). A file in which only some entries

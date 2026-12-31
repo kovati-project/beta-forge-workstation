@@ -27,7 +27,7 @@ Usage: sudo bash scripts/install-backup-timer.sh [--remove] [-h|--help]
 
 Installs or updates ai-workstation-backup.service and .timer in
 /etc/systemd/system and enables the timer, which runs scripts/backup.sh every
-night. No backup is run now.
+night. No backup is run now. The service waits for /data to be mounted.
 
   --remove  disable the timer and delete both units
 
@@ -136,6 +136,8 @@ cat > "$UNIT_DIR/$UNIT.service" <<EOF
 Description=AI Workstation nightly backup (scripts/backup.sh $MODE)
 Requires=docker.service
 After=docker.service
+# Not before the data disk is mounted: a backup of the empty folder looks like any other
+RequiresMountsFor=/data
 
 [Service]
 Type=oneshot

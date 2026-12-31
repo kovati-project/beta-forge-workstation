@@ -51,6 +51,7 @@ ALLOW = {
     "configs/postgres/init.sql": "rendered on the host by scripts/init-secrets.sh",
     "configs/searxng/settings.yml": "rendered on the host by scripts/init-secrets.sh",
     "loadout-manager/static*": "UI build output, made on the host by scripts/deploy-ui.sh",
+    "scripts/.data-disk": "written on the host by scripts/mark-data-disk.sh",
     "scripts/.deployed-commit": "written on the host by sync-and-deploy.ps1",
     "scripts/.last-applied-commit*": "state files that scripts/update.sh writes on the host",
     "./convert-fp8-block.py": "model card link; stage-hf-upload.sh puts the script beside the card",
