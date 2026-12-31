@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 INVALID = "Qdrant returned an invalid response"
+NOT_CONFIRMED = "; the collection may or may not have been deleted"
 ODD = {
     "a page": {"text": "<html>secret-page</html>"},
     "empty object": {"json": {}},
@@ -49,7 +50,7 @@ def test_collections_without_names(api, monkeypatch, listed):
                          ids=["a page", "other json"])
 def test_a_404_that_is_not_qdrants_is_not_a_missing_collection(api, monkeypatch, answer):
     _qdrant(monkeypatch, lambda request: httpx.Response(404, **answer))
-    _says(api.client.delete("/api/vectors/collections/docs"), 502, INVALID + "; reload the list")
+    _says(api.client.delete("/api/vectors/collections/docs"), 502, INVALID + NOT_CONFIRMED)
     _says(api.client.post("/api/vectors/search", params={"collection": "docs"}, json=[0.1]), 502, INVALID)
     _says(api.client.get("/api/storage/detail", params={"type": "qdrant", "name": "docs"}), 502, INVALID)
 
@@ -88,7 +89,7 @@ def test_delete_is_not_reported_as_done(api, monkeypatch, answer):
     from api import activity
     _qdrant(monkeypatch, lambda request: httpx.Response(200, **answer))
     activity.activity_log.clear()
-    _says(api.client.delete("/api/vectors/collections/docs"), 502, INVALID + "; reload the list")
+    _says(api.client.delete("/api/vectors/collections/docs"), 502, INVALID + NOT_CONFIRMED)
     assert [e["detail"] for e in activity.activity_log] == [
         "delete of a collection may have failed: Qdrant returned an invalid response"]
 
