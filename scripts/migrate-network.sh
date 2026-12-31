@@ -8,6 +8,9 @@
 # Running and stopped containers are moved, those of this project only (by their
 # compose labels), each with the network aliases it has on docker_default.
 #
+# A container that was created on docker_default looks for that network at every
+# start, also after it was moved: keep the network until it has been recreated.
+#
 # Usage:
 #   bash scripts/migrate-network.sh          # migrate and disconnect
 #   bash scripts/migrate-network.sh --check  # report only, no changes
@@ -24,7 +27,11 @@ container keeps its aliases, but none that another container already has there.
 Left where they are, and named: containers of others, and services that their
 compose file keeps off ai-workstation.
 
-  --check  report only, change nothing; exit 1 if something is left to move
+A container created on docker_default needs that network at every start, also
+after it was moved, until it is recreated. When the network is gone, this
+project's containers that need it are named (exit 1).
+
+  --check  report only, change nothing; exit 1 if something is left to do
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -46,6 +53,11 @@ KEPT_OFF=" compose.agentic.yml:dify-db compose.agentic.yml:dify-redis
  compose.auth.yml:authentik compose.auth.yml:authentik-worker
  compose.auth.yml:postgres compose.auth.yml:redis "
 KEPT_OFF=" ${KEPT_OFF//$'\n'/} "
+
+# The command that recreates one of them from its compose file. -p with the project it
+# has now: named volumes belong to the project, and another name starts with empty ones.
+RECREATE="docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>"
+RECREATE_NOTE="<project>: the one the container has now, or its volumes stay behind. A database: back it up first. See docs/troubleshooting-runbook.md."
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -109,7 +121,7 @@ if grep -qx "$SOURCE" <<<"$NETWORKS"; then
 fi
 
 # Sort them: to move, kept off the target by compose, or not ours.
-declare -A ID_OF STATE_OF
+declare -A ID_OF STATE_OF MODE_OF
 MOVE=()
 KEPT=()
 OTHERS=()
@@ -119,10 +131,12 @@ for id in $IDS; do
 {{index .Config.Labels "com.docker.compose.project"}}
 {{index .Config.Labels "com.docker.compose.service"}}
 {{index .Config.Labels "com.docker.compose.project.working_dir"}}
-{{index .Config.Labels "com.docker.compose.project.config_files"}}')
-    { read -r name; read -r state; read -r project; read -r service; read -r dir; read -r files; } <<<"$info" || true
+{{index .Config.Labels "com.docker.compose.project.config_files"}}
+{{.HostConfig.NetworkMode}}')
+    { read -r name; read -r state; read -r project; read -r service; read -r dir; read -r files; read -r mode; } <<<"$info" || true
     name=${name#/}
     ID_OF[$name]=$id
+    MODE_OF[$name]=$mode
     STATE_OF[$name]=""
     [[ "$state" == running ]] || STATE_OF[$name]=" ($state)"
     if ! file=$(our_file "$project" "$dir" "$files"); then
@@ -152,6 +166,31 @@ if (( ${#KEPT[@]} )); then
     echo "  Each gets its own networks when it is recreated from that file (a database: back it up first)."
     echo "  Until then, containers that were moved cannot reach them."
     echo ""
+fi
+
+# Without the source network, a container created on it cannot be started. A moved one
+# has nothing on it any more, so look at what each container was created on.
+STRANDED=()
+if ! grep -qx "$SOURCE" <<<"$NETWORKS"; then
+    ALL=$(docker ps -aq --no-trunc) || die "cannot list the containers (see above)"
+    if [[ -n "$ALL" ]]; then
+        # shellcheck disable=SC2086,SC2016  # one argument per id; a Go template
+        infos=$(docker inspect --type container --format '{{.Name}}|{{.HostConfig.NetworkMode}}|{{.State.Status}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{index .Config.Labels "com.docker.compose.project.config_files"}}' $ALL) \
+            || die "cannot inspect the containers (see above); run this again"
+        while IFS='|' read -r name mode state project dir files; do
+            [[ "$mode" == "$SOURCE" ]] || continue
+            our_file "$project" "$dir" "$files" >/dev/null || continue
+            STRANDED+=("${name#/} ($state)")
+        done <<<"$infos"
+    fi
+fi
+if (( ${#STRANDED[@]} )); then
+    echo "Created on the network $SOURCE, which is gone: they cannot be started without it."
+    printf '  . %s\n' "${STRANDED[@]}"
+    echo "  Create it, run this script again, then start them:  docker network create $SOURCE"
+    echo "  Or recreate each:  $RECREATE"
+    echo "  $RECREATE_NOTE"
+    exit 1
 fi
 
 if (( ${#MOVE[@]} == 0 )); then
@@ -189,6 +228,7 @@ done
 echo "Migrating to $TARGET..."
 MIGRATED=0
 FAILED=0
+NEEDED=false  # a moved container was created on the source network
 for c in "${MOVE[@]}"; do
     id=${ID_OF[$c]}
     # shellcheck disable=SC2016  # a Go template
@@ -233,6 +273,7 @@ for c in "${MOVE[@]}"; do
             echo "      does not have the name '$a' on $TARGET: it was connected there without it"
         done
         (( MIGRATED++ )) || true
+        [[ "${MODE_OF[$c]}" != "$SOURCE" ]] || NEEDED=true
     else
         echo "  ⚠  $c — not migrated, see the error above"
         (( FAILED++ )) || true
@@ -241,4 +282,9 @@ done
 
 echo ""
 echo "Done: $MIGRATED migrated, $FAILED failed"
+if [[ "$NEEDED" == true ]]; then
+    echo "Keep the network $SOURCE: containers created on it need it at every start until recreated (docker network prune and system prune remove it)."
+    echo "Recreate each:  $RECREATE"
+    echo "  $RECREATE_NOTE"
+fi
 [[ "$FAILED" -eq 0 ]]

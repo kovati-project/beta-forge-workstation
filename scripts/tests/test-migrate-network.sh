@@ -86,19 +86,36 @@ network)
 ps)
     net="" all=""
     for a in "$@"; do case "$a" in network=*) net=${a#network=} ;; -a*) all=1 ;; esac; done
-    [ "$net" != "${STUB_NO_PS:-}" ] || die "Error: cannot list"
+    [ "${net:-every}" != "${STUB_NO_PS:-}" ] || die "Error: cannot list"
     for c in "$d"/c/*; do
-        [ -e "$c/on/$net" ] && { [ -n "$all" ] || [ "$(cat "$c/state")" = running ]; } && cat "$c/id"
+        [ -d "$c" ] && { [ -z "$net" ] || [ -e "$c/on/$net" ]; } \
+            && { [ -n "$all" ] || [ "$(cat "$c/state")" = running ]; } && cat "$c/id"
     done
     exit 0 ;;
+start) # as Docker does: the network a container was created on has to exist
+    c=$(find_c "$2") || exit 1
+    mode=$(cat "$c/mode")
+    [ -z "$mode" ] || [ -e "$d/net/$mode" ] || die "Error: network $mode not found"
+    echo running > "$c/state" ;;
 inspect)
-    ref=${!#}
-    format=""
-    while [ $# -gt 1 ]; do [ "$1" != --format ] || format=$2; shift; done
-    c=$(find_c "$ref") || exit 1
+    shift
+    format="" refs=()
+    while [ $# -gt 0 ]; do
+        case "$1" in --type) shift 2 ;; --format) format=$2; shift 2 ;; *) refs+=("$1"); shift ;; esac
+    done
+    if [[ "$format" == *"NetworkMode}}|"* ]]; then
+        [ -z "${STUB_NO_SCAN:-}" ] || die "Error: cannot inspect"
+        for ref in "${refs[@]}"; do
+            c=$(find_c "$ref") || exit 1
+            { read -r project; read -r _; read -r wd; read -r files; } < "$c/labels"
+            echo "/${c##*/}|$(cat "$c/mode")|$(cat "$c/state")|$project|$wd|$files"
+        done
+        exit 0
+    fi
+    c=$(find_c "${refs[0]}") || exit 1
     [ "${c##*/}" != "${STUB_NO_INSPECT:-}" ] || die "Error: cannot inspect"
     case "$format" in
-    *State.Status*) echo "/${c##*/}"; cat "$c/state" "$c/labels" ;;
+    *State.Status*) echo "/${c##*/}"; cat "$c/state" "$c/labels" "$c/mode" ;;
     *.Aliases*) net=${format#*Networks \"}; cat "$c/on/${net%%\"*}" 2>/dev/null; exit 0 ;;
     *println\ \$n*) ls "$c/on" ;;
     "{{.Name}}") echo "/${c##*/}" ;;
@@ -120,11 +137,14 @@ ctr() {
     printf '%s' "$1" | sha256sum | cut -c1-64 > "$D/c/$1/id"
     echo "$2" > "$D/c/$1/state"
     printf '%s\n' "$3" "$4" "$5" "$6" > "$D/c/$1/labels"
+    : > "$D/c/$1/mode"
 }
-# join <name> <network> [alias...]; as older Docker, the short id is an alias too
+# join <name> <network> [alias...]; as older Docker, the short id is an alias too.
+# The first network is the one the container was created on (NetworkMode).
 join() {
     local c=$1 n=$2
     shift 2
+    [ -s "$D/c/$c/mode" ] || echo "$n" > "$D/c/$c/mode"
     printf '%s\n' "$@" "$(cut -c1-12 "$D/c/$c/id")" > "$D/c/$c/on/$n"
 }
 # ours <name> <state> <compose file> <service>: made from this checkout, on docker_default
@@ -366,6 +386,67 @@ ours zeta running compose.studio.yml zeta
 run
 check "the name of a container that is moved later is not given either" eval '[ "$(aliases alpha)" = web ]'
 check "...and that is said" has "not given the name 'zeta'"
+
+echo "what was created on the old network"
+two ai-workstation
+run
+check "after a move: says the old network has to stay" has "Keep the network docker_default"
+check "...and how to recreate, with the project and the env file" \
+    has "docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>"
+check "...once, not per container" eval '[ "$(grep -c "Recreate each" <<<"$OUT")" -eq 1 ]'
+run
+check "...not again when nothing is moved" hasnt "Keep the network"
+reset docker_default ai-workstation
+ours a running compose.storage.yml a
+echo other_net > "$D/c/a/mode"   # connected to docker_default later, not created on it
+run
+check "a moved container created elsewhere: no such note" eval 'moved a && hasnt "Keep the network"'
+two ai-workstation
+run -- --check
+check "...and none from --check" hasnt "Keep the network"
+
+gone() { # moved earlier, one still attached, kept off, of others; then the network goes
+    reset docker_default ai-workstation
+    ours a running compose.storage.yml a
+    ours b exited compose.storage.yml b
+    ctr foreign exited docker web "$WORK/other/docker" "$WORK/other/docker/docker-compose.yml"
+    join foreign docker_default web
+    run
+    ours left exited compose.storage.yml left
+    ours dify-db exited compose.agentic.yml dify-db
+    ctr new exited ai-webui new "$COPY/docker" "$COPY/docker/compose.webui.yml"
+    join new ai-workstation new
+    rm "$D/net/docker_default"
+}
+for args in --check ""; do
+    gone
+    run -- $args
+    check "the network gone $args: exit 1" rc_is 1
+    check "...names those of this project that need it" eval \
+        'has ". a (running)" && has ". b (exited)" && has ". left (exited)" && has ". dify-db (exited)"'
+    check "...not others, nor one created elsewhere" eval 'hasnt ". foreign" && hasnt ". new"'
+    check "...says the way out" eval 'has "docker network create docker_default" && has "docker compose -p <project>"'
+    check "...and changes nothing" unchanged
+    check "...with one listing and one inspect of them all" eval \
+        '[ "$(grep -c "^docker ps " "$WORK/log")" -eq 1 ] && [ "$(grep -c "^docker inspect " "$WORK/log")" -eq 1 ]'
+done
+start() { PATH="$STUB:$PATH" STUB_LOG="$WORK/log" STUB_STATE="$D" docker start "$1" >/dev/null 2>&1; }
+check "(the stand-in refuses the start, as Docker does)" eval '! start b'
+: > "$D/net/docker_default"
+run
+check "the network created again: the run moves what is still on it" eval 'rc_is 0 && moved left'
+check "...and they start" eval 'start a && start b && start left'
+
+reset ai-workstation
+ctr new running ai-webui new "$COPY/docker" "$COPY/docker/compose.webui.yml"
+join new ai-workstation new
+run -- --check
+check "a host that never had the old network: exit 0" rc_is 0
+check "...and nothing but that there is nothing to do" eval '[ "$OUT" = "  ✓ No containers on docker_default — nothing to migrate" ]'
+run STUB_NO_PS=every -- --check
+check "the containers cannot all be listed: exit 1, said" eval 'rc_is 1 && has "cannot list the containers"'
+run STUB_NO_SCAN=1 -- --check
+check "...nor inspected: exit 1, said" eval 'rc_is 1 && has "cannot inspect the containers"'
 
 echo "docker does not answer"
 for args in "" --check; do

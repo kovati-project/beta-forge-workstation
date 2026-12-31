@@ -20,7 +20,7 @@ P="mn-test-$$-$RANDOM$RANDOM"
 SRC="$P-src"
 DST="$P-dst"
 IMAGE=alpine
-CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder")
+CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder" "$P-left" "$P-both")
 WORK="$(mktemp -d)" || exit 1
 cleanup() {
     docker rm -f "${CTRS[@]}" >/dev/null 2>&1
@@ -89,6 +89,7 @@ check "...reports the stopped ones" eval 'has "- $P-down (exited)" && has "- $P-
 OUT=$(bash "$WORK/scripts/migrate-network.sh" 2>&1); RC=$?
 echo "$OUT"
 check "exit 0, three moved" eval '[ "$RC" -eq 0 ] && has "Done: 3 migrated, 0 failed"'
+check "says that the old network has to stay" has "Keep the network $SRC"
 for c in up down new; do
     check "$c is on the new network only" [ "$(networks "$P-$c")" = "$DST" ]
 done
@@ -98,14 +99,66 @@ check "...and of stopped ones" eval 'has_alias "$P-down" "$P-svc-down" && has_al
 check "an alias another container has there is not given" eval '! has_alias "$P-up" "$P-dup"'
 check "the alias resolves on the new network" resolves "$P-svc-up"
 
-echo "start without the old network"
-docker rm -f "$P-foreign" >/dev/null || die "rm $P-foreign"
-check "the old network can be removed" docker network rm "$SRC"
+# only_new <suffix>: on the new network only, and its alias resolves there
+only_new() {
+    check "$1 is on the new network only" [ "$(networks "$P-$1")" = "$DST" ]
+    check "...and its alias resolves" resolves "$P-svc-$1"
+}
+migrate() { OUT=$(bash "$WORK/scripts/migrate-network.sh" "$@" 2>&1); RC=$?; echo "$OUT"; }
+remove_old() { check "the old network can be removed" docker network rm "$SRC"; }
+create_old() { docker network create "$SRC" >/dev/null || die "network $SRC"; }
+
+echo "start with the old network still there"
 for c in down new; do
     check "$c starts" docker start "$P-$c"
-    check "...and its alias resolves" resolves "$P-svc-$c"
+    only_new "$c"
 done
-OUT=$(bash "$WORK/scripts/migrate-network.sh" 2>&1); RC=$?
+check "up restarts" docker restart "$P-up"
+only_new up
+
+echo "without the old network"
+docker rm -f "$P-foreign" >/dev/null || die "rm $P-foreign"
+docker stop "$P-up" "$P-down" "$P-new" >/dev/null || die "stop"
+remove_old
+migrate --check
+check "--check: exit 1" [ "$RC" -eq 1 ]
+check "...names all three" eval 'has ". $P-up (exited)" && has ". $P-down (exited)" && has ". $P-new (exited)"'
+check "...and the way out" has "docker network create $SRC"
+# Not asserted: a later Docker may start it without the network.
+echo "  a start without the network says:"
+docker start "$P-down" 2>&1 | sed 's/^/    /'
+docker stop "$P-down" >/dev/null 2>&1
+
+echo "the way out"
+create_old
+migrate
+check "exit 0" [ "$RC" -eq 0 ]
+for c in up down new; do
+    check "$c starts" docker start "$P-$c"
+    only_new "$c"
+done
+
+echo "a stopped container that was still attached when the network went"
+ctr create left "$SRC" "$P-svc-left"
+remove_old
+migrate --check
+check "--check names it" has ". $P-left (created)"
+create_old
+migrate
+check "the run moves it" eval '[ "$RC" -eq 0 ] && has "Done: 1 migrated, 0 failed"'
+check "left starts" docker start "$P-left"
+only_new left
+
+echo "a container connected to both networks by hand"
+ctr run both "$SRC" "$P-svc-both" "$P-both-extra"
+docker network connect --alias "$P-svc-both" "$DST" "$P-both" || die "connect $P-both"
+migrate
+check "exit 0" [ "$RC" -eq 0 ]
+check "says which name it lacks" has "does not have the name '$P-both-extra' on $DST"
+check "...not the one it has" eval '! has "name '"'"'$P-svc-both'"'"'"'
+only_new both
+
+migrate
 check "again: nothing to migrate, exit 0" eval '[ "$RC" -eq 0 ] && has "nothing to migrate"'
 
 echo

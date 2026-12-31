@@ -605,7 +605,8 @@ rm -rf /data/outputs/comfyui/*
 ```
 
 Do not run `docker system prune`: it also removes stopped containers, the stopped
-databases included. `docker image prune -a` removes every image without a
+databases included, and unused networks, `docker_default` among them (see "Services Can't
+Communicate"). `docker image prune -a` removes every image without a
 container, among them those of the loadouts that are not active (many GB to pull
 again).
 
@@ -978,6 +979,26 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    # compose keeps off ai-workstation are named and left where they are.
    bash scripts/migrate-network.sh --check
    ```
+
+   A container that was created on `docker_default`
+   (`docker inspect --format '{{.HostConfig.NetworkMode}}' <name>`) looks for that network at
+   every start, also after it was moved. Keep the network until such containers have been
+   recreated: `docker network prune` and `docker system prune` remove it, as nothing is
+   attached to it any more. If it is gone, `migrate-network.sh --check` names the containers;
+   `docker network create docker_default`, run the script, then `docker start <name>`.
+
+   To recreate one from its compose file (a database: back it up first):
+
+   ```bash
+   # as you; <name> is the container, <file> and <service> its compose file and service
+   P=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' <name>)
+   docker compose -p "$P" --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>
+   ```
+
+   Keep `-p`: named volumes belong to the project. Without it, compose takes the name in the
+   file, the old container still holds the container name, and once that is removed the new
+   one starts with empty volumes. For a GPU service use `up --no-start` in place of `up -d`,
+   which creates it without starting it.
 
 2. **Ports not exposed correctly**
    ```bash
