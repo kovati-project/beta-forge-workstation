@@ -190,6 +190,7 @@ mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/loadout-manager/static" "$WOR
 cp -R "$REAL_ROOT/configs" "$REPO/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"     # never docker/.env
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+sed "s#/data/#$DATA/#g" "$REAL_ROOT/scripts/lib/databases.sh" > "$REPO/scripts/lib/databases.sh"
 for f in "$REAL_ROOT"/scripts/{deploy,validate}-phase*.sh; do
     sed "s#/data/#$DATA/#g" "$f" > "$REPO/scripts/${f##*/}"
 done

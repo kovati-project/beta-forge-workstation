@@ -357,12 +357,14 @@ describe('vector collection delete dialog', () => {
     await deleting(api);
     await reachLimit(api, 120, remove);
 
-    expect(warnings()).toEqual([`Not confirmed, deleting collection docs: ${UNKNOWN(120)}`]);
-    expect(notices()).toHaveLength(1);
+    // The list is read at once. The name confirmed that one attempt only.
+    expect(warnings()).toEqual([`Not confirmed, deleting collection docs: ${UNKNOWN(120)}`,
+      'Collection docs is still listed. The delete may still go through, or you can try it again.']);
+    expect(notices()).toHaveLength(2);
     expect(dialog()).toBeTruthy();
-    expect(field().value).toBe('docs');
+    expect(field().value).toBe('');
     expect(field().readOnly).toBe(false);
-    expect(buttonState(remove())).toBe('ready');
+    expect(buttonState(remove())).toBe('disabled');
     await advance(10 * 60 * 1000);
     expect(held).toHaveLength(1);
 
@@ -608,8 +610,7 @@ describe('vector collections after a delete that got no answer', () => {
   };
 
   it('says the list may be out of date when reading it gets no answer, and Refresh works again', async () => {
-    const { api, hang, recover } = await unconfirmedDelete();
-    hang(LIST);
+    const { api, recover } = await unconfirmedDelete(undefined, { before: ({ hang }) => hang(LIST) });
     await click(button('Cancel'));
     await settle(api);
     await reachDeadline(api, 60);
@@ -659,6 +660,7 @@ describe('vector collections after a delete that got no answer', () => {
   it('forgets the unanswered delete once a later one succeeds', async () => {
     const { api, recover } = await unconfirmedDelete();
     recover(DELETE);
+    await type(screen.getByLabelText('Collection name'), 'docs');
     await confirmDelete(api);
     expect(dialog()).toBeNull();
     await askToDelete('code');

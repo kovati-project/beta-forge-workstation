@@ -13,6 +13,7 @@ try:
 except ImportError:
     from ..config import QDRANT_URL
 from .activity import log_event
+from .errors import error_body
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def says_not_found(response: httpx.Response) -> bool:
         return False
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):    # or too deep for the parser
         return False
     return isinstance(body, dict) and isinstance(body.get("status"), dict) and "error" in body["status"]
 
@@ -146,10 +147,21 @@ async def list_collections() -> Dict:
         raise HTTPException(status_code=503, detail="Qdrant unavailable")
 
 
+def _not_confirmed(status: int, what: str) -> HTTPException:
+    """The error for a delete that Qdrant may have made, or may still make.
+    ``detail.outcome_unknown`` says so to a client, as in api/admin.py."""
+    return HTTPException(status_code=status, detail=error_body(
+        f"{what}; the collection may or may not have been deleted", outcome_unknown=True))
+
+
 @router.delete("/vectors/collections/{name}")
 async def delete_collection(name: str) -> Dict:
     """Delete a Qdrant collection and all its points (admin only when enforcement
-    is on; the UI asks for the name to be typed first)."""
+    is on; the UI asks for the name to be typed first).
+
+    404: Qdrant has no such collection. An error with ``detail.outcome_unknown``
+    true: it is not known whether the collection was deleted. Any other error:
+    it was not."""
     if not _COLLECTION_RE.fullmatch(name):
         raise HTTPException(status_code=400, detail="invalid collection name")
     try:
@@ -160,24 +172,25 @@ async def delete_collection(name: str) -> Dict:
         if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
             # No connection, so the request was never sent.
             log_event("vector", "delete of a collection failed: Qdrant unavailable")
-        else:
-            # Sent, but no answer came: Qdrant may have deleted it.
-            log_event("vector", "delete of a collection may have failed: no answer from Qdrant")
-        raise HTTPException(status_code=503, detail="Qdrant unavailable")
+            raise HTTPException(status_code=503, detail="Qdrant unavailable")
+        # Sent, but no answer came: Qdrant may have deleted it.
+        log_event("vector", "delete of a collection may have failed: no answer from Qdrant")
+        raise _not_confirmed(503, "No answer from Qdrant")
     if says_not_found(response):
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")
     if response.status_code >= 400 and response.status_code != 404:
         # Qdrant's text is its own (it can name storage paths): log it (#364).
-        logger.error("Qdrant refused the delete of %s (HTTP %s): %s",
+        logger.error("Qdrant answered the delete of %s with HTTP %s: %s",
                      name, response.status_code, response.text[:200])
         if response.status_code == 408 or response.status_code >= 500:
             # Qdrant's own time limit or an error inside it: the delete may
             # still go through.
             log_event("vector", "delete of a collection may have failed: "
                                 f"Qdrant answered HTTP {response.status_code}")
-        else:
-            log_event("vector", "delete of a collection failed: "
-                                f"Qdrant refused it (HTTP {response.status_code})")
+            raise _not_confirmed(502, f"Qdrant answered HTTP {response.status_code} "
+                                      "(see the loadout-manager log)")
+        log_event("vector", "delete of a collection failed: "
+                            f"Qdrant refused it (HTTP {response.status_code})")
         raise HTTPException(status_code=502,
                             detail=f"Qdrant refused the delete (HTTP {response.status_code}); "
                                    "see the loadout-manager log")
@@ -185,13 +198,12 @@ async def delete_collection(name: str) -> Dict:
         if response.status_code == 404:
             raise ValueError("HTTP 404 that is not Qdrant's")
         deleted = result_of(response, bool)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         # Not Qdrant's answer, so nothing says the collection is gone.
         logger.error("Qdrant delete of %s: the answer cannot be used: %s", name, e)
         log_event("vector", "delete of a collection may have failed: "
                             "Qdrant returned an invalid response")
-        raise HTTPException(status_code=502, detail=f"{INVALID_ANSWER}; reload "
-                                                    "the list to see whether the collection is gone")
+        raise _not_confirmed(502, INVALID_ANSWER)
     # Qdrant answers 200 with result false for a collection that does not exist.
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Collection {name} not found")

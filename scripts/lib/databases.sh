@@ -2,10 +2,12 @@
 # Shared helper: which containers hold a database. They are never recreated by
 # update.sh, start-all.sh, deploy-phase09.sh, deploy-phase13.sh or the systemd unit
 # (#233, #406): a new image or definition is applied by hand, after a backup.
+# Also: which settings docker/.env must hold once one is there (require_db_settings).
 #
 # Usage: source "$REPO_ROOT/scripts/lib/databases.sh"
 #
 # The functions need REPO_ROOT and, from the caller:
+#   require_db_settings   service_disabled (lib/optional-services.sh)
 #   up_keeping_databases  container_exists (lib/loadout-state.sh), service_disabled
 #                         (lib/optional-services.sh), log_step, log_error;
 #                         when a database or Redis does not get healthy, sets
@@ -26,6 +28,9 @@
 #                         never creates one: without a container, what depends on it
 #                         is not applied. A one-shot starts none: it is not run while
 #                         its database is down and nothing running needs it.
+
+# shellcheck source=env-file.sh
+source "$(dirname "${BASH_SOURCE[0]}")/env-file.sh"  # env_file_compose, env_file_complete
 
 # Database containers, as <compose file>:<compose service>.
 # Keep in step with REPORT_ONLY in loadout-manager/api/db_gate.py (a test checks it).
@@ -343,4 +348,87 @@ print_database_notes() {
         warn "    $(recovery_hint "${m%%:*}")"   # an entry starts with its container
     done
     echo ""
+}
+
+# The settings of docker/.env that the data of a database stack was made with, as
+# <setting>:<its database's container>. The compose files give them no default and no
+# script adds one later, so a stack that is there needs them in the file. Not listed:
+# what a script adds to an older docker/.env (MCP_AUTH_TOKEN, LANGFUSE_SALT, ...).
+# AUTHENTIK_SECRET_KEY is the last secret init-secrets.sh generates, so it also shows a
+# file that was cut short before it.
+DB_SETTINGS=" POSTGRES_ADMIN_PASSWORD:postgres LANGFUSE_DB_PASSWORD:postgres \
+ AUTHENTIK_PG_PASSWORD:authentik-postgres AUTHENTIK_SECRET_KEY:authentik-postgres \
+ DIFY_DB_PASSWORD:dify-db "
+
+# db_deployed <container> <all container names> <all volume names>: is this database
+# there already, as its container or as the data it keeps? Nothing else counts.
+db_deployed() {
+    local dir=/data/authentik/postgres   # as compose.auth.yml mounts it: not STORAGE_ROOT
+    ! grep -qxF -- "$1" <<< "$2" || return 0
+    case "$1" in
+        postgres) grep -qxF -- ai-storage_postgres-data <<< "$3" ;;
+        dify-db)  grep -qxF -- ai-agentic_dify-db-data <<< "$3" ;;
+        # A directory, not a volume. PostgreSQL keeps it at 0700 under its own user, so
+        # not being able to look inside says it has been there. Before the first start
+        # deploy-phase13.sh leaves it empty and readable.
+        authentik-postgres)
+            [[ -d "$dir" && ( ! -r "$dir" || ! -x "$dir" || -e "$dir/PG_VERSION" ) ]] ;;
+    esac
+}
+
+# require_db_settings <env file>: stop on an incomplete settings file, before anything is
+# added to it or a stack is touched. Every setting of DB_SETTINGS whose database is
+# already there must have a value (LANGFUSE_DB_PASSWORD: unless Langfuse is in
+# DISABLED_SERVICES). Docker is asked only when one has none; if it cannot say what is
+# there, that is a stop too. Only names are printed, never values, and the file is not
+# changed. Needs service_disabled (lib/optional-services.sh).
+# Returns 1, with the reason and the way back on stderr.
+require_db_settings() {
+    local file=$1 item key db value present="" volumes="" answered=1 rc=0 quoted
+    local -a lacking=() stop=()
+    # there, but not a file that can be read: what the caller does next says so
+    [[ ! -e "$file" || ( -f "$file" && -r "$file" ) ]] || return 0
+    env_file_complete "$file" || return 1   # an unfinished write has its own way back
+    for item in $DB_SETTINGS; do
+        key=${item%:*}
+        if [[ "$key" == LANGFUSE_* ]] && service_disabled langfuse; then continue; fi
+        # as compose takes it: an exported variable, even an empty one, wins over the file
+        if value=$(printenv "$key"); then
+            [[ -z "$value" ]] || continue
+        elif env_file_compose "$file" "$key"; then
+            continue
+        fi
+        lacking+=("$item")
+    done
+    (( ${#lacking[@]} )) || return 0
+    { present=$(docker ps -a --format '{{.Names}}') \
+        && volumes=$(docker volume ls --format '{{.Name}}'); } || answered=0
+    for item in "${lacking[@]}"; do
+        key=${item%:*} db=${item#*:}
+        if (( ! answered )); then stop+=("$key (database: $db)")
+        elif db_deployed "$db" "$present" "$volumes"; then stop+=("$key (database: $db, already there)")
+        fi
+    done
+    (( ${#stop[@]} )) || return 0
+    {
+        if [[ -e "$file" ]]; then echo "ERROR: $file is incomplete. It has no value for:"
+        else echo "ERROR: $file is missing. It has to give a value for:"; fi
+        printf '    %s\n' "${stop[@]}"
+        (( answered )) || echo "  Docker did not say which containers and volumes exist, so these count as needed."
+        env_file_can_edit "$file" "${lacking[0]%:*}" 2>/dev/null || rc=$?
+        (( rc != 4 )) || echo "  The quote opened on line $ENV_FILE_BAD_LINE is never closed, so compose reads nothing from the file."
+        echo "  Nothing was started and nothing was added to the file."
+        echo "  Put it back from a copy by writing into it (do not replace it: the Loadout Manager"
+        echo "  mounts this one file):"
+        # The shell empties the file before `cat` runs: test the copy and keep the file first.
+        # -f: with <date-time> left in, b is the backup folder, and -s is true for a folder.
+        printf -v quoted '%q' "$file"
+        echo "    b=/data/backups/<date-time>/docker-env"
+        echo "    (umask 077; sudo test -f \"\$b\" && sudo test -s \"\$b\" && { [ ! -f $quoted ] || cp $quoted $quoted.bak-before-restore-\$(date +%Y%m%d-%H%M%S); } && sudo cat \"\$b\" > $quoted)"
+        echo "  If the last \`sudo cat\` fails, the .bak-before-restore- copy beside the file has the old one."
+        echo "  Take the newest backup run that still has these settings. Without a copy, add the"
+        echo "  lines with the values the stacks were set up with. Do not run init-secrets.sh"
+        echo "  without an option: it makes new passwords, which the existing databases refuse."
+    } >&2
+    return 1
 }

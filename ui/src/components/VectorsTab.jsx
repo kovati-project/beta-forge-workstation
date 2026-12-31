@@ -25,15 +25,33 @@ export function VectorsTab() {
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const [deleteInput, setDeleteInput] = useState('');
   const [deleting, setDeleting] = useState(false);
-  // Two clicks in one tick both see deleting=false; the ref sees the first.
-  const deletingRef = useRef(false);
-  // A delete got no answer: closing the dialog then reads the list again.
+  // Two clicks in one tick both see deleting=false; the ref sees the first. It
+  // holds the name being sent.
+  const deletingRef = useRef(null);
+  // A delete was not confirmed: closing the dialog then reads the list again.
   const unconfirmed = useRef(false);
-  // A delete got no answer and the list has not been read since.
+  // A delete was not confirmed and the list has not been read since.
   const unread = useRef(false);
+  // The names of those deletes: the next list that is read says what became of them.
+  const toTell = useRef(new Set());
+  const nameField = useRef(null);
   const [staleReason, setStaleReason] = useState(null);
   const reading = useRef(null); // the AbortController of the newest read
   const { notify } = useDialogs();
+
+  // What became of a delete that was not confirmed. Both notices are warnings:
+  // they stay, next to the one that said so.
+  const tellWhatIsListed = (name, list) => {
+    if (list.some((c) => c.name === name)) {
+      notify(`Collection ${name} is still listed. The delete may still go through, or you can try it again.`,
+        { kind: 'warning' });
+      return;
+    }
+    // Nothing is left to confirm: the open dialog could only delete a new one.
+    unconfirmed.current = false;
+    setDeleteConfirm((open) => (open === name ? null : open));
+    notify(`Collection ${name} is gone: it is no longer in the list.`, { kind: 'warning' });
+  };
 
   // On mount, on Refresh (or Retry) and after a delete: one loader, so each
   // load supersedes the one before it and a late or older answer is dropped
@@ -56,6 +74,14 @@ export function VectorsTab() {
     }
     if (!isCurrent()) return;
     setLoading(false);
+    if (!error) {
+      toTell.current.forEach((name) => {
+        // Being sent again: its answer comes first, and its dialog stays for it.
+        if (name === deletingRef.current) return;
+        tellWhatIsListed(name, data.collections || []);
+        toTell.current.delete(name);
+      });
+    }
     // Until the list is read after such a delete, a failed read keeps the old rows.
     if (error && unread.current && !loadError) {
       setStaleReason(error.message);
@@ -84,10 +110,12 @@ export function VectorsTab() {
     // The Delete button is disabled until the name matches; Enter is the other way in.
     if (deleteInput !== deleteConfirm || deletingRef.current) return;
 
-    deletingRef.current = true;
+    const name = deleteConfirm;
+    deletingRef.current = name;
     setDeleting(true);
     try {
-      await deleteVectorCollection(deleteConfirm);
+      await deleteVectorCollection(name);
+      toTell.current.delete(name);
       setDeleteConfirm(null);
       unconfirmed.current = false; // the list is read again below
       // Not awaited: the next delete dialog must not stay locked for this read.
@@ -96,12 +124,29 @@ export function VectorsTab() {
       if (noAnswer(error)) {
         unconfirmed.current = true;
         unread.current = true;
-        notify(errorNotice(`deleting collection ${deleteConfirm}`, error), { kind: 'warning' });
+        toTell.current.add(name);
+        // The typed name confirmed this one attempt: a collection made again
+        // under it is not deleted before the name is typed again. The focus goes
+        // to the field, as Delete is disabled once it is empty.
+        setDeleteInput('');
+        nameField.current?.focus();
+        notify(errorNotice(`deleting collection ${name}`, error), { kind: 'warning' });
+        reloadAndTell();
+      } else if (error.status === 404 && !error.noDetail) {
+        toTell.current.delete(name);
+        setDeleteConfirm(null);
+        unconfirmed.current = false; // the list is read again below
+        notify(`Collection ${name} was already gone: there was nothing left to delete.`, { kind: 'info' });
+        reloadAndTell();
       } else {
-        notify(`Delete of ${deleteConfirm} failed: ${error.message}`, { kind: 'error' });
+        notify(`Delete of ${name} failed: ${error.message}`, { kind: 'error' });
+        setDeleteInput('');
+        nameField.current?.focus();
+        // An earlier try is still to be told of, and its read may have passed.
+        if (toTell.current.has(name)) reloadAndTell();
       }
     } finally {
-      deletingRef.current = false;
+      deletingRef.current = null;
       setDeleting(false);
     }
   };
@@ -174,6 +219,7 @@ export function VectorsTab() {
           </p>
           <p className="confirm-name">{deleteConfirm}</p>
           <input
+            ref={nameField}
             type="text"
             placeholder="Enter collection name"
             aria-label="Collection name"

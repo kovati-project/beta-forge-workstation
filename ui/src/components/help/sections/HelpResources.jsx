@@ -51,6 +51,7 @@ export function HelpResources() {
       <Panel title="Vectors Tab">
         <div className="help-body">
           <p>Lists the collections in the Qdrant vector database, with the number of points and the vector dimension of each. <strong>Delete</strong> drops a collection and all its points after you type its name; it needs the admin role when API enforcement is on.</p>
+          <p>When it is not known whether the delete happened (no answer, or an error from Qdrant after the request was sent), the page says it is not confirmed and reads the list again; it never sends the delete a second time by itself. To try again, type the name once more. A collection that was deleted meanwhile is reported as already gone.</p>
           <p>Collections are typically created by external applications (n8n, Dify, custom code) that use Qdrant for RAG (retrieval-augmented generation). This tab does not create collections or browse their vectors.</p>
         </div>
       </Panel>

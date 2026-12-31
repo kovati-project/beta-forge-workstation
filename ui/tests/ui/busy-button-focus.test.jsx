@@ -299,8 +299,9 @@ describe('the button that started an action', () => {
     await press(button);
     expect(t.sent()).toBe(1);
     await t.release();
-    expect(buttonState(button)).toBe('ready');
-    expect(document.activeElement).toBe(button);
+    // The refusal uses up the typed name: Delete is disabled, the field has the focus.
+    expect(buttonState(button)).toBe('disabled');
+    expect(document.activeElement).toBe(screen.getByLabelText('Collection name'));
   });
 
   it('Assistant configs: Test is busy, the other buttons are disabled', async () => {

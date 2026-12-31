@@ -112,7 +112,7 @@ describe('Expose > API keys: a refused revoke', () => {
 });
 
 describe('Resources > Vectors: a refused delete', () => {
-  it('keeps the dialog with the typed name and the collection', async () => {
+  it('keeps the dialog and the collection, and wants the name typed again', async () => {
     const { container, api } = await renderPage('/resources?tab=vectors', {
       overrides: { 'DELETE /api/vectors/collections/docs': () => error(503, 'Qdrant is not reachable') },
     });
@@ -122,8 +122,8 @@ describe('Resources > Vectors: a refused delete', () => {
     await click(api, dialog().getByRole('button', { name: 'Delete' }));
 
     expect(notices()).toEqual(['Delete of docs failed: Qdrant is not reachable']);
-    expect(dialog().getByRole('textbox', { name: 'Collection name' }).value).toBe('docs');
-    expect(dialog().getByRole('button', { name: 'Delete' }).disabled).toBe(false);
+    expect(dialog().getByRole('textbox', { name: 'Collection name' }).value).toBe('');
+    expect(dialog().getByRole('button', { name: 'Delete' }).disabled).toBe(true);
     expect(byName(container, 'Delete docs')).not.toBeNull();
   });
 });

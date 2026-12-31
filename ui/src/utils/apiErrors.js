@@ -53,7 +53,8 @@ export async function unavailableFrom(response, empty = {}) {
 }
 
 // errorDetail() as an Error that also carries the response's `status`, and the
-// body's `code` when it has one.
+// body's `code` when it has one. `detail.outcome_unknown` (the change may have
+// been made all the same) marks it `unanswered` (noAnswer).
 export async function apiError(response, fallback) {
   let detail;
   try {
@@ -65,6 +66,7 @@ export async function apiError(response, fallback) {
   const error = new Error(text || fallback);
   error.status = response.status;
   if (detail?.code) error.code = detail.code;
+  if (detail?.outcome_unknown === true) error.unanswered = true;
   // No reason from the API: for a gateway's 502/504 that means no answer (noAnswer).
   if (!text) error.noDetail = true;
   return error;
@@ -117,13 +119,14 @@ export function withFailureMark(originalFetch) {
   };
 }
 
-// Whether an action's request got no answer, so that the server may have done
-// it, or may still do it: fetch() or the read of its body rejected
+// Whether it is not known how an action's request went, so that the server may
+// have done it, or may still do it: fetch() or the read of its body rejected
 // (markFetchFailure), the request was aborted or timed out, a save or a long
 // action was given up on (`unanswered`: utils/saveLimit.js,
-// utils/serviceActions.js, utils/progress.js), or a gateway's 502/504 came
-// without the API's error body (Caddy's own, as readFailure() takes it). An
-// HTTP error with the API's reason is an answer, and so is any other error: one
+// utils/serviceActions.js, utils/progress.js), the API says that it does not
+// know (`unanswered` too: apiError), or a gateway's 502/504 came without the
+// API's error body (Caddy's own, as readFailure() takes it). Any other HTTP
+// error with the API's reason is an answer, and so is any other error: one
 // thrown by the page's own code says nothing about the server.
 export function noAnswer(error) {
   if (!error || typeof error !== 'object') return false;

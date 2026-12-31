@@ -146,7 +146,7 @@ const ACTIONS = {
     key: 'DELETE /api/vectors/collections/docs',
     doing: 'deleting collection docs',
     failed: 'Delete of docs failed: ',
-    // read again when the dialog is closed (VectorsTab)
+    reread: '/api/vectors/collections',
     start: async (api, container) => {
       await click(api, within(container).getByRole('button', { name: 'Delete docs' }));
       const dialog = within(screen.getByRole('dialog', { name: 'Delete collection docs?' }));

@@ -203,7 +203,8 @@ def test_qdrant_refusal_text_is_logged_not_returned(lm, monkeypatch, caplog):
                         lambda *a, **k: real(*a, transport=transport, **k))
     with caplog.at_level(logging.ERROR, logger="api.vectors"):
         r = lm.client.delete("/api/vectors/collections/docs_v1")
-    _check(r, 502, caplog, "Qdrant refused the delete (HTTP 500); see the loadout-manager log")
+    _check(r, 502, caplog, "Qdrant answered HTTP 500 (see the loadout-manager log); "
+                           "the collection may or may not have been deleted")
 
 
 # ── main.py: custom loadouts ────────────────────────────────────────────────

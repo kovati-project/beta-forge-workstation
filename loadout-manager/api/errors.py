@@ -16,6 +16,9 @@ stop, secret rotation or other recreate in the way) carries ``code: "busy"``.
 The 409 for an unfinished docker/.env write (envfile.EnvPendingError, whatever
 raised it) carries ``code: "env_write_pending"``, the ``copies`` (name, size,
 time, same_as_env; never contents) and the ``command`` that says how to fix it.
+A change that may have been made all the same (no answer from the service that
+makes it, or its 5xx) carries ``outcome_unknown: true``: the admin user routes
+and ``DELETE /api/vectors/collections/{name}``.
 
 Route code keeps raising ``HTTPException(status, "text")`` (or a dict with
 ``message``); the handlers installed here turn every form into the shape above,
