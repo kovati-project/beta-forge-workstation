@@ -142,6 +142,11 @@ def literal(value: str) -> str:
     return f'"{escaped}"'
 
 
+def read_back(value: str) -> str:
+    """What read_env() gives for a key written as ``literal(value)``."""
+    return _pair(f"KEY={literal(value)}")[1]
+
+
 def _key_pattern(key: str) -> "re.Pattern[str]":
     """env_file_key_pattern in env-file.sh: the start of a line that assigns
     ``key``, up to and including the ``=``; group 1 is what precedes the key."""
