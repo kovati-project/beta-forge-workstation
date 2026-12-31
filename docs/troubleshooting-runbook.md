@@ -726,17 +726,207 @@ empty. Everything in it is gone except for the copy from step 2. Go on with step
   echo emptied
 ```
 
-**PostgreSQL volumes** (`postgres-data`, `dify-db-data`): the archive is a copy of a running
-database, and such a copy does not always start. If it doesn't, use the `.sql.gz` dump of the same
-run: stop the services that use the database (Langfuse for `postgres-data`, Dify for
-`dify-db-data`), empty the volume as above, start only the database, load the dump as that run's
-`MANIFEST.txt` shows, then start the others.
+#### PostgreSQL volumes
+
+The archive of `postgres-data` or `dify-db-data` is a copy of a running database, and such a copy
+does not always start. If it doesn't, load the `.sql.gz` dump of the same run into an empty
+volume. All blocks below run in the repo folder, in one terminal. In a new terminal, run step 1
+again first.
+
+**1. Name the database.** For the shared postgres:
+
+```bash
+# as you. RUN = the folder name of the run
+RUN=<run>
+V=ai-storage_postgres-data; DUMP=postgres-dump; C=postgres; U=admin; DB=langfuse; F=docker/compose.storage.yml
+```
+
+For Dify, instead:
+
+```bash
+RUN=<run>
+V=ai-agentic_dify-db-data; DUMP=dify-db-dump; C=dify-db; U=dify; DB=dify; F=docker/compose.agentic.yml
+```
+
+**2. Check the dump.** Go on only if it prints `database cluster dump complete`:
+
+```bash
+sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep 'database cluster dump complete'
+```
+
+**3. Stop what uses the database, and keep a copy of the volume as it is.** First stop the
+services that use it. Run only the block for your database.
+
+Shared postgres only:
+
+```bash
+docker compose -f docker/compose.storage.yml stop langfuse
+```
+
+Dify only:
+
+```bash
+docker compose -f docker/compose.agentic.yml stop dify-api dify-worker dify-beat dify-plugin-daemon
+```
+
+Then, for both. Go on only if it says `copied`:
+
+```bash
+docker ps -q --filter volume="${V:?}" | xargs -r docker stop
+docker volume inspect "${V:?}" >/dev/null &&
+  docker run --rm -e V="$V" -v "$V":/source:ro -v /data/backups:/backup alpine \
+    sh -c 'umask 077; tar czf "/backup/corrupted-$V-$(date +%Y%m%d-%H%M%S).tar.gz" -C /source .' &&
+  echo copied
+```
+
+**4. Empty the volume.** **DANGER: deletes what is in it.** The block does nothing unless the dump
+of `RUN` is there and complete, and a copy of this volume from the last 24 hours reads to the end.
+Go on only if it prints `emptied`:
+
+```bash
+: "${V:?}" &&
+  { sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep -q 'database cluster dump complete' ||
+    { echo "STOP: no complete dump for this RUN. Nothing was changed"; false; }; } &&
+  COPY=$(sudo find /data/backups -maxdepth 1 -name "corrupted-$V-*.tar.gz" -mmin -1440 | sort | tail -n 1) &&
+  sudo tar tzf "${COPY:?no copy from the last 24 hours. Nothing was changed}" >/dev/null &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  docker volume rm "$V" &&
+  docker volume create "$V" &&
+  echo emptied
+```
+
+**5. Start only the database.** The shared postgres reads `configs/postgres/init.sql` at its first
+start on an empty volume, as a user that may not read the file as it is kept (mode 600). So the
+block opens it for that start and closes it after. For Dify it leaves the file alone.
+
+```bash
+# as you
+if [ "${C:?}" = postgres ]; then
+  test -f configs/postgres/init.sql || bash scripts/init-secrets.sh --render-postgres-init
+  chmod 644 configs/postgres/init.sql
+fi
+docker compose --env-file docker/.env -f "${F:?}" up -d "${C:?}"
+until docker exec "${C:?}" pg_isready -h 127.0.0.1 -U "${U:?}"; do sleep 3; done
+if [ "$C" = postgres ]; then chmod 600 configs/postgres/init.sql; fi
+```
+
+It ends with `accepting connections`. If it goes on for minutes: Ctrl-C, then `docker logs "$C"`,
+and for the shared postgres `chmod 600 configs/postgres/init.sql`.
+
+**6. Load the dump.** It loads only a complete dump, into a database that is empty or not there
+yet:
+
+```bash
+# as you
+q() { docker exec "${C:?}" psql -U "${U:?}" -d "$1" -Atc "$2"; }
+if ! sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep -q 'database cluster dump complete'
+then
+  echo "STOP: no complete dump for this RUN. Nothing was loaded"
+else
+  have=$(q postgres "select count(*) from pg_database where datname='${DB:?}'")
+  if [ "$have" = 0 ] ||
+     { [ "$have" = 1 ] && [ "$(q "$DB" "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")" = 0 ]; }
+  then
+    if ( umask 077; sudo gunzip -c "/data/backups/$RUN/$DUMP.sql.gz" |
+           docker exec -i "$C" psql -U "$U" -d postgres > ~/"$DUMP".log 2>&1 )
+    then
+      echo loaded
+      grep -E '(ERROR|FATAL|PANIC):|invalid command' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
+    else
+      echo "STOP: psql failed, see ~/$DUMP.log"
+    fi
+  else
+    echo "STOP: database $DB has tables already, or $C does not answer. Nothing was loaded"
+  fi
+fi
+```
+
+Expect `loaded` and `no errors`. Otherwise do not start the services and delete nothing: fix the
+cause and start again at step 3 (it stops the database and copies the volume), then 4, 5 and 6.
+
+After `loaded` and `no errors`, delete the log, which holds password hashes (`rm ~/"$DUMP".log`),
+and start what you stopped in step 3.
+
+Shared postgres only:
+
+```bash
+docker compose -f docker/compose.storage.yml up -d --no-recreate langfuse
+```
+
+Dify only:
+
+```bash
+docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-plugin-daemon
+```
+
+**The volume was already emptied and postgres started without step 5's `chmod`?**
+`docker logs postgres` then shows `init.sql: Permission denied`, the container has restarted
+with a database that lacks `langfuse`, and the load command of a `MANIFEST.txt` says
+`database "langfuse" does not exist`. Delete nothing. The dump creates the databases and their
+users itself: set the variables of step 1, check the dump (step 2), stop Langfuse (the shared
+postgres block of step 3), run step 5 (it is safe on a database that runs), and run step 6.
 
 **Directories under `/data`** (Authentik's database, n8n and others are not volumes): stop the
 containers that use the directory and move it aside (`sudo mv /data/<dir> /data/<dir>.damaged`)
-before you run the restore command from `MANIFEST.txt`. Unpacking over the damaged files mixes
+before you run the restore command from `MANIFEST.txt` (of an older run, first see
+[which commands not to use](runbooks/restore-new-machine.md#commands-in-an-older-manifesttxt)). Unpacking over the damaged files mixes
 the two. The `minio` archive leaves out the `backups` and `models` buckets: move those two back
 from `/data/minio.damaged`.
+
+### Restore One File
+
+One file was deleted or damaged, and the rest is fine. Take only that file from a run made before
+the damage. Do not do this with files inside a database folder or a database volume.
+
+```bash
+# as you
+sudo ls /data/backups                        # a run is named YYYYmmdd-HHMMSS
+RUN=<run>
+ARCHIVE=<archive>                            # the archive name without .tar.gz, for example n8n
+sudo tar tzf "/data/backups/$RUN/$ARCHIVE.tar.gz" | grep -i '<part of the file name>'
+```
+
+Where the files of an archive live:
+
+| Archive | Listed path | The file |
+|---|---|---|
+| `n8n`, `n8n-files`, `authentik`, `loadout-manager`, `caddy`, `notebooks`, `minio`, `datasets` | `./<path>` | `/data/<archive>/<path>` |
+| `openhands-state` | `./<path>` | `/data/openhands/state/<path>` |
+| a volume with plain files (`comfyui-custom-nodes`, `dify-storage`, the `uploads` of `open-webui`; not a database file in it) | `./<path>` | `<path>` under `sudo docker volume inspect -f '{{.Mountpoint}}' <volume>` |
+| `project-configs` | `configs/<path>` | `configs/<path>` in the repo folder |
+| `lora-adapters` | `loras/<path>` | `/data/models/comfyui/loras/<path>` |
+| `vllm-models` | `vllm/<path>` | `/data/models/vllm/<path>` |
+| `recent-checkpoints` | `data/checkpoints/<path>` | `/data/checkpoints/<path>` |
+| `training-configs` | `configs/<path>` | `/data/configs/<path>` (not the repo's `configs`) |
+
+Stop the service that uses the file (`docker stop <container>`). Then fetch the file into your
+home folder and look at it:
+
+```bash
+# FILE: the path exactly as listed. TARGET: where it belongs, from the table
+FILE='./x'
+TARGET='/data/<folder>/x'
+rm -f ~/restored-file
+( umask 077; sudo tar xzOf "/data/backups/${RUN:?}/${ARCHIVE:?}.tar.gz" "${FILE:?}" > ~/restored-file )
+ls -l ~/restored-file                        # is this the file you expect?
+```
+
+If it is, keep what is there now and copy it into place. The chain stops if nothing was fetched:
+
+```bash
+test -s ~/restored-file &&
+  { ! sudo test -e "$TARGET" || sudo cp -p "$TARGET" "$TARGET.before-restore-$(date +%F-%H%M%S)"; } &&
+  sudo cp ~/restored-file "$TARGET" &&
+  rm ~/restored-file && echo restored
+```
+
+`cp` onto a file that exists keeps its owner and mode. A file that was gone now belongs to `root`:
+read the owner and mode in the archive
+(`sudo tar tzvf "/data/backups/$RUN/$ARCHIVE.tar.gz" --numeric-owner "$FILE"`), and set them with
+`sudo chown UID:GID "$TARGET"` and `sudo chmod MODE "$TARGET"` (`-rw-------` is 600, `-rw-r--r--`
+is 644).
+
+In every case, start the service you stopped again: `docker start <container>`.
 
 ---
 

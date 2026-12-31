@@ -284,6 +284,9 @@ the assistants and the WireGuard key. Step 13 says when to delete it.
 
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
+**Write the old commit down somewhere off this server** (`cat "$NBK/git-head"`, 40 letters and
+digits). A backup run does not record it, and a restore onto a new machine needs it.
+
 **Do not prune images** until you are sure you will not roll back.
 
 `[IRREVERSIBLE]` **Old backups.** From step 2 on, `backup.sh` (also the nightly run) deletes
@@ -300,6 +303,10 @@ sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes 
 
 If `cp` says `Invalid cross-device link`, remove what it left of that run in
 `/data/backups-keep` and use `cp -a` instead.
+
+Set aside, before step 2, at least the newest run that has all its dumps: `sudo ls
+"/data/backups/RUN"` lists `postgres-dump.sql.gz`, `authentik-db-dump.sql.gz` and, with Dify,
+`dify-db-dump.sql.gz`.
 
 ### 2. Move the code
 
@@ -379,7 +386,33 @@ The new `backup.sh` handles Label Studio's stale volumes and covers the volumes 
 one missed. It stops nothing.
 
 `[IRREVERSIBLE]` It deletes runs older than 30 days: what you want to keep was set aside in
-step 1.
+step 1. Check both before you start it, the runs set aside and the databases:
+
+```bash
+sudo ls /data/backups-keep                     # the run(s) you set aside: not empty
+for c in postgres authentik-postgres dify-db; do
+  printf '%s: ' "$c"; docker inspect -f '{{.State.Status}}' "$c"
+done
+```
+
+Expect a run name from the first command and `running` three times (`dify-db` only if you use
+Dify). **STOP** otherwise. With no run listed, go back to step 1 and set one aside. Start a
+database that is not running before you go on, because a run without its dump may still remove
+older runs.
+
+See which backup fixes the version you just moved to contains (it is checked out since step 2):
+
+```bash
+for c in 0dae2f75 717d1baf ebae3c3b; do
+  git merge-base --is-ancestor "$c" HEAD && echo "has   $c" || echo "lacks $c"
+done
+```
+
+- `lacks 0dae2f75`: a stopped database is only listed as skipped, the run says `Backup Complete`
+  and older runs are removed. Check the nightly runs by hand (step 13).
+- `lacks 717d1baf`: the database load command in a run's `MANIFEST.txt` doubles rows over a
+  database that has data, without an error.
+- `lacks ebae3c3b`: the volume commands in a run's `MANIFEST.txt` unpack over what is there.
 
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
@@ -393,6 +426,25 @@ the manifest. A missing database dump can still give `exit=0`, with a warning.
 `authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
 unless you turned datasets on: then the console says `Datasets:   included
 (datasets.tar.gz)`.
+
+Then look at the run itself, not only at the exit code:
+
+```bash
+B=$(sed -n 's/^Manifest: *//p' "$NBK/backup.log"); B=${B%/MANIFEST.txt}
+for n in postgres-dump authentik-db-dump dify-db-dump; do
+  if sudo gunzip -c "${B:?}/$n.sql.gz" 2>/dev/null | tail -n 20 | grep -q 'database cluster dump complete'
+  then echo "ok $n"; else echo "MISSING or cut off: $n"; fi
+done
+sudo ls "${B:?}"
+```
+
+Expect three `ok` lines (`dify-db-dump` only if you use Dify). **STOP** on `MISSING or cut off`
+for a database you use: do not go on to step 4. Set `NBK` again if this is a new shell, start the
+database, run the backup again and repeat this check. The list also has, for each service
+you have used, `invokeai-db.tar.gz`, `comfyui-custom-nodes.tar.gz`, `alertmanager.tar.gz`,
+`notebooks.tar.gz` and Label Studio's `label-studio*.tar.gz`. Runs made by the old version have no
+InvokeAI, custom node, Alertmanager or notebook archive, so this is the first run with them.
+**STOP** if one that you need is missing.
 
 `minio-sync` under `## FAILED` in the manifest means the run on disk is complete but has no
 copy in MinIO (#824). If `docker ps -a --filter name=minio` shows `minio` stopped, run
@@ -920,6 +972,18 @@ A run you start by hand counts as a success too, so this does not prove the nigh
 the next nightly run (it starts between 03:30 and about 03:40, step 1), read
 `journalctl -u ai-workstation-backup -n 50 --no-pager` and run the health check again.
 
+If the version lacks `0dae2f75` (step 3), also look each morning, until a later update, for a dump
+that was left out:
+
+```bash
+sudo sh -c 'ls /data/backups/*/MANIFEST.txt | tail -n 3 | while read -r m; do
+  echo "$m"; grep "^SKIPPED .*-dump" "$m" || echo "  no dump skipped"
+done'
+```
+
+Under each of the last three runs, expect `no dump skipped` (`dify-db-dump` may be listed if you
+do not use Dify). Otherwise start the stopped database and run the backup again.
+
 Then:
 
 - Remove the temporary sudo rule: `sudo rm /etc/sudoers.d/90-claude-temp`.
@@ -1319,8 +1383,18 @@ be no `warning: ... does not render` line, and the table must list the container
 - If step 4 restarted `piper-openai`, restart it again: it runs a file from the checkout.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
-- Damaged data: restore that one archive from the step 3 run. For a Docker volume follow
-  [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption), not the
-  `docker volume` lines of its `MANIFEST.txt`, which unpack over what is there. For a
-  directory under `/data` or a database dump, use the manifest, and move the directory aside
-  first.
+- Damaged data: restore that one archive from the step 3 run. **Do not paste its `MANIFEST.txt`
+  volume or database commands over existing data.** For a Docker volume follow
+  [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption), for a
+  database [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) there (after the
+  rollback the checkout holds the old pages: read the current one with
+  `git show origin/main:docs/troubleshooting-runbook.md | less`). Before any load into a database,
+  this must print `0` (`-U authentik -d authentik` on `authentik-postgres`, `-U dify -d dify` on
+  `dify-db`):
+
+  ```bash
+  docker exec postgres psql -U admin -d langfuse -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')"
+  ```
+
+  For a directory under `/data`, use the manifest, and move the directory aside first. For
+  `openhands-state` that directory is `/data/openhands/state`.
