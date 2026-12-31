@@ -866,7 +866,7 @@ docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-w
 
 **The volume was already emptied and postgres started without step 5's `chmod`?**
 `docker logs postgres` then shows `init.sql: Permission denied`, the container has restarted
-with a database that lacks `langfuse`, and the load command of a `MANIFEST.txt` says
+with a database that lacks `langfuse`, and the load command in an older run's `MANIFEST.txt` says
 `database "langfuse" does not exist`. Delete nothing. The dump creates the databases and their
 users itself: set the variables of step 1, check the dump (step 2), stop Langfuse (the shared
 postgres block of step 3), run step 5 (it is safe on a database that runs), and run step 6.
