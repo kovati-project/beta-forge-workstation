@@ -273,6 +273,9 @@ case "\$*" in
     esac ;;
   "ps -a --format"*)
     for c in \$STUB_PS; do echo "\${c}|$TMP/repo/docker|h|running"; done ;;
+  "inspect --format"*Mounts*)
+    [ -z "\${STUB_MOUNTS_FAIL:-}" ] || exit 1
+    [ -z "\${STUB_MOUNTS:-}" ] || echo "\$STUB_MOUNTS /in/it" ;;
 esac
 exit 0
 STUB
@@ -308,6 +311,18 @@ check "our default name: exit 1"   '[ "$rc" = 1 ]'
 check "our default name: MISMATCH" 'grep -qE "^MISMATCH +ai-storage-redis-1 .*compose.auth.yml declares project .ai-auth-stack.; remove this container" <<<"$out"'
 ps_run "shop-mail-1|shop|mail"
 check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*no compose file defines .mail." <<<"$out"'
+
+# A volume that the new container would not use is said with the MISMATCH.
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
+{
+STUB_MOUNTS=docker_postgres-data ps_run "postgres|docker|postgres"
+check "old volume: named in the note" 'grep -qE "^MISMATCH +postgres .*a new one would not use the data in docker_postgres-data: back up first, scripts/backup.sh" <<<"$out"'
+STUB_MOUNTS=ai-storage_postgres-data ps_run "postgres|docker|postgres"
+check "the volume the new one uses: not said" 'grep -qE "^MISMATCH +postgres " <<<"$out" && ! grep -qE "would not use|cannot be read" <<<"$out"'
+STUB_MOUNTS_FAIL=1 ps_run "postgres|docker|postgres"
+check "mounts unreadable: said" 'grep -qE "^MISMATCH +postgres .*its volumes cannot be read" <<<"$out"'
+}
 
 # mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68).
 for v in 28.0.0 29.1.3-ce; do

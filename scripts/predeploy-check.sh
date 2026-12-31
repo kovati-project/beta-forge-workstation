@@ -110,6 +110,8 @@ DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIONAL_SERVICES
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway
+# shellcheck source=lib/container-helpers.sh
+source "$REPO_ROOT/scripts/lib/container-helpers.sh"   # volumes_left_behind
 
 # (project, service) -> compose file, compose file -> declared project, and for a
 # container of another project: (service, container_name) -> compose file, service
@@ -240,6 +242,11 @@ while IFS='|' read -r name project service wd hash cstate; do
         # A container_name alone does not say whose it is: another app may use the same.
         if [[ -n "${FILE_OF_NAMED[$service/$name]:-}" ]]; then
             note="takes the name our '$service' needs ($file, project '$declared'); look before 'up': if it is our leftover remove it, if it is another app's rename it"
+        fi
+        if ! volumes_left_behind "$name" "$declared" 2>/dev/null; then
+            note="$note (its volumes cannot be read: check them first)"
+        elif [[ -n "$LEFT_VOLUMES" ]]; then
+            note="$note (a new one would not use the data in $LEFT_VOLUMES: back up first, scripts/backup.sh)"
         fi
         printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$note"
         bad=1

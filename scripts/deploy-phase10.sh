@@ -18,6 +18,9 @@ Environment:
                          and Grafana, this long for each (default 120)
   REMOVE_ORPHAN_FORCE=1  remove a running container of these names that belongs
                          to another compose project
+  REMOVE_ORPHAN_NEW_VOLUMES=1
+                         remove such a container although the new one would not use
+                         its volumes (they are kept)
 USAGE
 }
 # shellcheck source=lib/args.sh

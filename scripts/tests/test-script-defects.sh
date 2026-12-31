@@ -159,6 +159,11 @@ case "$1" in
     for o in ${STUB_ORPHANS:-}; do
       IFS=: read -r n pr ru <<< "$o"
       if [ "$n" = "$name" ]; then
+        # STUB_MOUNTS="volume ...": its volume mounts; STUB_MOUNTS_FAIL=1: unreadable
+        case "$*" in *Mounts*)
+          [ -z "${STUB_MOUNTS_FAIL:-}" ] || { echo "stub: inspect failed" >&2; exit 1; }
+          for v in ${STUB_MOUNTS:-}; do echo "$v /in/$n"; done; echo; exit 0 ;;
+        esac
         case "$fmt" in project) echo "$pr" ;; running) echo "$ru" ;; image) echo "stub/image:1" ;; esac
         exit 0
       fi
@@ -167,6 +172,7 @@ case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   exec) [[ -z "${STUB_FAIL_RELOAD:-}" || "$*" != "exec caddy caddy reload"* ]] || exit 1 ;;
   images) for i in ${STUB_DANGLING:-}; do echo "$i"; done ;;
+  rm) [ -z "${STUB_RM_FAIL:-}" ] || exit 1 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -2065,6 +2071,64 @@ check "running container in the right project: left alone"   bash -c '! grep -q 
 check "running container in the right project: exits 0"      rc_is 0
 orphan vllm-4gpu ai-inference STUB_ORPHANS=""
 check "no such container: nothing to do"                     rc_is 0
+
+# A volume that the new container would not use stops it, running or not.
+no_rm() { ! grep -q "docker rm" "$STUB_DOCKER_LOG"; }
+for running in false true; do
+    orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:$running" STUB_MOUNTS="oldproj_postgres-data"
+    check "old project's volume, running=$running: stops"       rc_nonzero
+    check "old project's volume, running=$running: not removed" no_rm
+    check "old project's volume, running=$running: named"       err_has 'volumes: +oldproj_postgres-data$'
+done
+check "volume: names the container and its project"          bash -c 'grep -q "new postgres" "$0" && grep -q "compose project: oldproj (expected: ai-storage)" "$0"' "$WORK/err"
+check "volume: says the data stays, and what to do"          bash -c 'grep -q "data stays in them" "$0" && grep -q "bash scripts/backup.sh" "$0" && grep -q "REMOVE_ORPHAN_NEW_VOLUMES=1" "$0"' "$WORK/err"
+check "volume, running: FORCE is needed too"                 err_has 'REMOVE_ORPHAN_FORCE=1 is needed as well'
+check "volume, running: no bare docker rm advice"            bash -c '! grep -q "docker rm" "$0"' "$WORK/err"
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:false" STUB_MOUNTS="oldproj_postgres-data"
+check "stopped database: says there is no SQL dump"          err_has 'no SQL dump'
+orphan qdrant ai-storage STUB_ORPHANS="qdrant::false" STUB_MOUNTS="mydata"
+check "made by hand, own volume name: stops"                 rc_nonzero
+check "made by hand: project none, volume named"             bash -c 'grep -q "compose project: none" "$0" && grep -Eq "volumes: +mydata$" "$0"' "$WORK/err"
+orphan qdrant ai-storage STUB_ORPHANS="qdrant::false" STUB_MOUNTS="ai-storage_qdrant-data"
+check "the volume the new one uses: removed"                 log_has 'docker rm -f qdrant'
+check "the volume the new one uses: exits 0"                 rc_is 0
+orphan dify-db ai-agentic STUB_ORPHANS="dify-db:ai-agentic-old:false" STUB_MOUNTS="ai-agentic-old_dify-db-data ai-agentic_dify-storage"
+check "one of two volumes left behind: only that one named"  err_has 'volumes: +ai-agentic-old_dify-db-data$'
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_FORCE=1
+check "REMOVE_ORPHAN_FORCE=1 alone: volumes still stop it"   no_rm
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "NEW_VOLUMES=1 alone, running: still refused"          bash -c '! grep -q "docker rm" "$0" && grep -q "REFUSING to remove running" "$1"' "$STUB_DOCKER_LOG" "$WORK/err"
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:false" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "NEW_VOLUMES=1, stopped: removed"                      log_has 'docker rm -f postgres'
+check "NEW_VOLUMES=1: says the volume is kept"               out_has 'kept: oldproj_postgres-data'
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1 REMOVE_ORPHAN_FORCE=1
+check "both variables, running: removed"                     log_has 'docker rm -f postgres'
+anon=$(printf 'a%.0s' {1..64})
+orphan searxng ai-webui STUB_ORPHANS="searxng:oldproj:false" STUB_MOUNTS="$anon"
+check "unnamed volume only: removed"                         log_has 'docker rm -f searxng'
+check "unnamed volume: named, with where it was"             out_has "kept, .*$anon\(/in/searxng\)"
+orphan minio ai-storage STUB_ORPHANS="minio:oldproj:false" STUB_MOUNTS_FAIL=1 REMOVE_ORPHAN_NEW_VOLUMES=1 REMOVE_ORPHAN_FORCE=1
+check "mounts unreadable: stops"                             rc_nonzero
+check "mounts unreadable: not removed"                       no_rm
+check "mounts unreadable: says so"                           err_has 'cannot read the volumes of container minio'
+# In an `if`, as deploy-phase13.sh calls it, `set -e` is off inside the function.
+# shellcheck disable=SC2031  # PATH is the parent's here
+for knob in STUB_MOUNTS=oldproj_caddy-config STUB_MOUNTS_FAIL=1; do
+    : > "$STUB_DOCKER_LOG"
+    env PATH="$STUB:$PATH" STUB_ORPHANS="caddy:oldproj:false" "$knob" \
+        bash -c 'set -e; source "$0/scripts/lib/container-helpers.sh"; if remove_orphan caddy ai-caddy; then exit 0; else exit 3; fi' "$REPO" \
+        > "$WORK/out" 2> "$WORK/err" && RC=0 || RC=$?
+    check "called in an if, $knob: returns failure"            rc_is 3
+    check "called in an if, $knob: not removed"                no_rm
+done
+RC=0
+# shellcheck disable=SC2031
+env PATH="$STUB:$PATH" STUB_ORPHANS="caddy:oldproj:false" STUB_RM_FAIL=1 \
+    bash -c 'set -e; source "$0/scripts/lib/container-helpers.sh"; if remove_orphan caddy ai-caddy; then exit 0; else exit 3; fi' "$REPO" \
+    > "$WORK/out" 2> "$WORK/err" || RC=$?
+check "called in an if, docker rm fails: returns failure"    rc_is 3
+# The "would not use" test relies on this.
+check "no compose file gives a volume a fixed name"          bash -c '! awk "/^[a-z]/ { v = /^volumes:/ } v && /^ +(name|external):|^  [^ ]+: *[{].*(name|external):/" "$@" | grep -q .' _ "$REAL_ROOT"/docker/compose.*.yml
 
 # ══ phases 03, 07 and 12 report a service that is down (#291) ═════════════════
 echo "deploy-phase03.sh / deploy-phase07.sh / deploy-phase12.sh"

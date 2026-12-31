@@ -24,6 +24,9 @@ Environment:
                          (default: PHASE09_PG_TIMEOUT)
   DISABLED_SERVICES      langfuse in it: not started (default: docker/.env)
   REMOVE_ORPHAN_FORCE=1  also remove such a container while it is running
+  REMOVE_ORPHAN_NEW_VOLUMES=1
+                         remove such a container although the new one would not use
+                         its volumes (they are kept)
 USAGE
 }
 # shellcheck source=lib/args.sh
