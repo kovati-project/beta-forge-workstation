@@ -6,5 +6,5 @@
   Activity feed now says so beforehand, so you can delete the entry and add it
   again. A clock that is behind looks the same: a "missed" note for a time it has
   not reached is removed, and once the clock is right the run is reported again,
-  unless the switch has run later than that. A clock that was never set (a date
-  before 2026) removes nothing.
+  unless the switch has run later than that or the clock was more than a year
+  behind. A clock that was never set (a date before 2026) removes nothing.
