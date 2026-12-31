@@ -136,6 +136,12 @@ def _missed_times(entry: Dict, start: int, end: int, tz) -> List[float]:
     return times
 
 
+def entries_last_seen(schedule_path: Path) -> int:
+    """How many enabled entries the scheduler saw when it last looked."""
+    look = _read(schedule_path.with_name(schedule_path.stem + "-checked.json"))
+    return len(look[1]) if look else 0
+
+
 def _read(path: Path) -> Optional[Look]:
     """None, so that nothing is reported, without a usable file."""
     try:

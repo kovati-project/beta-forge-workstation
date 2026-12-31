@@ -153,14 +153,26 @@ describe('appliance mode', () => {
     expect(within(section(container)).queryAllByRole('button')).toEqual([]);
   });
 
-  it.each([
-    ['not signed in', () => error(401, 'Authentication required')],
-    ['a server error', () => error(503, 'docker/.env cannot be read')],
-    ['an older server without the setting', () => d.config()],
-  ])('offers nothing when the settings are not to be had: %s', async (_, read) => {
-    const { container } = await open({ overrides: { 'GET /api/config': read } });
+  it('offers nothing when an older server has no such setting', async () => {
+    const { container } = await open({ overrides: { 'GET /api/config': () => d.config() } });
     expect(pageText(section(container))).toMatch(managed);
     expect(within(section(container)).queryAllByRole('button')).toEqual([]);
+  });
+
+  it.each([
+    [401, 'Authentication required'],
+    [503, 'docker/.env cannot be read'],
+  ])('says why the settings could not be read (%s), and reads them again on Refresh', async (status, why) => {
+    let fail = true;
+    const { container, api } = await open({
+      overrides: { 'GET /api/config': () => (fail ? error(status, why) : config('false', 'appliance')()) },
+    });
+    expect(pageText(section(container))).toContain(why);
+    expect(pageText(section(container))).not.toMatch(managed);
+    fail = false;
+    await click(api, within(section(container)).getByRole('button', { name: 'Refresh configuration' }));
+    const rows = [...section(container).querySelectorAll('.config-key')].map((c) => c.textContent);
+    expect(rows).toEqual(['KOVATI_OS_MODE']);
   });
 
   it('still says a save may not have happened when the settings cannot be read after it', async () => {
@@ -175,8 +187,8 @@ describe('appliance mode', () => {
     await click(api, within(row()).getByRole('button', { name: 'Edit' }));
     await click(api, within(row()).getByRole('button', { name: 'Save' }));
     await click(api, screen.getByRole('button', { name: 'Refresh configuration' }));
-    expect(pageText(section(container))).toMatch(managed);
-    expect(within(section(container)).getByRole('alert').textContent)
-      .toBe('KOVATI_OS_MODE may not have been saved: boom');
+    expect(within(section(container)).getAllByRole('alert').map((a) => a.textContent))
+      .toContain('KOVATI_OS_MODE may not have been saved: boom');
+    expect(pageText(section(container))).toMatch(/Unavailable: configuration/);
   });
 });

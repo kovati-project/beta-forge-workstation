@@ -389,8 +389,12 @@ def trusted_proxies() -> List[Network]:
 
     LOADOUT_TRUSTED_PROXIES when set (comma-separated CIDRs), otherwise Caddy's
     own address. An empty or invalid result trusts nobody (fail closed)."""
+    return _networks(_setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies()))
+
+
+def _networks(value: str) -> List[Network]:
     nets = []
-    for part in _setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies()).split(","):
+    for part in value.split(","):
         part = part.strip()
         if not part:
             continue
@@ -651,7 +655,7 @@ def webhook_authorized(request: HTTPConnection) -> bool:
 
 # ── Authentication ───────────────────────────────────────────────────────────
 
-def _from_trusted_proxy(request: HTTPConnection) -> bool:
+def _from_trusted_proxy(request: HTTPConnection, proxies: Optional[List[Network]] = None) -> bool:
     host = request.client.host if request.client else None
     if not host:
         return False
@@ -659,7 +663,8 @@ def _from_trusted_proxy(request: HTTPConnection) -> bool:
         addr = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return any(addr.version == net.version and addr in net for net in trusted_proxies())
+    return any(addr.version == net.version and addr in net
+               for net in (trusted_proxies() if proxies is None else proxies))
 
 
 def _presented_key(request: HTTPConnection) -> Optional[str]:
@@ -697,17 +702,29 @@ def role_for(request: HTTPConnection, auth_method: str) -> str:
     scope record means authenticate() did not vouch for it, so least privilege."""
     if auth_method == "api_key":
         return "admin" if getattr(request.state, "key_access", None) == ACCESS_ADMIN else "viewer"
+    return "admin" if _in_admin_group(request, admin_group(), trusted_proxies()) else "user"
+
+
+def _in_admin_group(request: HTTPConnection, group: str, proxies: List[Network]) -> bool:
     groups = [g.strip() for g in request.headers.get(GROUPS_HEADER, "").split("|")]
-    if _from_trusted_proxy(request) and admin_group() in groups:
-        return "admin"
-    return "user"
+    return _from_trusted_proxy(request, proxies) and group in groups
 
 
-def signs_in_as_admin(request: HTTPConnection) -> bool:
+def signs_in_as_admin(request: HTTPConnection, saving: Optional[Tuple[str, str]] = None) -> bool:
     """Whether Authentik says, through the trusted proxy, that this caller is an
-    admin, so that sign-in lets them in without an API key."""
-    user = request.headers.get(IDENTITY_HEADER, "").strip()
-    return bool(user) and role_for(request, "forward_auth") == "admin"
+    admin, so that sign-in lets them in without an API key.
+
+    ``saving``: a (setting, value as it will be read) about to be written to
+    docker/.env; the answer is then for the settings with it."""
+    def setting(key: str, default: str) -> str:
+        if saving and saving[0] == key and key not in os.environ:
+            return saving[1].strip() or default
+        return _setting(key, default)
+
+    if not request.headers.get(IDENTITY_HEADER, "").strip():
+        return False
+    proxies = _networks(setting(TRUSTED_PROXIES_SETTING, _default_trusted_proxies()))
+    return _in_admin_group(request, setting(ADMIN_GROUP_SETTING, DEFAULT_ADMIN_GROUP), proxies)
 
 
 def unauthorized() -> JSONResponse:
