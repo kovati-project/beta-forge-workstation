@@ -8,7 +8,8 @@ import { reply } from '../../tools/mock-api/index.js';
 import * as d from '../../tools/mock-api/data.js';
 
 const KEY = 'SOME_NAME';
-const NOTE = `${KEY} was saved, but not exactly as typed: quotes or spaces around a value are not kept.`;
+const NOTE = `${KEY} was saved, but not exactly as typed: quotes or spaces around a value, `
+  + 'and anything after a closing quote, are not kept.';
 
 const entry = (key) => ({
   key, category: 'System', description: `about ${key}`, sensitive: false,

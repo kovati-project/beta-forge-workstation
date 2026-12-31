@@ -72,14 +72,22 @@ export function AdminPanel() {
   // every action be. Nothing is broken, so it is said once and in no warning colour.
   const adminOnly = [statusReason, usersReason, groupsReason, appsReason, policiesReason, logsReason, keysReason]
     .find(isAdminOnly);
-  // An action refused for that same reason has nothing to add to the note. The note
-  // takes the place of the key list, so a refused revoke goes above it.
-  const said = error || (adminOnly && keyActions.revokeError?.text) || null;
+  // An action refused for that same reason has nothing to add to the note. The note,
+  // or "Unavailable", takes the place of the key list: a refused revoke goes above.
+  const noKeyList = Boolean(adminOnly || keysReason);
+  const said = error || (noKeyList && keyActions.revokeError?.text) || null;
   const banner = adminOnly && said?.includes(adminOnly) ? null : said;
+
+  // Refresh drops a refused revoke that is on screen. On another tab it stays: the
+  // tab may have been left before the answer, and it has not been seen then.
+  const refresh = () => {
+    if (tab === 'keys' || noKeyList) keyActions.setRevokeError(null);
+    return reloadAndTell();
+  };
 
   const header = (
     <PageHeader title="Admin & Security" className="admin-header">
-      <RefreshButton onClick={reloadAndTell} refreshing={refreshing} what="admin data" />
+      <RefreshButton onClick={refresh} refreshing={refreshing} what="admin data" />
       {banner && <div role="alert" className="error-banner">{banner}</div>}
     </PageHeader>
   );

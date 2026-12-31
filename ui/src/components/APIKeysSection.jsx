@@ -195,7 +195,11 @@ export function APIKeysSection() {
       {loading ? (
         <div className="loading">Loading API keys...</div>
       ) : loadError ? (
-        <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={loadError} />
+        <>
+          {/* No row to stand under: still said, or the next Refresh would drop it unseen. */}
+          {revokeError && <div role="alert" className="error-banner key-error">{revokeError.text}</div>}
+          <Unavailable key={failed.key('keys')} role={failed.role('keys')} what="API keys" reason={loadError} />
+        </>
       ) : (
         <table className="keys-table">
           <thead>

@@ -68,7 +68,7 @@ def test_a_value_without_one_is_saved(lock, value):
 
 
 @pytest.mark.parametrize("value,stored", [
-    ("'secret'", "secret"), ('"secret"', "secret"), ("  secret  ", "secret"),
+    ("'secret'", "secret"), ('"secret"', "secret"), ("  secret  ", "secret"), ('"a" b', "a"),
     ("secret\t", "secret"), ("' secret '", " secret "), (' "secret" ', "secret"),
     ('"secret"#x', "secret"), ("''", ""), ("   ", ""), (" se cret $x ", "se cret $x"),
 ])
@@ -78,7 +78,7 @@ def test_a_value_read_differently_is_saved_and_said(lock, value, stored):
     assert _stored(lock) == stored
     note = r.json()["note"]
     assert note == (f"{KEY} was saved, but not exactly as typed: quotes or spaces around a "
-                    "value are not kept.")
+                    "value, and anything after a closing quote, are not kept.")
 
 
 @pytest.mark.parametrize("value", [

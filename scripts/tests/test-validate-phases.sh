@@ -146,6 +146,11 @@ port=${url#*://*:}; port=${port%%/*}
 if [[ -n "${STUB_SLOW_CADVISOR:-}" && "$port" == 8989 ]]; then
   (( $(grep -c ':8989/' "$LOG") > STUB_SLOW_CADVISOR )) || exit 7
 fi
+# STUB_LOADOUTS_503: /loadouts alone answers 503, as with an unreadable profiles.yaml
+if [[ -n "${STUB_LOADOUTS_503:-}" && "$url" == *:8800/loadouts ]]; then
+  [[ "$*" != *'%{http_code}'* ]] || { printf '{"detail":{"message":"Cannot read profiles.yaml; see the loadout-manager log"}}\n503'; exit 0; }
+  exit 22
+fi
 # STUB_KEY: the manager wants this key on /status, /loadouts and its page (appliance
 # mode). The key is read as curl reads it, from the config on stdin (-K -).
 if [[ -n "${STUB_KEY:-}" ]]; then
@@ -155,6 +160,9 @@ if [[ -n "${STUB_KEY:-}" ]]; then
       config=""
       [[ " $* " != *" -K - "* ]] || config=$(cat)
       if [[ "$config" != "header = \"Authorization: Bearer $STUB_KEY\"" ]]; then
+        # asked for the body too: a 503 of the access check is known by its text
+        [[ "$*" != *'-w \n%{http_code}'* ]] || { printf '{"detail":{"message":"%s"}}\n%s' \
+          "${STUB_REFUSAL_TEXT:-API keys cannot be checked right now: the key file cannot be read.}" "${STUB_REFUSAL:-401}"; exit 0; }
         [[ "$*" != *'%{http_code}'* ]] || { printf '%s' "${STUB_REFUSAL:-401}"; exit 0; }
         exit 22
       fi
@@ -519,12 +527,24 @@ check "503: says access cannot be checked"                says 'The Loadout Mana
 check "503: the key is not said to be wrong"              lacks 'does not accept'
 check "503: the profile is not checked"                   says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
 check "503: no profile is called missing"                 lacks 'missing from GET /loadouts'
+keyed STUB_REFUSAL=503 STUB_REFUSAL_TEXT='Access settings are unavailable: docker/.env cannot be read'
+check "503 for docker/.env: says access cannot be checked" says 'The Loadout Manager cannot check access right now (HTTP 503)'
+check "503 for docker/.env: the profile is not checked"   says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
 keyed LOADOUT_API_KEY="$KEY"
 check "the key from the environment: all 9 pass"          says 'Result: 9 passed, 0 failed'
 echo "LOADOUT_API_KEY=$KEY" > "$REPO/docker/.env"
 keyed
 check "the key from docker/.env: all 9 pass"              says 'Result: 9 passed, 0 failed'
 rm "$REPO/docker/.env"
+# a 503 of one route's own is that route's failure, not a manager that refuses
+healthy; run 06 STUB_PS="$UP06" STUB_LOADOUTS_503=1
+check "/loadouts 503: its four checks fail"               says 'Result: 5 passed, 4 failed'
+check "/loadouts 503: the list is reported failed"        says '✗ GET /loadouts lists all profiles'
+check "/loadouts 503: with the reason"                    says 'the profile list could not be read from GET /loadouts'
+check "/loadouts 503: nothing is left unchecked"          lacks 'not checked'
+check "/loadouts 503: access is not blamed"               lacks 'cannot check access'
+check "/loadouts 503: /status passes"                     says '✓ GET /status returns GPU info'
+check "/loadouts 503: NOT READY"                          says 'Phase 06 NOT READY'
 
 # ── phase 09 ──────────────────────────────────────────────────────────────────
 echo "validate-phase09.sh"

@@ -129,7 +129,6 @@ export function ConfigSection({ isAppliance }) {
     setSaving(key);
     setError(null);
     setBusy(null);
-    setNote(null);
     try {
       // An entry without `affects` may recreate services: not limited (updateConfig).
       const result = await updateConfig(key, draft, { affects: entry.affects });

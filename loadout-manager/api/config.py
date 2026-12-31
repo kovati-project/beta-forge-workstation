@@ -29,7 +29,8 @@ MASKED = "••••••"
 
 # Said when a value is saved and then read as something else than what was sent.
 # Not the value: it can be a secret.
-NOT_AS_TYPED = "{key} was saved, but not exactly as typed: quotes or spaces around a value are not kept."
+NOT_AS_TYPED = ("{key} was saved, but not exactly as typed: quotes or spaces around a value, "
+                "and anything after a closing quote, are not kept.")
 
 # Settings that only take a fixed set of values; anything else is refused with
 # 400 before docker/.env is touched. An empty value (unset: the default) is

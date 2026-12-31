@@ -1021,7 +1021,8 @@ unchanged stays as it was. The loadout manager does not expand references in the
 above anyway; for a setting that compose reads and should follow another variable, edit
 `docker/.env` on the host.
 
-Quotes or spaces around a value are not kept: it is saved, and the answer's `note`, which the
-page shows, says that it was not saved exactly as typed. A value with a control character (a
-line break, NUL, escape and the like; a tab is allowed) is refused with 400 and nothing is
-written, as is one that double quotes would turn into a control character (`"a\nb"`).
+Quotes or spaces around a value, and anything after a closing quote (`"a" b` is read as `a`),
+are not kept: it is saved, and the answer's `note`, which the page shows, says that it was not
+saved exactly as typed. A value with a control character (a line break, NUL, escape and the
+like; a tab is allowed) is refused with 400 and nothing is written, as is one that double
+quotes would turn into a control character (`"a\nb"`).

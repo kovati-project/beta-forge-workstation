@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { renderPage, settle } from './helpers.jsx';
 import { notices } from './dialogHelpers.jsx';
 import { error } from '../../tools/mock-api/index.js';
+import * as d from '../../tools/mock-api/data.js';
 
 const NOT_WRITTEN = 'The API key file could not be written, so the key was not revoked and nothing was changed. '
   + 'See the loadout-manager log.';
@@ -69,6 +70,76 @@ it('Expose: Refresh clears a refused revoke', async () => {
   await revoke(api, 'legacy');
   await click(api, screen.getByRole('button', { name: 'Refresh API keys' }));
   expect(alerts()).toEqual([]);
+});
+
+// A revoke that is answered when `refuse` is called, on a page whose key list can
+// be made to fail (`list.fails`).
+async function held(route) {
+  let release;
+  const list = { fails: false };
+  const { api, container } = await renderPage(route, {
+    overrides: {
+      'GET /api/keys': () => (list.fails ? error(500, 'boom') : d.keys()),
+      'DELETE /api/keys/legacy': () => new Promise((resolve) => { release = resolve; }),
+    },
+  });
+  await click(api, screen.getByRole('button', { name: 'Revoke API key legacy' }));
+  await act(async () => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Revoke' })); });
+  await settle(api, { held: 1 });
+  const whileHeld = async (act_) => { await act(async () => { act_(); }); await settle(api, { held: 1 }); };
+  const refuse = async () => { await act(async () => { release(error(500, NOT_WRITTEN)); }); await settle(api); };
+  return { api, container, list, whileHeld, refuse };
+}
+const refreshAdmin = () => screen.getByRole('button', { name: 'Refresh admin data' });
+const tab = (name) => screen.getByRole('tab', { name });
+const banner = (container) => container.querySelector('.admin-header .error-banner');
+
+describe('Admin: Refresh and a refused revoke', () => {
+  it('clears the one under the row', async () => {
+    const { api, refuse } = await held('/admin/keys');
+    await refuse();
+    expect(alerts()).toEqual([`Revoke key failed: ${NOT_WRITTEN}`]);
+    await click(api, refreshAdmin());
+    expect(alerts()).toEqual([]);
+  });
+
+  it('keeps one that came in while another tab was shown', async () => {
+    const { api, refuse, whileHeld } = await held('/admin/keys');
+    await whileHeld(() => fireEvent.click(tab(/^Users/)));
+    await refuse();
+    await click(api, refreshAdmin());
+    await click(api, tab(/^API Keys/));
+    expect(screen.getByRole('button', { name: 'Revoke API key legacy' })).toBeTruthy();
+    expect(document.querySelector('.key-error').textContent).toBe(`Revoke key failed: ${NOT_WRITTEN}`);
+  });
+
+  it('says it above when the list cannot be read, on any tab, and clears it there', async () => {
+    const { api, container, list, refuse, whileHeld } = await held('/admin/keys');
+    list.fails = true;
+    await whileHeld(() => fireEvent.click(refreshAdmin()));
+    await refuse();
+    expect(banner(container).textContent).toBe(`Revoke key failed: ${NOT_WRITTEN}`);
+    await click(api, tab(/^Users/));
+    expect(banner(container).textContent).toBe(`Revoke key failed: ${NOT_WRITTEN}`);
+    await click(api, refreshAdmin());
+    expect(banner(container)).toBeNull();
+  });
+
+  it('does not say it above while the list is there', async () => {
+    const { api, container, refuse } = await held('/admin/keys');
+    await refuse();
+    expect(banner(container)).toBeNull();
+    await click(api, tab(/^Users/));
+    expect(banner(container)).toBeNull();
+  });
+});
+
+it('Expose: a refused revoke is said when the list cannot be read', async () => {
+  const { list, refuse, whileHeld } = await held('/expose');
+  list.fails = true;
+  await whileHeld(() => fireEvent.click(screen.getByRole('button', { name: 'Refresh API keys' })));
+  await refuse();
+  expect(alerts()).toContain(`Failed to revoke key: ${NOT_WRITTEN}`);
 });
 
 it('Expose: a revoke refused after the page was left is told app-wide', async () => {

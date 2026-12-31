@@ -103,7 +103,7 @@ export function useAdminKeys({ setApiKeys, deleting, setError, failed, reloadKey
   return {
     newKeyName, setNewKeyName,
     newKeyScope, setNewKeyScope,
-    createdKey, keyFormError, keyFormUnsure, keyFormBusy, revokeError,
+    createdKey, keyFormError, keyFormUnsure, keyFormBusy, revokeError, setRevokeError,
     handleGenerateKey, handleDeleteKey,
   };
 }

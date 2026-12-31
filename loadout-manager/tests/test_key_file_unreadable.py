@@ -6,7 +6,9 @@ file that cannot be written is said, with nothing changed.
 import errno
 import logging
 import os
+import re
 import tempfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -225,3 +227,29 @@ def test_a_read_only_folder(keys, caplog):
     finally:
         folder.chmod(0o700)
     assert str(keys.keys_path) in caplog.text
+
+
+# ── validate-phase06.sh tells the access check's 503 from a route's own ──────
+
+def test_validate_phase06_knows_the_access_503(keys, lm, monkeypatch, tmp_path):
+    script = Path(__file__).parents[2] / "scripts" / "validate-phase06.sh"
+    env_text, key_text = re.search(r"^ACCESS_503='(.+)'$", script.read_text(), re.M).group(1).split("|")
+    client = _client(keys)
+    keys.env_file.write_text("KOVATI_OS_MODE=appliance\n")
+    _garbled(keys.keys_path, monkeypatch, keys)
+    no_keys = client.get("/status", headers=KEY)        # one of the paths it asks
+    keys.env_file.write_bytes(b"\xff\n")
+    # not one of them: those are open reads, which this 503 does not refuse today
+    no_env = client.get("/api/config")
+
+    assert (no_keys.status_code, no_env.status_code) == (503, 503)
+    assert _message(no_keys) == keys.access.KEYS_UNAVAILABLE_MESSAGE and key_text in no_keys.text
+    assert _message(no_env) == keys.access.UNAVAILABLE_MESSAGE and env_text in no_env.text
+
+    keys.env_file.write_text("LOADOUT_REQUIRE_AUTH=false\n")
+    broken = tmp_path / "profiles.yaml"
+    broken.write_text("profiles: [")
+    monkeypatch.setattr(lm.main, "CONFIG_PATH", broken)
+    own = client.get("/loadouts")
+    assert own.status_code == 503, own.text
+    assert env_text not in own.text and key_text not in own.text
