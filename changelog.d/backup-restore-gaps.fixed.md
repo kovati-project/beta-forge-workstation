@@ -9,3 +9,6 @@
   were changed, and what `update.sh` last applied when that differs. The restore guide picks the
   commit from there. Where it cannot be read (no `git`, no checkout, as with a backup started
   from the UI) it says `unknown`.
+- The restore guide says which links matter after a restore brings them back owned by `root`. Its
+  command that gives them their owner again no longer changes another file when a link's name
+  looks like a time, and touches links only.

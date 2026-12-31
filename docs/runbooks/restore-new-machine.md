@@ -547,29 +547,35 @@ ls /data/loadout-manager /data/authentik
 
 ### Owners after unpacking
 
-Two things do not come back as they were. Repair them only if a service says it may not read or
-write a file.
-
-- **Links** in restored volumes and folders belong to `root`. This gives them the owner recorded
-  in the archive. Name the archive and the folder it went into:
+- **Links** in restored volumes and folders belong to `root`: the `tar` of the `alpine` image does
+  not restore a link's owner. That owner does not decide who may read or write through a link; the
+  file it leads to and the folders do, and theirs come back. It counts only for a link in a sticky
+  folder (mode `drwxrwxrwt`, like `/tmp`), where the kernel lets only certain users follow, rename
+  or remove it, and for a program that checks owners itself. So there is normally nothing to
+  repair. If a service does complain about a link, this gives every link of one archive the owner
+  recorded in it. Name the archive and the folder it went into:
 
 ```bash
 # root shell
 . /root/restore-env.sh
 fix_links() { # <archive name without .tar.gz> <folder>
   tar --numeric-owner --quoting-style=literal -tvzf "${SRC:?}/$1.tar.gz" |
-    sed -nE 's|^l[^ ]+ ([0-9]+)/([0-9]+) .* [0-9]{2}:[0-9]{2} (\./)?(.*) -> .*|\1:\2 \4|p' |
-    while read -r owner path; do chown -h "$owner" "${2:?}/$path" && echo "$owner $2/$path"; done
+    sed -nE 's|^l[^ ]+ ([0-9]+)/([0-9]+) [^:]*:[0-9]{2} (\./)?(.*) -> .*|\1:\2 \4|p' |
+    while read -r owner path; do
+      [ -L "${2:?}/$path" ] || { echo "not a link, left alone: $2/$path"; continue; }
+      chown -h "$owner" "$2/$path" && echo "$owner $2/$path"
+    done
 }
 fix_links n8n /data/n8n
 fix_links open-webui "$(docker volume inspect -f '{{.Mountpoint}}' ai-webui_open-webui-data)"
 ```
 
-It prints one line for each link it changed, and nothing for an archive without links.
+It prints one line for each link it changed, and nothing for an archive without links. A link with
+a line break in its name is not handled.
 
-- **Checkpoint folders**, links and empty folders come back with their owners and modes. Links
-  there point where they did: what they point to is in the run only if it is itself a recent file
-  under `/data/checkpoints`. An archive made by an older `backup.sh` (its `MANIFEST.txt` says
+- **Checkpoint folders**, links and empty folders come back with their owners and modes. A link
+  there points where it did; an older checkpoint that it leads to is not in the run. An archive
+  made by an older `backup.sh` (its `MANIFEST.txt` says
   nothing about empty folders) holds files only: links and empty folders are not restored, and the
   folders the unpacking made belong to `root`. List those:
 

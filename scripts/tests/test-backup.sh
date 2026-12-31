@@ -2792,6 +2792,35 @@ commit_run GIT_TEST_ASSUME_DIFFERENT_OWNER=0
 check "exits 0" [ "$RC" -eq 0 ]
 check "does not take that one's commit" [ "$(code_lines)" = "Commit: unknown"$'\n'"Tracked files changed: unknown" ]
 
+echo "restore guide: fix_links gives the links of an archive, and nothing else, their owner"
+GUIDE="$HERE/../../docs/runbooks/restore-new-machine.md"
+new_env
+L="$WORK/case$N"
+mkdir -p "$L/src/sub" "$L/run"
+echo x > "$L/src/t"
+echo x > "$L/src/run"
+ln -s t "$L/src/plain"
+ln -s ../t "$L/src/sub/with space"
+ln -s ../t "$L/src/sub/at 10:30 run"    # looks like the time in a tar listing
+ln -s "x 11:22 y" "$L/src/to-a-time"
+ln -s t "$L/src/replaced"
+tar czf "$L/run/n.tar.gz" -C "$L/src" .
+rm "$L/src/replaced"
+echo x > "$L/src/replaced"              # no longer a link: must not be chowned
+awk '/^fix_links\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$GUIDE" > "$L/fix_links.sh"
+# shellcheck disable=SC2034,SC2329  # SRC and chown are used by the sourced function
+LINKS_OUT=$(
+    chown() { echo "$*" >> "$L/chown.log"; }
+    SRC="$L/run"
+    # shellcheck disable=SC1091
+    . "$L/fix_links.sh"
+    fix_links n "$L/src"
+)
+owner="$(id -u):$(id -g)"
+check "each link, under its own name" [ "$(LC_ALL=C sort "$L/chown.log" 2>/dev/null)" = \
+    "$(printf -- "-h $owner $L/src/%s\n" plain "sub/at 10:30 run" "sub/with space" to-a-time | LC_ALL=C sort)" ]
+check "and says which name is no link any more" grep -qx "not a link, left alone: $L/src/replaced" <<<"$LINKS_OUT"
+
 echo "== the .env copy the restore steps save is ignored by git"
 # The repo is public: a saved copy of docker/.env must never be committable.
 saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
