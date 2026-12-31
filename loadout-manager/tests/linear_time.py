@@ -52,8 +52,15 @@ def assert_linear(run, full, short, what: str = "", quick: float | None = None) 
     is ``full`` SHRINK times shorter."""
     start = time.thread_time()
     run(full)
-    if time.thread_time() - start < (QUICK if quick is None else quick):
+    first = time.thread_time() - start
+    if first < (QUICK if quick is None else quick):
         return
+    if first > 1:       # a slow call far beyond linear: say so now, not after nine more calls
+        short_time = cpu_seconds(lambda: run(short))
+        if first > 2 * MOST * short_time:
+            raise AssertionError(
+                f"{what} {SHRINK} times the input took {first / short_time:.0f} times as long "
+                f"({short_time:.4f} s and {first:.4f} s): the time is not linear")
     for _ in range(TRIES):
         long_time, short_time = cpu_seconds(lambda: run(full)), cpu_seconds(lambda: run(short))
         if long_time < MOST * short_time:

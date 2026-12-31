@@ -28,6 +28,19 @@ def test_a_call_under_its_own_quick_is_not_measured(monkeypatch):
         linear_time.assert_linear(len, "full", "short")
 
 
+@pytest.mark.parametrize("ratio, fails", [(41, True), (39, False)])
+def test_a_slow_call_far_beyond_linear_fails_at_once(monkeypatch, ratio, fails):
+    # The full call takes `ratio` seconds; each later measurement says 1 s, which is linear.
+    clock = iter([0, ratio])
+    monkeypatch.setattr(linear_time.time, "thread_time", lambda: next(clock))
+    monkeypatch.setattr(linear_time, "cpu_seconds", lambda run: 1)
+    if fails:
+        with pytest.raises(AssertionError, match="41 times as long"):
+            linear_time.assert_linear(len, "full", "short")
+    else:
+        linear_time.assert_linear(len, "full", "short")
+
+
 def test_a_quadratic_call_fails(monkeypatch):
     monkeypatch.setattr(linear_time, "QUICK", -1)     # however fast the machine
     def quadratic(text):
