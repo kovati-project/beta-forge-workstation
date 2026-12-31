@@ -58,7 +58,8 @@ loadout switch voids both.
 Errors are OpenAI-shaped ({"error": {"message", "type", "param", "code"}}) so the
 tools show them as they would show an OpenAI error. These are local to /v1; the
 main API's exception handlers are not used here.
-  503 loadout_switching   a switch or stop is in progress (Retry-After)
+  503 loadout_switching   a switch or stop is in progress, or cut off a request before
+                          its answer began (Retry-After)
   503 loadout_unknown     what runs is not known yet after a restart: a switch it cut
                           off, or a state file not read yet (Retry-After; see
                           main.what_runs_known)
@@ -72,6 +73,13 @@ instead of retrying it for a minute.
   404 model_not_found     a `model` the active loadout does not serve
   404 not_found           not a plain /v1 path
   413 request_too_large   body over LLM_PROXY_MAX_BODY_BYTES
+  502 upstream_closed     vLLM took the request, then closed or reset the connection
+                          before its answer began (it stopped, or the request made it
+                          fail): `x-should-retry: false`, so the request is not sent
+                          again. While a switch or Stop runs, that is what cut it off:
+                          loadout_switching instead. Never reached at all (refused,
+                          connect timeout) is model_not_ready. A break after the
+                          answer began aborts it.
   504 upstream_timeout    no byte from vLLM within LLM_PROXY_READ_TIMEOUT
 
 GPU rule: this module only forwards. It never starts a service or a loadout and
@@ -217,7 +225,7 @@ def openai_error(status: int, message: str, code: str, err_type: Optional[str] =
         err_type = {400: "invalid_request_error", 401: "invalid_request_error",
                     404: "invalid_request_error", 413: "invalid_request_error"}.get(
                         status, "service_unavailable" if status in (502, 503, 504) else "api_error")
-    if status == 503:
+    if status in (502, 503):
         wait = ({"Retry-After": RETRY_AFTER_S} if code in RETRY_CODES
                 else {"x-should-retry": "false"})
         headers = {**wait, **(headers or {})}
@@ -629,6 +637,13 @@ class _ClosingResponse(StreamingResponse):
             await _close(self.client)
 
 
+def _not_reached(service: str, error: httpx.HTTPError) -> JSONResponse:
+    """Nothing reached the model server: not listening yet, so the client may retry."""
+    logger.info("llm proxy: %s unreachable: %s", service, type(error).__name__)
+    return openai_error(503, f"The active loadout's model server ({service}) is not reachable; "
+                             "it may still be starting. Retry shortly.", "model_not_ready")
+
+
 async def _client_gone(request: Request) -> None:
     """Returns once the client has disconnected. Call only when the body is read."""
     try:
@@ -691,13 +706,27 @@ async def forward(path: str, request: Request):
     upstream = None
     try:
         upstream = await _send_unless_gone(request, client, upstream_req)
+    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+        return _not_reached(service, e)
     except httpx.TimeoutException:
         return openai_error(504, f"The model server ({service}) did not answer in time.",
                             "upstream_timeout")
-    except httpx.HTTPError as e:
-        logger.info("llm proxy: %s unreachable: %s", service, type(e).__name__)
-        return openai_error(503, f"The active loadout's model server ({service}) is not reachable; "
-                                 "it may still be starting. Retry shortly.", "model_not_ready")
+    except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError) as e:
+        # It took the connection and then closed or reset it: it stopped, or the request
+        # itself made it fail (out of memory on a long prompt). Sending the same request
+        # again can only do that again, so the client is told not to.
+        logger.info("llm proxy: %s closed the connection before answering: %s",
+                    service, type(e).__name__)
+        if _host is not None and _host.state.get("switching"):
+            # A switch or Stop took the server down, not this request: as for a new request
+            return openai_error(503, "The workstation is switching loadouts or stopping, and "
+                                     "the request was cut off. Retry shortly.", "loadout_switching")
+        return openai_error(502, f"The model server ({service}) closed the connection before "
+                                 "answering. It may have stopped, or failed on this request, "
+                                 "so the request should not be sent again as it is.",
+                            "upstream_closed")
+    except httpx.HTTPError as e:     # the request never left (a bad address, for example)
+        return _not_reached(service, e)
     finally:
         if upstream is None:    # an error, the client left, or this handler is cancelled
             await _close(client)

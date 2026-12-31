@@ -1310,7 +1310,9 @@ credential pointing at loadout-manager's stable address (#290,
    always the active loadout's chat model.
 3. A loadout with a vLLM chat server must be active. The error says which case applies:
    `loadout_switching`, `no_active_model` or `model_not_ready` (503; vLLM is still loading
-   after a switch). A credential still on `http://vllm-4gpu:8000/v1` works only while an
+   after a switch). A 502 `upstream_closed` means vLLM took the request and then closed the
+   connection (it stopped, or failed on that request): check `docker logs` of the vLLM
+   service before sending it again. A credential still on `http://vllm-4gpu:8000/v1` works only while an
    `inference-4gpu` loadout is active: re-point it.
 
 ```bash
