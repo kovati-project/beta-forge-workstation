@@ -4,8 +4,10 @@
 # MIGRATE_NETWORK_REAL_DOCKER=1, which the workflow sets.
 #
 # The script runs from a copy whose two network names are replaced by names of this
-# run, so it sees only the containers made here. Creates and removes only its own
-# mn-test-<random> networks and containers. Needs docker and alpine.
+# run, so it sees only the containers made here. The last part makes a container
+# with compose as an old host has it, moves it and runs the recreate command the
+# script prints. Creates and removes only its own mn-test-<random> networks,
+# containers and volumes. Needs docker with compose, and alpine.
 
 # shellcheck disable=SC2016  # the single-quoted words after `eval` are expanded by eval
 set -uo pipefail
@@ -15,16 +17,30 @@ if [ "${MIGRATE_NETWORK_REAL_DOCKER:-}" != 1 ]; then
     exit 2
 fi
 
+docker compose version >/dev/null 2>&1 || { echo "FAIL: 'docker compose' is not available here; this test needs it." >&2; exit 1; }
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 P="mn-test-$$-$RANDOM$RANDOM"
 SRC="$P-src"
 DST="$P-dst"
 IMAGE=alpine
-CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder" "$P-left" "$P-both")
+OLD_PROJECT="${P}old"           # the project the compose-made container starts under
+OLD_NET="${OLD_PROJECT}_default"
+CTRS=("$P-up" "$P-down" "$P-new" "$P-foreign" "$P-holder" "$P-left" "$P-both" "$P-cmp")
+VOLUMES=("${OLD_PROJECT}_data" "${P}_data")    # the second only if compose is run without -p
 WORK="$(mktemp -d)" || exit 1
 cleanup() {
+    local project ids
     docker rm -f "${CTRS[@]}" >/dev/null 2>&1
-    docker network rm "$SRC" "$DST" >/dev/null 2>&1
+    # a recreate that stops half-way can leave a container under another name
+    for project in "$OLD_PROJECT" "$P"; do
+        ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+        # shellcheck disable=SC2086  # one argument per id
+        [ -z "$ids" ] || docker rm -f $ids >/dev/null 2>&1
+    done
+    docker network rm "$SRC" "$DST" "$OLD_NET" >/dev/null 2>&1
+    docker volume rm "${VOLUMES[@]}" >/dev/null 2>&1
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -40,13 +56,18 @@ check() {
 has() { grep -qF -- "$1" <<<"$OUT"; }
 die() { echo "setup failed: $*" >&2; exit 1; }
 
-mkdir -p "$WORK/scripts" "$WORK/docker"
-cp -R "$REPO/scripts/lib" "$WORK/scripts/"
-sed -e "s/^TARGET=\"ai-workstation\"\$/TARGET=\"$DST\"/" -e "s/^SOURCE=\"docker_default\"\$/SOURCE=\"$SRC\"/" \
-    "$REPO/scripts/migrate-network.sh" > "$WORK/scripts/migrate-network.sh"
-for line in "TARGET=\"$DST\"" "SOURCE=\"$SRC\""; do
-    grep -qx "$line" "$WORK/scripts/migrate-network.sh" || die "the network names were not replaced"
-done
+# copy_script <folder> <old network>: the script with this run's network names
+copy_script() {
+    local line
+    mkdir -p "$1/scripts" "$1/docker"
+    cp -R "$REPO/scripts/lib" "$1/scripts/"
+    sed -e "s/^TARGET=\"ai-workstation\"\$/TARGET=\"$DST\"/" -e "s/^SOURCE=\"docker_default\"\$/SOURCE=\"$2\"/" \
+        "$REPO/scripts/migrate-network.sh" > "$1/scripts/migrate-network.sh"
+    for line in "TARGET=\"$DST\"" "SOURCE=\"$2\""; do
+        grep -qx "$line" "$1/scripts/migrate-network.sh" || die "the network names were not replaced"
+    done
+}
+copy_script "$WORK" "$SRC"
 echo "name: $P" > "$WORK/docker/compose.mntest.yml"
 
 # ctr <run|create> <suffix> <network> <alias>...
@@ -160,6 +181,63 @@ only_new both
 
 migrate
 check "again: nothing to migrate, exit 0" eval '[ "$RC" -eq 0 ] && has "nothing to migrate"'
+
+echo "the recreate command, on a container made with compose"
+HOST="$WORK/old-host"
+FILE=compose.mnreal.yml
+SVC="$P-csvc"
+copy_script "$HOST" "$OLD_NET"
+echo "MN_MARK=$P" > "$HOST/docker/.env"
+# compose_file [network]: without one, as on an old host (the project's default network)
+compose_file() {
+    printf '%s\n' "name: $P" "services:" "  $SVC:" "    image: $IMAGE" "    container_name: $P-cmp" \
+        '    command: ["sleep", "600"]' "    stop_grace_period: 1s" "    volumes:" "      - data:/data" \
+        "volumes:" "  data:"
+    [ $# -eq 0 ] || printf '%s\n' "networks:" "  default:" "    name: $1" "    external: true"
+}
+compose_file > "$HOST/docker/$FILE"
+(cd "$HOST" && docker compose -p "$OLD_PROJECT" --env-file docker/.env -f "docker/$FILE" up -d) || die "compose up"
+compose_file "$DST" > "$HOST/docker/$FILE"   # the file as it is today
+docker exec "$P-cmp" sh -c "echo $P > /data/marker" || die "marker"
+marker() { [ "$(docker exec "$P-cmp" cat /data/marker)" = "$P" ]; }
+volumes() { docker volume ls -q --filter "name=$P" | sort; }
+label() { docker inspect --format "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$P-cmp"; }
+running_on_new() {
+    check "...it runs" [ "$(docker inspect --format '{{.State.Running}}' "$P-cmp")" = true ]
+    check "...on the new network only" [ "$(networks "$P-cmp")" = "$DST" ]
+    check "...its service name resolves" resolves "$SVC"
+    check "...and the marker is in its volume" marker
+}
+check "it starts on the project's default network only" [ "$(networks "$P-cmp")" = "$OLD_NET" ]
+
+OUT=$(bash "$HOST/scripts/migrate-network.sh" 2>&1); RC=$?
+echo "$OUT"
+check "moved" eval '[ "$RC" -eq 0 ] && has "Done: 1 migrated, 0 failed"'
+check "says that the old network has to stay" has "Keep the network $OLD_NET"
+recreate=$(sed -n 's/^Recreate each:  //p' <<<"$OUT")
+check "prints a compose command to recreate" eval '[[ "$recreate" == "docker compose -p <project> "* ]]'
+recreate=${recreate//<file>/$FILE}
+recreate=${recreate//<service>/$(label service)}
+without_p=${recreate//-p <project> /}
+recreate=${recreate//<project>/$(label project)}
+echo "  running: $recreate"
+check "the command works" eval '(cd "$HOST" && bash -c "$recreate")'
+running_on_new
+check "...it was created on the new network" \
+    [ "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$P-cmp")" = "$DST" ]
+check "...and no second volume was made" [ "$(volumes)" = "${OLD_PROJECT}_data" ]
+
+# Not asserted: what a given compose does without -p. It cannot reach the volume above,
+# which belongs to the other project.
+echo "  the same command without -p says:"
+(cd "$HOST" && bash -c "$without_p") 2>&1 | sed 's/^/    /'
+echo "  volumes of this run afterwards:"
+volumes | sed 's/^/    /'
+check "the container and its data are as before" marker
+
+check "the old network can be removed" docker network rm "$OLD_NET"
+check "it restarts" docker restart "$P-cmp"
+running_on_new
 
 echo
 echo "$PASSES passed, $FAILS failed"
