@@ -84,10 +84,12 @@ network)
     *) die "stub: network $2" ;;
     esac ;;
 ps)
-    net=""
-    for a in "$@"; do case "$a" in network=*) net=${a#network=} ;; esac; done
+    net="" all=""
+    for a in "$@"; do case "$a" in network=*) net=${a#network=} ;; -a*) all=1 ;; esac; done
     [ "$net" != "${STUB_NO_PS:-}" ] || die "Error: cannot list"
-    for c in "$d"/c/*; do [ -e "$c/on/$net" ] && cat "$c/id"; done
+    for c in "$d"/c/*; do
+        [ -e "$c/on/$net" ] && { [ -n "$all" ] || [ "$(cat "$c/state")" = running ]; } && cat "$c/id"
+    done
     exit 0 ;;
 inspect)
     ref=${!#}
@@ -193,6 +195,27 @@ check "...leaves the old network" moved a
 run -- --check
 check "...so --check is satisfied afterwards" rc_is 0
 
+# a was connected without two of its names; b, moved after it, has one of them too
+reset docker_default ai-workstation
+ours a running compose.storage.yml a
+join a docker_default a db extra web
+echo web > "$D/c/a/on/ai-workstation"   # connected by hand, one name only
+ours b running compose.storage.yml b
+join b docker_default b db
+run
+check "on both networks without a name: exit 0" rc_is 0
+check "...what it has there stays as it is" eval '[ "$(aliases a)" = web ]'
+check "...it is not connected again" eval '! grep -E "^docker network connect .* $(cat "$D/c/a/id")$" "$WORK/log"'
+check "...each missing name is said" eval \
+    'has "does not have the name '\''db'\'' on ai-workstation: it was connected there without it" && has "not have the name '\''extra'\''"'
+check "...not the one it has" hasnt "name 'web'"
+check "...and a later container can still get such a name" eval '[ "$(aliases b)" = db ] && hasnt "not given the name"'
+
+reset docker_default
+run -- --check
+check "no target network and nothing to move: --check exit 1" rc_is 1
+check "...and says both" eval 'has "MISSING" && has "nothing to migrate"'
+
 two ai-workstation
 run STUB_NO_CONNECT=a
 check "a container that cannot be connected: exit 1" rc_is 1
@@ -249,6 +272,15 @@ check "...are named" eval \
 check "...and nothing is changed" unchanged
 run -- --check
 check "...--check: exit 0, nothing of ours is left" rc_is 0
+# a file that is there, but is not one of our compose files: in this checkout, in another copy
+: > "$COPY/docker/mine.yml"
+: > "$OLD/docker/compose.mine.yml"
+others
+ctr added running docker added "$OLD/docker" "$OLD/docker/compose.mine.yml"
+join added docker_default added
+run
+check "a file that is there but not one of ours: they stay" eval 'stayed extra && stayed added && unchanged'
+rm "$COPY/docker/mine.yml"
 others
 ctr old exited docker minio "$OLD/docker" "$OLD/docker/compose.storage.yml"
 join old docker_default minio
@@ -277,6 +309,7 @@ check "exit 0" rc_is 0
 check "their databases are not moved onto it" eval 'stayed dify-db && stayed authentik-postgres'
 check "...and are named" eval \
     'has ". dify-db (exited) — dify-db in docker/compose.agentic.yml" && has ". authentik-postgres"'
+check "...and what that means meanwhile is said" has "containers that were moved cannot reach them"
 check "the shared postgres, same service name, is moved" moved postgres
 run -- --check
 check "--check: exit 0" rc_is 0
@@ -325,6 +358,14 @@ check "...and that is said" eval "has \"not given the name 'postgres'\" && has \
 check "two that shared one: the first gets it" eval '[ "$(aliases one)" = twin ] && [ -z "$(aliases two)" ]'
 check "...and all are moved" eval 'moved old-pg && moved one && moved two'
 check "...exit 0" rc_is 0
+
+reset docker_default ai-workstation
+ours alpha running compose.webui.yml web
+join alpha docker_default alpha web zeta
+ours zeta running compose.studio.yml zeta
+run
+check "the name of a container that is moved later is not given either" eval '[ "$(aliases alpha)" = web ]'
+check "...and that is said" has "not given the name 'zeta'"
 
 echo "docker does not answer"
 for args in "" --check; do

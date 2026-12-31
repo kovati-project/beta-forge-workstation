@@ -150,6 +150,7 @@ if (( ${#KEPT[@]} )); then
     echo "Kept off $TARGET by their compose file, left on $SOURCE:"
     printf '  . %s\n' "${KEPT[@]}"
     echo "  Each gets its own networks when it is recreated from that file (a database: back it up first)."
+    echo "  Until then, containers that were moved cannot reach them."
     echo ""
 fi
 
@@ -193,14 +194,26 @@ for c in "${MOVE[@]}"; do
     # shellcheck disable=SC2016  # a Go template
     nets=$(inspect "$id" '{{range $n, $_ := .NetworkSettings.Networks}}{{println $n}}{{end}}')
     aliases=$(aliases_on "$id" "$SOURCE")
+    # On both networks already (an interrupted run): it has there what it was given then.
+    there=""
+    on_target=false
+    if grep -qx "$TARGET" <<<"$nets"; then
+        on_target=true
+        there=$(aliases_on "$id" "$TARGET")
+    fi
     opts=()
     given=()
     lost=()
+    without=()
     # Docker adds the container's name and short id by itself.
     for a in $aliases; do
         [[ "$a" != "$c" && "$a" != "${id:0:12}" ]] || continue
-        if [[ -n "${TAKEN[$a]:-}" && "${TAKEN[$a]}" != "$id" ]]; then
+        if grep -qxF -- "$a" <<<"$there"; then
+            given+=("$a")
+        elif [[ -n "${TAKEN[$a]:-}" && "${TAKEN[$a]}" != "$id" ]]; then
             lost+=("$a")
+        elif [[ "$on_target" == true ]]; then
+            without+=("$a")
         else
             opts+=(--alias "$a")
             given+=("$a")
@@ -208,13 +221,16 @@ for c in "${MOVE[@]}"; do
     done
     # Connect to ai-workstation first. Docker refuses that for a container that is on it
     # already, which then only has to leave the old network.
-    if { grep -qx "$TARGET" <<<"$nets" \
+    if { [[ "$on_target" == true ]] \
              || docker network connect ${opts[@]+"${opts[@]}"} "$TARGET" "$id"; } \
             && docker network disconnect "$SOURCE" "$id"; then
         echo "  ✓ $c"
         for a in ${given[@]+"${given[@]}"}; do TAKEN[$a]=$id; done
         for a in ${lost[@]+"${lost[@]}"}; do
             echo "      not given the name '$a': another container has it on $TARGET"
+        done
+        for a in ${without[@]+"${without[@]}"}; do
+            echo "      does not have the name '$a' on $TARGET: it was connected there without it"
         done
         (( MIGRATED++ )) || true
     else
