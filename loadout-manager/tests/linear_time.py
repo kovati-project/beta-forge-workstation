@@ -17,7 +17,9 @@ SHRINK = 8      # the short input is this many times shorter than the full one
 MOST = 20       # linear: about 8; quadratic: about 64
 # A call on the full input that is this quick is not measured further: the inputs
 # are long enough that a quadratic algorithm takes far longer on any machine.
-# This can only let a test pass, never fail it.
+# This can only let a test pass, never fail it. A test with slower calls passes its
+# own `quick`: then it costs one call where the machine is fast enough, and its
+# growth is measured where not.
 QUICK = 0.02
 # A busy machine can still slow the full input more than the short one (they share
 # its caches), so only a ratio that is too high every time counts.
@@ -45,12 +47,12 @@ def cpu_seconds(run) -> float:
     return best
 
 
-def assert_linear(run, full, short, what: str = "") -> None:
+def assert_linear(run, full, short, what: str = "", quick: float | None = None) -> None:
     """``run(full)`` takes no more than its length allows, given that ``short``
     is ``full`` SHRINK times shorter."""
     start = time.thread_time()
     run(full)
-    if time.thread_time() - start < QUICK:
+    if time.thread_time() - start < (QUICK if quick is None else quick):
         return
     for _ in range(TRIES):
         long_time, short_time = cpu_seconds(lambda: run(full)), cpu_seconds(lambda: run(short))

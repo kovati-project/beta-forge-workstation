@@ -18,6 +18,16 @@ def test_only_a_ratio_that_stays_high_fails(monkeypatch, ratios, linear):
             linear_time.assert_linear(len, "full", "short")
 
 
+def test_a_call_under_its_own_quick_is_not_measured(monkeypatch):
+    def measured(run):
+        raise AssertionError("measured")
+    monkeypatch.setattr(linear_time, "cpu_seconds", measured)
+    monkeypatch.setattr(linear_time, "QUICK", -1)
+    linear_time.assert_linear(len, "full", "short", quick=60)
+    with pytest.raises(AssertionError, match="measured"):
+        linear_time.assert_linear(len, "full", "short")
+
+
 def test_a_quadratic_call_fails(monkeypatch):
     monkeypatch.setattr(linear_time, "QUICK", -1)     # however fast the machine
     def quadratic(text):
