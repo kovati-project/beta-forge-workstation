@@ -4,11 +4,12 @@
 import asyncio
 import json
 import logging
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 import httpx
 
 from .log_limit import warn_occasionally
+from .upstream import SSL_CONTEXT
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +27,16 @@ _SERVER_ERROR = ("Authentik answered with a server error; see Authentik's log, t
 _NOT_AUTHENTIK = ("The answer was not Authentik's public configuration; check that AUTHENTIK_URL "
                   "leads to Authentik itself, and see Authentik's log")
 
+# {address: the shared reading of it}. One that has ended is not handed out again, unlike the
+# container metrics': a sign-in state from before a change would be wrong.
+_readings: Dict[str, asyncio.Task] = {}
+
 
 async def _fetch_config(url: str) -> Tuple[int, Optional[bytes]]:
     """Status and body; the body is None when it is compressed (not asked for, and
     the size limit would count it unpacked) or longer than _MAX_BYTES."""
-    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False,
+                                 verify=SSL_CONTEXT) as client:
         async with client.stream("GET", url.rstrip("/") + _CONFIG_PATH,
                                  headers={"Accept": "application/json",
                                           "Accept-Encoding": "identity"}) as response:
@@ -58,9 +64,8 @@ def _is_authentik_config(body: bytes) -> bool:
             and type(data.get("cache_timeout_policies")) is int)
 
 
-async def check(url: str) -> Tuple[Optional[str], Optional[int]]:
-    """(None, 200) when Authentik at ``url`` is up. Otherwise a fixed reason,
-    without the address, and the HTTP status (None when nothing answered)."""
+async def _read(url: str) -> Tuple[Optional[str], Optional[int]]:
+    """One reading, as check() returns it."""
     try:
         status, body = await asyncio.wait_for(_fetch_config(url), _TIMEOUT)
     except Exception as e:
@@ -75,3 +80,15 @@ async def check(url: str) -> Tuple[Optional[str], Optional[int]]:
     warn_occasionally(logger, "Authentik status: HTTP %s from %s is not Authentik's configuration",
                       status, url)
     return (_SERVER_ERROR if status >= 500 else _NOT_AUTHENTIK), status
+
+
+async def check(url: str) -> Tuple[Optional[str], Optional[int]]:
+    """(None, 200) when Authentik at ``url`` is up. Otherwise a fixed reason,
+    without the address, and the HTTP status (None when nothing answered).
+
+    Calls that arrive while ``url`` is being read wait for that one shared reading."""
+    reading = _readings.get(url)
+    # one of another event loop (tests) cannot be awaited here
+    if reading is None or reading.done() or reading.get_loop() is not asyncio.get_running_loop():
+        reading = _readings[url] = asyncio.create_task(_read(url))
+    return await asyncio.shield(reading)    # a caller that leaves does not end it for the others
