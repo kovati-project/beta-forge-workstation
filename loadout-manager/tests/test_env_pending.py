@@ -897,6 +897,8 @@ LAUNCHES = {
     ("api/container_watch.py", "start", "_thread.start"):
         (1, "a thread in this process that reads Docker's oom events"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
+    ("api/storage.py", "_shut_down_after", "timer.start"):
+        (1, "a thread in this process that shuts down a socket whose answer takes too long"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
     ("api/nvml_thread.py", "_add", "thread.start"):
