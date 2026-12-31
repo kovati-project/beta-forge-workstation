@@ -13,6 +13,7 @@ const all = (root, selector) => [...root.querySelectorAll(selector)];
 describe.each([
   ['Monitor containers', '/monitor', '.containers-table', ['Restarts', 'Memory', 'CPU', 'OOM']],
   ['Settings stack', '/settings', '.stack-table', ['Image', 'Digest']],
+  ['Settings configuration', '/settings', '.config-table', []],
 ])('%s table', (_, route, selector, labelled) => {
   it('stacks on phones, naming the role of each part and the column of each value', async () => {
     const { container } = await renderPage(route);
