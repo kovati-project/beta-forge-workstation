@@ -17,14 +17,19 @@ from . import access as api_access
 from . import keys as api_keys
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal, read_back,
-                      reference_line, set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, control_character,
+                      escapes_control_character, literal, read_back, reference_line,
+                      set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MASKED = "••••••"
+
+# Said when a value is saved and then read as something else than what was sent.
+# Not the value: it can be a secret.
+NOT_AS_TYPED = "{key} was saved, but not exactly as typed: quotes or spaces around a value are not kept."
 
 # Settings that only take a fixed set of values; anything else is refused with
 # 400 before docker/.env is touched. An empty value (unset: the default) is
@@ -123,15 +128,30 @@ VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
 }
 
 
-def _write_value(key: str, value: str) -> None:
+def _write_value(key: str, value: str) -> bool:
     """Write a setting so that compose takes it literally (envfile.literal). The
     form is filled with the value as docker/.env has it, so one that refers to a
-    variable and comes back unchanged is left as it is."""
+    variable and comes back unchanged is left as it is. True when what was written
+    is not read as ``value``."""
     env_file = secrets_api.ENV_FILE
     # a 503 before anything is written when the file cannot be read
     if value == read_env_or_503(env_file).get(key) and reference_line(env_file, key):
-        return
+        return False
     set_env_values(env_file, {key: literal(value)})
+    return read_back(value) != value
+
+
+def _refuse_control_characters(key: str, value: str) -> None:
+    """400 for a value with a control character, or one that compose would read
+    with one. The answer names the kind, never the value."""
+    kind = control_character(value)
+    if kind:
+        raise HTTPException(status_code=400,
+                            detail=f"{key}: the value has {kind}. Nothing was saved.")
+    if escapes_control_character(value):
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: between double quotes, a backslash in the value would be read as a control "
+            "character. Nothing was saved. Leave out the quotes."))
 
 
 def _validate_value(key: str, value: str) -> None:
@@ -207,6 +227,10 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
     LOADOUT_ALLOWED_ORIGINS get a check that this page stays reachable before
     saving (409).
 
+    400 for a value with a control character (a tab excepted). A value that is
+    read back differently (quotes or spaces around it) is saved, and ``note``
+    says so.
+
     The value is written to docker/.env, then every affected service that is
     running is recreated and the outcome awaited. If a recreate fails, or a
     service is held back because its database or Redis is not healthy, the value
@@ -223,10 +247,9 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
     if stripped and set(stripped) == {MASKED[0]}:
         raise HTTPException(status_code=400, detail=(
             f"{key}: that is the masked placeholder, not a value. Type the new value."))
+    _refuse_control_characters(key, body.value)
     _validate_value(key, body.value)
 
-    if "\n" in body.value or "\r" in body.value:
-        raise HTTPException(status_code=400, detail="Value must be a single line")
     allowed = ALLOWED_VALUES.get(key)
     if allowed is not None and body.value and body.value not in allowed:
         raise HTTPException(status_code=400,
@@ -241,7 +264,7 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
         try:
             _check_reachable(key, body.value, request)
             with _admin_can_get_in(key, body.value, request):
-                _write_value(key, body.value)
+                note = NOT_AS_TYPED.format(key=key) if _write_value(key, body.value) else None
         except EnvPendingError:
             raise
         except EnvFileError as e:          # names keys and lines only, never a value
@@ -262,6 +285,10 @@ async def update_config(key: str, body: UpdateConfigRequest, request: Request) -
         raise HTTPException(status_code=502, detail=(
             f"{key} was saved to docker/.env but not applied: "
             + "; ".join(f"{s['service']}: {s.get('detail') or 'error'}" for s in failed)
-            + (f". Applied to: {', '.join(applied)}" if applied else "")))
+            + (f". Applied to: {', '.join(applied)}" if applied else "")
+            + (f". {note}" if note else "")))
 
-    return {"status": "updated", "key": key, "affects": affects, "services": services}
+    result = {"status": "updated", "key": key, "affects": affects, "services": services}
+    if note:
+        result["note"] = note
+    return result
