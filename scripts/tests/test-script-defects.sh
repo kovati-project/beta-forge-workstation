@@ -2088,6 +2088,18 @@ check "volume: says what to do"                              bash -c 'grep -q "s
 check "volume: the run to keep and to restore"               bash -c 'grep -q "Copy that run.s folder out of /data/backups" "$0" && grep -q "into the NEW volume, from the run of step 1" "$0"' "$WORK/err"
 check "volume, running: FORCE is needed too"                 err_has 'as it runs, REMOVE_ORPHAN_FORCE=1'
 check "volume, running: not told to start it"                bash -c '! grep -q "docker start" "$0"' "$WORK/err"
+check "running postgres: what writes to it is stopped"       err_has '1\. docker stop langfuse; sudo bash scripts/backup.sh '
+check "running postgres: not stopped itself"                 bash -c '! grep -q "docker stop postgres" "$0"' "$WORK/err"
+check "Prometheus: the variable comes after sudo"            err_has 'Prometheus only as: sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh'
+check "both variables count in later phases too"             err_has 'REMOVE_ORPHAN_FORCE=1 \(both count for every container of the run, later phases too\)'
+orphan dify-db ai-agentic STUB_ORPHANS="dify-db:oldproj:true" STUB_MOUNTS="oldproj_dify-db-data"
+check "running dify-db: what writes to it is stopped"        err_has '1\. docker stop dify-api dify-worker dify-beat dify-plugin-daemon; sudo bash scripts/backup.sh$'
+check "running dify-db: FORCE is needed"                     err_has 'as it runs, REMOVE_ORPHAN_FORCE=1'
+orphan qdrant ai-storage STUB_ORPHANS="qdrant:oldproj:true" STUB_MOUNTS="oldproj_qdrant-data"
+check "running, no database: stopped before the backup"      err_has '1\. docker stop qdrant; sudo bash scripts/backup.sh +\(stopped first'
+check "running, no database: stopped by then, no FORCE"      bash -c '! grep -q REMOVE_ORPHAN_FORCE "$0"' "$WORK/err"
+orphan qdrant ai-storage STUB_ORPHANS="qdrant:oldproj:false" STUB_MOUNTS="oldproj_qdrant-data"
+check "stopped, no database: only the backup"                bash -c 'grep -qx "    1. sudo bash scripts/backup.sh" "$0" && ! grep -q "docker st" "$0"' "$WORK/err"
 check "volume, running: no bare docker rm advice"            bash -c '! grep -q "docker rm" "$0"' "$WORK/err"
 orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:false" STUB_MOUNTS="oldproj_postgres-data"
 check "stopped database: start it, back up, stop it"         err_has 'docker start postgres .*; sudo bash scripts/backup.sh; docker stop postgres'
@@ -2155,6 +2167,13 @@ orphans STUB_ORPHANS="minio:oldproj:false qdrant:oldproj:true postgres:oldproj:t
 check "one of several stops it: non-zero"                    rc_nonzero
 check "one of several stops it: nothing removed"             no_rm
 check "...and each of those is reported"                     bash -c 'grep -q "running container qdrant" "$0" && grep -q "running container postgres" "$0"' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true postgres:oldproj:true" STUB_MOUNTS="oldproj_x-data"
+check "two with volumes: one backup after all stops, said first" bash -c 'head -1 "$0" | grep -q "back up ONCE"' "$WORK/err"
+check "...said once"                                         bash -c '[ "$(grep -c "back up ONCE" "$0")" = 1 ]' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true" STUB_MOUNTS="oldproj_x-data"
+check "one with volumes: not said"                           bash -c '! grep -q "back up ONCE" "$0"' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true postgres:oldproj:true" STUB_MOUNTS="oldproj_x-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "volumes accepted: not said"                           bash -c '! grep -q "back up ONCE" "$0"' "$WORK/err"
 orphans STUB_ORPHANS="minio:oldproj:false qdrant:oldproj:false"
 check "none stops it: each removed"                          bash -c 'grep -q "docker rm -f minio" "$0" && grep -q "docker rm -f qdrant" "$0"' "$STUB_DOCKER_LOG"
 check "none stops it: exits 0"                               rc_is 0

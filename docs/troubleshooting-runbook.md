@@ -661,12 +661,12 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
 
-**Fix (if corrupted):** restore it from a backup (onto a new machine:
-[Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
-
 If a deploy script sent you here because a new container would not use an old one's volume: `V` is
 the new volume, and the run to restore is the one you made before removing the old container, not
 the last good run of step 3, which may hold the new, empty volume.
+
+**Fix (if corrupted):** restore it from a backup (onto a new machine:
+[Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
 
 ```bash
 # The volume, with the full name that docker volume ls shows
@@ -999,9 +999,8 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    - **Named volumes** (`docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' <name>`):
      back up first (`sudo bash scripts/backup.sh`). The image version may change to the one in
      today's file. The volumes belong to the container's old project: keeping `-p` keeps them.
-     Deploy scripts expect the project named in the compose file: they can remove a stopped
-     container of another project, and what they then create starts with new, empty volumes
-     (the old data stays in the old volume).
+     Deploy scripts expect the project named in the compose file: at a container of another
+     project that has a named volume they stop, and say how to back it up and restore it.
    - **Stopped now, or a model or GPU tool** (inference, training, studio): use
      `up --no-start` in place of `up -d`, so that nothing starts. Run models with a loadout
      switch as usual.

@@ -75,8 +75,15 @@ case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   version) echo "${STUB_DOCKER_VERSION-29.10.2}" ;;
   inspect)
-    # only the state is answered; no labels, so remove_orphan finds nothing
+    # only the state is answered; no labels, so remove_orphan finds nothing, except for
+    # STUB_LEFTOVER (stopped) and STUB_LEFTOVER_RUNNING: containers of another project
     n=${!#}
+    if [[ "$n" == "${STUB_LEFTOVER:-}" || "$n" == "${STUB_LEFTOVER_RUNNING:-}" ]] &&
+       [[ "$*" != *State.Status* && "$*" != *State.Restarting* ]]; then
+      [[ "$*" != *compose.project* ]] || echo elsewhere
+      [[ "$*" != *'{{.State.Running}}'* ]] || { [[ "$n" == "${STUB_LEFTOVER:-}" ]] && echo false || echo true; }
+      exit 0
+    fi
     [[ "$*" != *'{{.State.Status}} {{if .State.Health}}'* ]] || { echo "running healthy"; exit 0; }
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" $n "* ]] || exit 1
     [[ "$*" == *State.Restarting* ]] || { echo true; exit 0; }
@@ -168,6 +175,11 @@ check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --bui
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
+# every server is up, so only the refusal can fail the run
+run deploy-phase08.sh STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay" STUB_LEFTOVER=n8n STUB_LEFTOVER_RUNNING=mcp-relay
+check "deploy: a running container of another project: fails"  rc_is 1
+check "deploy: ...it is named"                               says 'REFUSING to remove running container mcp-relay'
+check "deploy: ...and nothing is removed, n8n before it neither" log_lacks '^docker rm'
 # a crash loop: `docker ps` lists a container that is restarting
 MCP_ALL="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
 pauses() { [[ "$(grep -c '^sleep ' "$LOG")" -eq "$1" ]]; }

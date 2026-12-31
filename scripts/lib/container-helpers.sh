@@ -59,19 +59,27 @@ check_orphan() {
         {
             echo "  [idempotency] STOPPING: a new $cname (project $expected_project, not ${proj:-none}) would not use this one's data; not removed"
             echo "    data stays in: $LEFT_VOLUMES   (the new one gets: $new)"
-            # The containers that backup.sh takes an SQL dump of, when they run.
-            if [[ "$running" != "true" && ( "$cname" == postgres || "$cname" == dify-db ) ]]; then
-                echo "    1. docker start $cname (for an SQL dump); sudo bash scripts/backup.sh; docker stop $cname"
-                echo "       If it will not start (port taken?), back up anyway: a failed dump and exit 1 are then expected"
-            else
-                echo "    1. sudo bash scripts/backup.sh"
-            fi
-            echo "       It knows only the compose files' volume names (not dify-redis-data; Prometheus: BACKUP_PROMETHEUS=1)"
+            # postgres and dify-db: backup.sh takes an SQL dump of them while they run.
+            # Anything else that runs is stopped first, so that no write comes after the copy.
+            case "$running:$cname" in
+                true:postgres)
+                    echo "    1. docker stop langfuse; sudo bash scripts/backup.sh   (stops what writes to it)" ;;
+                true:dify-db)
+                    echo "    1. docker stop dify-api dify-worker dify-beat dify-plugin-daemon; sudo bash scripts/backup.sh" ;;
+                true:*)
+                    echo "    1. docker stop $cname; sudo bash scripts/backup.sh   (stopped first: later writes would be left behind)" ;;
+                *:postgres | *:dify-db)
+                    echo "    1. docker start $cname (for an SQL dump); sudo bash scripts/backup.sh; docker stop $cname"
+                    echo "       If it will not start (port taken?), back up anyway: a failed dump and exit 1 are then expected" ;;
+                *)
+                    echo "    1. sudo bash scripts/backup.sh" ;;
+            esac
+            echo "       It knows only the compose files' volume names (not dify-redis-data; Prometheus only as: sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh)"
             echo "    2. Copy that run's folder out of /data/backups: old runs are removed after 30 days"
-            if [[ "$running" == "true" ]]; then
-                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (all containers) and, as it runs, REMOVE_ORPHAN_FORCE=1"
+            if [[ "$running" == "true" && ( "$cname" == postgres || "$cname" == dify-db ) ]]; then
+                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 and, as it runs, REMOVE_ORPHAN_FORCE=1 (both count for every container of the run, later phases too)"
             else
-                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (counts for every container of the run)"
+                echo "    3. Run this again with REMOVE_ORPHAN_NEW_VOLUMES=1 (counts for every container of the run, later phases too)"
             fi
             echo "    4. Restore into the NEW volume, from the run of step 1 (a later one holds it empty):"
             echo "       \"Docker Volume Corruption\" in docs/troubleshooting-runbook.md"
@@ -122,8 +130,15 @@ remove_orphan() {
 # remove_orphans <expected_compose_project_name> <container_name>...: remove_orphan for
 # each, but nothing is removed when one of them stops it; each of those is reported.
 remove_orphans() {
-    local project=$1 c rc=0
+    local project=$1 c rc=0 held=0
     shift
+    # Said above the reports: one backup has to come after every stop they ask for.
+    for c in "$@"; do
+        check_orphan "$c" "$project" 2>/dev/null || [[ -z "$LEFT_VOLUMES" ]] || held=$((held + 1))
+    done
+    if (( held > 1 )) && [[ "${REMOVE_ORPHAN_NEW_VOLUMES:-0}" != "1" ]]; then
+        echo "  [idempotency] Several containers below: run what each step 1 has before backup.sh, then back up ONCE, then the rest." >&2
+    fi
     for c in "$@"; do check_orphan "$c" "$project" || rc=1; done
     (( rc == 0 )) || return 1
     for c in "$@"; do remove_orphan "$c" "$project" || return 1; done
