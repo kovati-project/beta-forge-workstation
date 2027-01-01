@@ -139,14 +139,22 @@ class Upstream:
         self.server.server_close()
 
 
+def apps():
+    """Every app a sign-in check of Caddyfile.security names."""
+    text = CADDYFILE.read_text(encoding="utf-8")
+    return sorted(set(re.findall(r"^\s*import authentik_forward_auth ([\w-]+)", text, re.M)))
+
+
 def _authentik(handler):
-    """Stand-in for the Authentik outpost: a request with `Cookie: session=ok` is signed in as alice."""
+    """Stand-in for the Authentik outpost: a request with `Cookie: session=ok` is signed in as
+    alice, who has every app's entitlement (test_caddy_app_access.py has the people who don't)."""
     if handler.path.startswith("/outpost.goauthentik.io/auth/caddy"):
         signed_in = "session=ok" in (handler.headers.get("Cookie") or "")
         handler.send_response(200 if signed_in else 401)
         if signed_in:
             handler.send_header("X-Authentik-Username", "alice")
             handler.send_header("X-Authentik-Groups", "staff")
+            handler.send_header("X-authentik-entitlements", "|".join(apps()))
             handler.send_header("X-Authentik-Email", "alice@example.com")
         handler.send_header("Content-Length", "0")
         handler.end_headers()

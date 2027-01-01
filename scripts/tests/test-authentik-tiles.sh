@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# scripts/authentik-tiles.sh (#1149): it hands DISABLED_SERVICES to
-# configs/authentik/tiles.py in authentik-worker, shows that script's lines only,
-# and fails when the call does, answers nothing or docker/.env cannot be trusted.
+# scripts/authentik-tiles.sh (#1149, #1153): it hands DISABLED_SERVICES to
+# configs/authentik/tiles.py in authentik-worker, runs access.py there after it,
+# shows the two scripts' lines only, and fails when the call does, one of them
+# answers nothing or docker/.env cannot be trusted.
 #
 # The script runs in a throwaway repo against a stub `docker`. What tiles.py does
-# is tested in loadout-manager/tests/test_authentik_tiles.py and, on a real
-# Authentik, by .github/workflows/authentik.yml.
+# is tested in loadout-manager/tests/test_authentik_tiles.py, what access.py does
+# in test_authentik_access.py there, and both on a real Authentik by
+# .github/workflows/authentik.yml.
 #
 # Usage: bash scripts/tests/test-authentik-tiles.sh   (exit 0 = all passed)
 
@@ -35,9 +37,10 @@ LOG="$WORK/calls"
 mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/configs/authentik" "$STUB"
 cp "$ROOT/scripts/authentik-tiles.sh" "$REPO/scripts/"
 cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
-cp "$ROOT/configs/authentik/tiles.py" "$REPO/configs/authentik/"
+cp "$ROOT/configs/authentik/tiles.py" "$ROOT/configs/authentik/access.py" "$REPO/configs/authentik/"
 
-# docker: notes each argument on a line of its own. STUB_MODE: fail, silent, hang.
+# docker: notes each argument on a line of its own. STUB_MODE: fail, silent, hang,
+# no-access (tiles.py answers, access.py does not).
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$LOG"
@@ -48,6 +51,7 @@ case "${STUB_MODE:-}" in
     hang) exec sleep 30 ;;
 esac
 echo "tiles: up to date"
+[[ "${STUB_MODE:-}" == no-access ]] || echo "access: up to date"
 STUBEOF
 chmod +x "$STUB/docker"
 export LOG
@@ -72,7 +76,10 @@ check "with docker/.env's list, spaces only"      sent " langfuse  openhands "
 check "in authentik-worker, through ak shell"     grep -qz $'authentik-worker\nak\nshell\n-c\n' "$LOG"
 check "with tiles.py"                             grep -qF 'def hide_disabled(disabled):' "$LOG"
 check "and the list passed to it"                 grep -qxF "main(__import__('os').environ['KOVATI_DISABLED'].split())" "$LOG"
+check "with access.py"                            grep -qF 'def set_up_access():' "$LOG"
+check "which is run"                              grep -qxF "set_up_access()" "$LOG"
 check "shows the script's lines"                  says "tiles: up to date"
+check "and those of the access rules"             says "access: up to date"
 check "and not Authentik's log lines"             lacks "Loaded app settings"
 run DISABLED_SERVICES=label-studio
 check "an exported list wins over the file"       sent " label-studio "
@@ -87,6 +94,9 @@ check "shows what docker said"                    says "No such container: authe
 check "and what to look at"                       says "Is authentik-worker running"
 run STUB_MODE=silent
 check "no answer from tiles.py fails"             rc_is 1
+check "and says so"                               says "no answer from the tiles script"
+run STUB_MODE=no-access
+check "no answer from access.py fails"            rc_is 1
 check "and says so"                               says "no answer from the tiles script"
 SECONDS=0
 run STUB_MODE=hang AUTHENTIK_TILES_TIMEOUT=1

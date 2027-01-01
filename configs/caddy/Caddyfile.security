@@ -188,11 +188,20 @@
 	grace_period 5s
 }
 
+# Sign-in through Authentik, and who may open which app. Every use names the app:
+#   {args[0]}  the entitlement of the sign-in application that opens it (the tile's slug)
+#   {args[1]}  what the refusal page calls it
+#   {args[2]}  the group that has it by default, also for that page
+# Who has an entitlement is set in Authentik (configs/authentik/access.py sets the
+# defaults up once), and a change there is followed here at the person's next sign-in.
+# `authentik Admins` always passes. Anyone else without the entitlement is refused,
+# also when the header is missing or the import names no app.
+# docs/runbooks/authentik-https.md, "Who can open which app".
 (authentik_forward_auth) {
 	# Forward auth to Authentik
 	forward_auth authentik:9000 {
 		uri /outpost.goauthentik.io/auth/caddy
-		copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email
+		copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email X-Authentik-Entitlements
 		trusted_proxies private_ranges
 		# Send original URI so Authentik can redirect post-auth
 		header_up X-Authentik-Redirect-Uri {http.request.uri}
@@ -202,6 +211,27 @@
 		transport http {
 			response_header_timeout 90s
 		}
+	}
+	# Both headers are the ones forward_auth has just set: it removes what the client
+	# sent first. Authentik joins the names in them with `|`.
+	@no_access {
+		not header_regexp X-Authentik-Groups `(^|\|)authentik Admins(\||$)`
+		not header_regexp X-Authentik-Entitlements `(^|\|){args[0]}(\||$)`
+	}
+	# Caddy runs this after forward_auth and before reverse_proxy. It runs after a
+	# `handle` block too, so import inside the handle, not above one.
+	route @no_access {
+		header Content-Type "text/html; charset=utf-8"
+		respond <<HTML
+			<!doctype html>
+			<meta charset="utf-8">
+			<meta name="viewport" content="width=device-width, initial-scale=1">
+			<title>No access</title>
+			<h1>No access to {args[1]}</h1>
+			<p>Your account may not open it. By default it takes the <strong>{args[2]}</strong> group: ask the administrator of this workstation for access.</p>
+			<p>Just been given access? <a href="https://ai.local/outpost.goauthentik.io/sign_out">Sign out</a>, then open the page again.</p>
+			<p><a href="https://auth.ai.local/">Your applications</a></p>
+			HTML 403
 	}
 }
 
@@ -280,7 +310,7 @@ ai.local, localhost {
 	# works here (prefix stripped) and on :8800 (no prefix).
 	redir /loadout /loadout/{?query} permanent
 	handle /loadout/* {
-		import authentik_forward_auth
+		import authentik_forward_auth dashboard Dashboard Developer
 		uri strip_prefix /loadout
 		# The alias exists on ai-loadout only (docker/compose.loadout.yml), so this
 		# always reaches loadout-manager from Caddy's trusted ai-loadout address.
@@ -291,7 +321,7 @@ ai.local, localhost {
 	# GF_SERVER_SERVE_FROM_SUB_PATH=true: Grafana expects the /grafana prefix, so it is NOT stripped.
 	redir /grafana /grafana/{?query} permanent
 	handle /grafana/* {
-		import authentik_forward_auth
+		import authentik_forward_auth grafana Grafana Developer
 		reverse_proxy grafana:3000
 	}
 
@@ -300,7 +330,7 @@ ai.local, localhost {
 	# Prometheus serves at its root and writes links/redirects with the prefix.
 	redir /prometheus /prometheus/{?query} permanent
 	handle /prometheus/* {
-		import authentik_forward_auth
+		import authentik_forward_auth prometheus Prometheus Administrator
 		uri strip_prefix /prometheus
 		reverse_proxy prometheus:9090
 	}
@@ -313,7 +343,7 @@ ai.local, localhost {
 	# webhook. Opening a route for them without Authentik is an open decision.
 	redir /n8n /n8n/{?query} permanent
 	handle /n8n/* {
-		import authentik_forward_auth
+		import authentik_forward_auth n8n n8n Developer
 		uri strip_prefix /n8n
 		reverse_proxy n8n:5678
 	}
@@ -325,7 +355,7 @@ ai.local, localhost {
 	# as an empty DSN, so the 404 it got before cost a failed request on every page load and
 	# made a configured DSN impossible to use. Exact path only: no other /rest/* is exposed.
 	handle /rest/sentry.js {
-		import authentik_forward_auth
+		import authentik_forward_auth n8n n8n Developer
 		reverse_proxy n8n:5678
 	}
 
@@ -342,7 +372,7 @@ ai.local, localhost {
 	@label_studio_root path /user/login /user/login/ /static/fonts/*
 	redir @label_studio_root /label-studio{uri}
 	handle /label-studio/* {
-		import authentik_forward_auth
+		import authentik_forward_auth label-studio "Label Studio" Developer
 		uri strip_prefix /label-studio
 		reverse_proxy label-studio:8080
 	}
@@ -352,7 +382,7 @@ ai.local, localhost {
 	# are WebSockets, so no read/write timeout on the upstream.
 	redir /jupyter /jupyter/{?query} permanent
 	handle /jupyter/* {
-		import authentik_forward_auth
+		import authentik_forward_auth jupyterlab JupyterLab Developer
 		reverse_proxy jupyterlab:8888 {
 			transport http {
 				dial_timeout 10s
@@ -387,7 +417,7 @@ ai.local, localhost {
 	# API (:9000) is not proxied here.
 	redir /minio /minio/{?query} permanent
 	handle /minio/* {
-		import authentik_forward_auth
+		import authentik_forward_auth minio MinIO Administrator
 		uri strip_prefix /minio
 		reverse_proxy minio:9001
 	}
@@ -424,13 +454,14 @@ ai.local, localhost {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy loadout-manager-caddy:8801 {
 			header_up X-Kovati-Via caddy
 		}
 	}
 	redir /v1 /v1/{?query} permanent
 	handle /v1/* {
-		import authentik_forward_auth
+		import authentik_forward_auth open-webui "the model API" User
 		reverse_proxy loadout-manager-caddy:8801 {
 			header_up X-Kovati-Via caddy
 		}
@@ -472,7 +503,7 @@ webui.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth open-webui "Open WebUI" User
 	# socket.io (/ws/socket.io) upgrades pass through untouched.
 	reverse_proxy open-webui:8080
 
@@ -528,6 +559,7 @@ dify.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy dify-api:5001
 	}
 
@@ -549,6 +581,7 @@ dify.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy dify-plugin-daemon:5002 {
 			# as in Dify's nginx: the plugin builds its callback URL from this header
 			header_up Dify-Hook-Url {scheme}://{host}{uri}
@@ -560,6 +593,7 @@ dify.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy dify-api:5001
 	}
 
@@ -579,16 +613,17 @@ dify.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy dify-api:5001
 	}
 
 	@dify_api path /console/api /console/api/* /api /api/* /v1 /v1/* /files /files/*
 	handle @dify_api {
-		import authentik_forward_auth
+		import authentik_forward_auth dify Dify Developer
 		reverse_proxy dify-api:5001
 	}
 	handle {
-		import authentik_forward_auth
+		import authentik_forward_auth dify Dify Developer
 		reverse_proxy dify-web:3000
 	}
 
@@ -604,7 +639,7 @@ openhands.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth openhands OpenHands Developer
 	reverse_proxy openhands:3000
 
 	import access_log
@@ -640,11 +675,12 @@ overseer.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy openhands-overseer:8080
 	}
 
 	handle {
-		import authentik_forward_auth
+		import authentik_forward_auth openhands "the OpenHands overseer" Developer
 		reverse_proxy openhands-overseer:8080
 	}
 
@@ -658,7 +694,7 @@ comfyui.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth comfyui ComfyUI Developer
 	reverse_proxy comfyui:8188
 
 	import access_log
@@ -671,7 +707,7 @@ invokeai.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth invokeai InvokeAI Developer
 	reverse_proxy invokeai:9090
 
 	import access_log
@@ -684,7 +720,7 @@ kohya.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth kohya Kohya Developer
 	reverse_proxy kohya:7860
 
 	import access_log
@@ -697,7 +733,7 @@ unsloth.ai.local {
 	tls internal
 	import security_headers
 
-	import authentik_forward_auth
+	import authentik_forward_auth unsloth Unsloth Developer
 	reverse_proxy unsloth:8000
 
 	import access_log
@@ -744,11 +780,12 @@ langfuse.ai.local {
 		request_header -X-Authentik-Username
 		request_header -X-Authentik-Groups
 		request_header -X-Authentik-Email
+		request_header -X-Authentik-Entitlements
 		reverse_proxy langfuse:3000
 	}
 
 	handle {
-		import authentik_forward_auth
+		import authentik_forward_auth langfuse Langfuse Developer
 		reverse_proxy langfuse:3000
 	}
 

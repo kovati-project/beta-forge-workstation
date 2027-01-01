@@ -54,11 +54,11 @@ def test_a_keyed_request_reaches_the_llm_proxy_without_a_session(site, path, met
 
 def test_a_keyed_request_cannot_claim_an_authentik_user(site):
     forged = {**BEARER, "X-Authentik-Username": "admin", "X-Authentik-Groups": "admins",
-              "X-Authentik-Email": "a@b"}
+              "X-Authentik-Email": "a@b", "X-Authentik-Entitlements": "open-webui"}
     status, _, _ = _req(site, "/v1/models", forged)
     assert status == 200
     sent = site.lm.seen[-1]["headers"]
-    assert not {"x-authentik-username", "x-authentik-groups", "x-authentik-email"} & set(sent)
+    assert not {h for h in sent if h.startswith("x-authentik-")}
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic YTpi"}, {"Authorization": "Bearer"},

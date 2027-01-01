@@ -70,6 +70,7 @@ chmod 600 "$REPO/docker/.env"
 # STUB_GONE: listed, but inspect fails. STUB_DOCKER_DOWN=1: the daemon does not
 # answer (compose still renders files). STUB_NO_COMPOSE=1: no compose plugin.
 # STUB_STATES: "<container>=<state>_<health>" (default running_healthy), or =gone.
+# STUB_AK: what `ak shell` in authentik-worker prints.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
@@ -86,6 +87,7 @@ case "$1" in
         echo "Error: adapting config: /etc/caddy/Caddyfile:7: unrecognized directive: bogus" >&2
         exit 1 ;;
     exec)
+        [[ "$*" != *" ak shell "* ]] || { printf '%b' "${STUB_AK:-}"; exit 0; }
         [[ "$*" == "exec caddy caddy reload"* && -n "${STUB_RELOAD_FAILS:-}" ]] || exit 0
         echo "Error: sending configuration to instance: listen tcp :443: address already in use" >&2
         exit 1 ;;
@@ -212,6 +214,19 @@ run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_TILES_RC=1 DEPLOY_WARNINGS_FILE
 check "a failure does not stop the phase"          rc_is 0
 check "...Caddy is still reloaded"                 log_has "$RELOAD"
 check "...and it is noted with the command"        grep -q 'run: bash scripts/authentik-tiles.sh' "$WORK/warnings"
+check "...and with what it means for the apps"     grep -q 'access rules were not set: only authentik Admins can open the apps until' "$WORK/warnings"
+# no forward auth application yet (access.py says so and succeeds): the real script, and
+# what authentik-worker answers
+cp "$ROOT/scripts/authentik-tiles.sh" "$REPO/scripts/"
+mkdir -p "$REPO/configs/authentik"
+cp "$ROOT/configs/authentik/tiles.py" "$ROOT/configs/authentik/access.py" "$REPO/configs/authentik/"
+NOTICE='access: no access rules were set: only authentik Admins can open the apps'
+rm -f "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" DEPLOY_WARNINGS_FILE="$WORK/warnings" \
+    STUB_AK="tiles: up to date\n$NOTICE\n"
+check "without the application the phase succeeds" rc_is 0
+check "...its notice is shown"                     says "$NOTICE"
+check "...and it is not noted as a failure"        bash -c '! grep -qs "tiles" "$0"' "$WORK/warnings"
 rm "$REPO/scripts/authentik-tiles.sh"
 
 echo "deploy: a failed reload, then a second run"

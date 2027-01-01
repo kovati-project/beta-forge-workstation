@@ -38,8 +38,10 @@ RECEIVED = {}                    # upload path -> bytes of the body that arrived
 SEEN = []                        # paths of the requests that reached an app
 
 
-def _reply(handler, status, body=b""):
+def _reply(handler, status, body=b"", headers=()):
     handler.send_response(status)
+    for name, value in headers:
+        handler.send_header(name, value)
     # said aloud, or Caddy may send its next request down the connection as it closes
     handler.send_header("Connection", "close")
     handler.send_header("Content-Length", str(len(body)))
@@ -63,7 +65,7 @@ def _authentik(handler):
     slow = re.search(r"session=slow(\d+)", cookie)
     if slow:
         HOLD.wait(int(slow.group(1)))
-    _reply(handler, 200 if "session=" in cookie else 401)
+    _reply(handler, 200 if "session=" in cookie else 401, headers=[("X-Authentik-Groups", "authentik Admins")])
     return True
 
 
@@ -241,7 +243,7 @@ def test_the_grace_period_is_below_dockers_stop_time():
 def test_every_sign_in_check_has_a_response_limit_and_no_app_has_one():
     proxies = list(_proxies(adapted()["apps"]["http"]))
     checks = [p for p in proxies if p.get("rewrite", {}).get("uri") == "/outpost.goauthentik.io/auth/caddy"]
-    assert len(checks) == len(re.findall(r"^\s*import authentik_forward_auth$",
+    assert len(checks) == len(re.findall(r"^\s*import authentik_forward_auth ",
                                          CADDYFILE.read_text(encoding="utf-8"), re.M))
     assert {p["transport"].get("response_header_timeout") for p in checks} == {90 * 10**9}
     # an app may take as long as it likes to start its answer (a model, a long poll)

@@ -1,7 +1,7 @@
 name: authentik
 
 # The blueprints and scripts/authentik-tiles.sh on a real Authentik, the version
-# docker/compose.auth.yml pins (#1149).
+# docker/compose.auth.yml pins (#1149), with who may open which app (#1153).
 on:
   push:
     branches: [main]
@@ -36,14 +36,14 @@ jobs:
   tiles:
     name: authentik (tiles on a real instance)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: start Authentik, PostgreSQL and Redis
         timeout-minutes: 20
         run: bash scripts/tests/start-authentik.sh
-      - name: tiles
-        timeout-minutes: 15
+      - name: tiles and who may open which app
+        timeout-minutes: 25
         run: /usr/bin/python3 scripts/tests/check_authentik_tiles.py
       - name: logs on failure
         if: failure()
