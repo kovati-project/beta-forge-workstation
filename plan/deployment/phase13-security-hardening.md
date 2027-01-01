@@ -98,7 +98,7 @@ Caddy asks Authentik before it passes a request on (`forward_auth` in `configs/c
 In the Authentik admin UI (`http://10.10.10.2:9080/if/admin/`):
 
 1. **Applications → Providers → Create → Proxy Provider**, mode **Forward auth (domain level)**: Authentication URL `https://ai.local`, cookie domain `ai.local`.
-2. **Applications → Applications → Create**: any name, with that provider.
+2. **Applications → Applications → Create**: any name, with that provider, Launch URL `blank://blank` (each app has a [tile of its own](../../docs/runbooks/authentik-https.md#tiles-on-the-authentik-page)).
 3. **Applications → Outposts → authentik Embedded Outpost → Edit**: select the application.
 
 Then follow the [authentik-https runbook](../../docs/runbooks/authentik-https.md) for the login address and the [caddy-subpaths runbook](../../docs/runbooks/caddy-subpaths.md) for the names the clients need.

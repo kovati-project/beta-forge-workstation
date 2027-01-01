@@ -1,0 +1,234 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+#
+# The tiles on Authentik's "My applications" page (#1149): one application per app
+# behind Caddy (configs/caddy/Caddyfile.security), without a provider. Sign-in
+# through Caddy stays with the one forward auth application made by hand. The
+# Authentik worker applies this file; scripts/authentik-tiles.sh applies it too and
+# hides the tiles of the apps in DISABLED_SERVICES.
+#
+# state: created makes a tile only when no application has that slug. One that is
+# already there (made by hand, or changed by an admin) is left as it is. A deleted
+# tile comes back; to remove one for good, set its launch URL to blank://blank.
+#
+# Prometheus and MinIO get one policy binding that shows them to administrators only.
+# This hides the tile; it is not an access rule for the app. The binding is added only
+# while the tile is new (publisher "kovati-new", cleared right after), so a binding an
+# admin removes stays removed. test_authentik_tiles.py checks the addresses here
+# against the Caddyfile.
+version: 1
+metadata:
+  name: Kovati - app tiles
+  labels:
+    blueprints.goauthentik.io/description: Tiles on the My applications page, one per app
+entries:
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: dashboard
+    attrs:
+      name: Dashboard
+      group: Apps
+      meta_launch_url: https://ai.local/loadout/
+      meta_description: Loadouts, services and users of the workstation
+      icon: fa://fa-tachometer-alt
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: open-webui
+    attrs:
+      name: Open WebUI
+      group: Apps
+      meta_launch_url: https://webui.ai.local/
+      meta_description: Chat with the models
+      icon: fa://fa-comments
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: n8n
+    attrs:
+      name: n8n
+      group: Apps
+      meta_launch_url: https://ai.local/n8n/
+      meta_description: Workflow automation
+      icon: fa://fa-project-diagram
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: dify
+    attrs:
+      name: Dify
+      group: Apps
+      meta_launch_url: https://dify.ai.local/
+      meta_description: Build AI applications without code
+      icon: fa://fa-robot
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: openhands
+    attrs:
+      name: OpenHands
+      group: Apps
+      meta_launch_url: https://openhands.ai.local/
+      meta_description: Autonomous coding agent
+      icon: fa://fa-code
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: langfuse
+    attrs:
+      name: Langfuse
+      group: Apps
+      meta_launch_url: https://langfuse.ai.local/
+      meta_description: Traces and evaluations of model calls
+      icon: fa://fa-stream
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: grafana
+    attrs:
+      name: Grafana
+      group: Apps
+      meta_launch_url: https://ai.local/grafana/
+      meta_description: Dashboards for GPUs, services and the host
+      icon: fa://fa-chart-line
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: label-studio
+    attrs:
+      name: Label Studio
+      group: Apps
+      meta_launch_url: https://ai.local/label-studio/
+      meta_description: Label data for training
+      icon: fa://fa-tags
+
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: comfyui
+    attrs:
+      name: ComfyUI
+      group: Apps that only run with some loadouts
+      meta_launch_url: https://comfyui.ai.local/
+      meta_description: Image generation with node graphs
+      icon: fa://fa-sitemap
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: invokeai
+    attrs:
+      name: InvokeAI
+      group: Apps that only run with some loadouts
+      meta_launch_url: https://invokeai.ai.local/
+      meta_description: Image generation and editing
+      icon: fa://fa-paint-brush
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: jupyterlab
+    attrs:
+      name: JupyterLab
+      group: Apps that only run with some loadouts
+      meta_launch_url: https://ai.local/jupyter/
+      meta_description: Notebooks
+      icon: fa://fa-book
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: kohya
+    attrs:
+      name: Kohya
+      group: Apps that only run with some loadouts
+      meta_launch_url: https://kohya.ai.local/
+      meta_description: Train image LoRAs
+      icon: fa://fa-graduation-cap
+  - model: authentik_core.application
+    state: created
+    identifiers:
+      slug: unsloth
+    attrs:
+      name: Unsloth
+      group: Apps that only run with some loadouts
+      meta_launch_url: https://unsloth.ai.local/
+      meta_description: Fine-tune text models
+      icon: fa://fa-dumbbell
+
+  # Administrators only: every superuser (the built-in "authentik Admins", akadmin's
+  # group) and the Administrator group (kovati-rbac-groups.yaml). An expression, not
+  # group bindings: those need the groups to exist when this file is applied.
+  - model: authentik_policies_expression.expressionpolicy
+    id: administrators
+    state: created
+    identifiers:
+      name: kovati-tiles-administrators
+    attrs:
+      expression: |
+        return request.user.is_superuser or ak_is_group_member(request.user, name="Administrator")
+
+  - model: authentik_core.application
+    id: prometheus
+    state: created
+    identifiers:
+      slug: prometheus
+    attrs:
+      name: Prometheus
+      group: System administration
+      meta_launch_url: https://ai.local/prometheus/
+      meta_description: Metrics and alert rules
+      icon: fa://fa-fire
+      meta_publisher: kovati-new
+  - model: authentik_policies.policybinding
+    conditions: &prometheus_is_new
+      - !Find [authentik_core.application, [slug, prometheus], [meta_publisher, kovati-new]]
+    identifiers:
+      target: !KeyOf prometheus
+      policy: !KeyOf administrators
+      order: 10
+  - model: authentik_core.application
+    conditions: *prometheus_is_new
+    identifiers:
+      slug: prometheus
+    attrs:
+      meta_publisher: ""
+
+  - model: authentik_core.application
+    id: minio
+    state: created
+    identifiers:
+      slug: minio
+    attrs:
+      name: MinIO
+      group: System administration
+      meta_launch_url: https://ai.local/minio/
+      meta_description: Object storage console
+      icon: fa://fa-hdd
+      meta_publisher: kovati-new
+  - model: authentik_policies.policybinding
+    conditions: &minio_is_new
+      - !Find [authentik_core.application, [slug, minio], [meta_publisher, kovati-new]]
+    identifiers:
+      target: !KeyOf minio
+      policy: !KeyOf administrators
+      order: 10
+  - model: authentik_core.application
+    conditions: *minio_is_new
+    identifiers:
+      slug: minio
+    attrs:
+      meta_publisher: ""
+
+  # The forward auth application (any name or slug) opens https://ai.local/, which
+  # redirects to Open WebUI: a second Open WebUI tile under another name. Hide it
+  # while its launch URL is still that address or empty (which comes to the same).
+  # Only the launch URL changes; its provider, and so the sign-in, stays.
+  - model: authentik_core.application
+    conditions:
+      - &signin !Find
+        - authentik_core.application
+        - [provider__oauth2provider__proxyprovider__mode, forward_domain]
+        - [provider__oauth2provider__proxyprovider__external_host__regex, '^https://ai\.local/?$']
+        - [meta_launch_url__regex, '^(https://ai\.local/?)?$']
+    identifiers:
+      pk: *signin
+    attrs:
+      meta_launch_url: blank://blank
