@@ -148,6 +148,64 @@ redirects to it.
 - The `/if/*` route on `ai.local` (initial setup without auth) is now redundant
   with `auth.ai.local` and can be removed in a later change.
 
+## Tiles on the Authentik page
+
+**Tracks:** #1149. `https://auth.ai.local/` shows a tile for each app under **My applications**:
+
+| Group | Tiles |
+|---|---|
+| Apps | Dashboard (the Loadout Manager), Dify, Grafana, Label Studio, Langfuse, n8n, Open WebUI, OpenHands |
+| Apps that only run with some loadouts | ComfyUI, InvokeAI, JupyterLab, Kohya, Unsloth. The tile is there also while the app is stopped |
+| System administration | MinIO, Prometheus: only for superusers (**authentik Admins**, so `akadmin`) and **Administrator** |
+
+A tile is a link; it does not sign you in to the app. Once [single sign-on](#single-sign-on-for-the-apps)
+is set up for Grafana, Langfuse or Open WebUI, the bindings of that application also decide who
+may use **Sign in with Authentik**; the app's password login is not affected. Hiding
+MinIO and Prometheus from others is not an access rule. The tiles open the `ai.local`
+names, so a client needs the hosts entries of [One-time host steps](caddy-subpaths.md#one-time-host-steps).
+
+The tiles are applications without a provider (until `setup-sso.sh` gives Grafana, Langfuse or
+Open WebUI one), made by
+`configs/authentik/blueprints/kovati-tiles.yaml`, which the Authentik worker applies by
+itself. It makes only the ones that are missing.
+
+### On an existing installation
+
+1. Update the checkout (`bash scripts/update.sh`). The worker notices the new file; in
+   **Customization > Blueprints**, **Kovati - app tiles** turns **successful** within a
+   few minutes.
+2. Run once:
+
+   ```bash
+   bash scripts/authentik-tiles.sh
+   ```
+
+   It hides the tiles of the apps in `DISABLED_SERVICES`, which the worker cannot do.
+3. Reload **My applications**. The tile of your forward auth application (for example
+   *AI Workstation*), which only led to Open WebUI, is gone: its **Launch URL** is now
+   `blank://blank`. The application itself is still there and still carries the sign-in
+   for every app: **do not delete it**. This happens only while its launch URL was
+   `https://ai.local/` or empty; one you chose yourself is kept.
+
+An application you made yourself with the slug of a tile (the table above in lower case,
+`label-studio` and `open-webui` with a dash) is left as it is, and gets no bindings.
+
+On a new installation the tiles are there after `deploy-phase13.sh`. Give the forward auth
+application the **Launch URL** `blank://blank` when you create it.
+
+### Changes
+
+- **After changing `DISABLED_SERVICES`:** `bash scripts/authentik-tiles.sh`. Nothing else
+  runs it but `deploy-phase13.sh`. A disabled app's tile is hidden, not deleted, and gets
+  its launch URL back when the app is taken out of the list.
+- **Your own name, icon, group or address** for a tile: edit the application. It stays.
+- **Remove a tile for good:** set its **Launch URL** to `blank://blank`. A deleted one
+  comes back the next time the blueprint is applied.
+- **Show MinIO or Prometheus to others:** add a group or user binding to the
+  application; remove its bindings to show it to everyone. A removed binding stays
+  removed. The rule they are bound to is the expression policy
+  `kovati-tiles-administrators`.
+
 ## Open WebUI single sign-on (OIDC, optional)
 
 **Tracks:** #452. **Off by default.** Without the `WEBUI_OIDC_*` keys in
@@ -227,8 +285,9 @@ In `https://auth.ai.local/if/admin/`:
    | Scopes | `openid`, `email`, `profile` (default) |
 
    Note the **Client ID** and the **Client Secret**.
-2. **Applications > Applications > Create**: name `Open WebUI`, slug `open-webui`,
-   provider `Open WebUI`.
+2. **Applications > Applications**: edit `Open WebUI`, the [tile](#tiles-on-the-authentik-page)
+   (slug `open-webui`), and choose the provider `Open WebUI`. If there is none, create it:
+   name `Open WebUI`, slug `open-webui`, provider `Open WebUI`.
 3. Open the application, **Policy / Group / User Bindings**, and bind the groups
    that may use it (for example `User`, `Developer` and `Administrator`). **Add your
    own user to one of them.** An application with no binding is open to every
@@ -367,8 +426,9 @@ set the key again and recreate once more.
 
 1. Comment out every `WEBUI_OIDC_*` line in `docker/.env`.
 2. `docker compose -f docker/compose.webui.yml up -d open-webui`
-3. In Authentik, delete the `Open WebUI` application and provider if you are done
-   with them. The CA bundle in the volume is then unused.
+3. In Authentik, delete the `Open WebUI` provider and the bindings of step 2 if you are
+   done with them; the application stays as the tile. The CA bundle in the volume is then
+   unused.
 
 The OAuth settings are read from the environment only (not saved in Open WebUI's
 database), so this removes the button. Linked accounts keep their password. Accounts

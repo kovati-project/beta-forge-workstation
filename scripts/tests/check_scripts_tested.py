@@ -39,6 +39,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "docker/mcp/lock.sh": T + "test-lock-scripts.sh",
     "loadout-manager/lock.sh": T + "test-lock-scripts.sh",
     "overseer/lock.sh": T + "test-lock-scripts.sh",
+    "scripts/authentik-tiles.sh": T + "test-authentik-tiles.sh",
     "scripts/backup.sh": T + "test-backup.sh",
     "scripts/check-nvlink.sh": T + "test-check-nvlink.sh",
     "scripts/convert-fp8-block.sh": T + "test-convert-fp8-block.sh",

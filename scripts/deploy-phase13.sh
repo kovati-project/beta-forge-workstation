@@ -134,6 +134,12 @@ if [ "$AUTH_DOWN" -eq 1 ]; then
 fi
 echo ""
 
+# Tiles on the Authentik page (#1149). Not fatal: sign-in does not depend on them.
+echo "Authentik tiles..."
+bash "$REPO_ROOT/scripts/authentik-tiles.sh" ||
+    phase_warning "⚠ Authentik tiles not updated — run: bash scripts/authentik-tiles.sh"
+echo ""
+
 # Caddy forward auth config (Phase 01 — optional)
 # Deploys configs/caddy/Caddyfile.security to /data/caddy/Caddyfile, which is the
 # path docker/compose.caddy.yml bind-mounts (see issue #62).
@@ -314,7 +320,8 @@ echo "   One proxy provider and one application cover every app: Caddy asks Auth
 echo "   before it passes a request on (forward auth). No OAuth2 provider per app."
 echo "   - Applications → Providers → Create → Proxy Provider, 'Forward auth (domain level)':"
 echo "     Authentication URL https://ai.local, cookie domain ai.local"
-echo "   - Applications → Applications → Create: any name, with that provider"
+echo "   - Applications → Applications → Create: any name, with that provider,"
+echo "     Launch URL blank://blank (the apps have tiles of their own)"
 echo "   - Applications → Outposts → authentik Embedded Outpost → Edit: select the application"
 echo "   Then docs/runbooks/authentik-https.md (login address) and"
 echo "   docs/runbooks/caddy-subpaths.md (names the clients need)."

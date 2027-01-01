@@ -191,6 +191,8 @@ jobs:
       - run: bash scripts/tests/test-lib-gpu0-network.sh
       # Phase 07/08/13: DISABLED_SERVICES, the SSH rule check, JupyterLab, wait limits (#455).
       - run: bash scripts/tests/test-phase-leftovers.sh
+      # authentik-tiles.sh; docker is a stub (a real Authentik: authentik.yml).
+      - run: bash scripts/tests/test-authentik-tiles.sh
 
   scripts-checks:
     name: shell scripts (phases, compose and repo checks)
