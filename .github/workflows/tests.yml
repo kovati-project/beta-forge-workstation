@@ -271,6 +271,9 @@ jobs:
       # depth-1 checkout does not have) and complete when set.
       - run: git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - run: bash scripts/tests/test-webui-oidc.sh
+      # #1150: the same for Grafana and Langfuse, and setup-sso.sh against a docker stub.
+      - run: bash scripts/tests/test-sso-compose.sh
+      - run: bash scripts/tests/test-setup-sso.sh
       # Image tag policy (mutable, pre-release and dated tags) with no registry access:
       # the policy's own test, then the repository's compose files against it.
       - run: bash scripts/tests/test-check-compose-images.sh

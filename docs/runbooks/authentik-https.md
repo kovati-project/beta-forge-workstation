@@ -158,11 +158,14 @@ redirects to it.
 | Apps that only run with some loadouts | ComfyUI, InvokeAI, JupyterLab, Kohya, Unsloth. The tile is there also while the app is stopped |
 | System administration | MinIO, Prometheus: only for superusers (**authentik Admins**, so `akadmin`) and **Administrator** |
 
-A tile is a link; it neither signs you in to the app nor controls who may use it. Hiding
+A tile is a link; it does not sign you in to the app. Once [single sign-on](#single-sign-on-for-the-apps)
+is set up for Grafana, Langfuse or Open WebUI, the bindings of that application also decide who
+may use **Sign in with Authentik**; the app's password login is not affected. Hiding
 MinIO and Prometheus from others is not an access rule. The tiles open the `ai.local`
 names, so a client needs the hosts entries of [One-time host steps](caddy-subpaths.md#one-time-host-steps).
 
-The tiles are applications without a provider, made by
+The tiles are applications without a provider (until `setup-sso.sh` gives Grafana, Langfuse or
+Open WebUI one), made by
 `configs/authentik/blueprints/kovati-tiles.yaml`, which the Authentik worker applies by
 itself. It makes only the ones that are missing.
 
@@ -207,6 +210,10 @@ application the **Launch URL** `blank://blank` when you create it.
 
 **Tracks:** #452. **Off by default.** Without the `WEBUI_OIDC_*` keys in
 `docker/.env`, Open WebUI behaves as before.
+
+`bash scripts/setup-sso.sh open-webui` ([below](#single-sign-on-for-the-apps)) does steps
+2 and 3 and writes the keys of step 5, all but the email merge. What follows is the same
+by hand, and the background.
 
 `webui.ai.local` asks for a login twice: Authentik (Caddy forward auth), then Open
 WebUI's own form. With OIDC, the form gets a **Continue with Authentik** button
@@ -427,3 +434,152 @@ The OAuth settings are read from the environment only (not saved in Open WebUI's
 database), so this removes the button. Linked accounts keep their password. Accounts
 that SSO created have a random one: set a password for them in **Admin Panel >
 Users**, or delete them. Sessions already signed in stay signed in until they expire.
+
+## Single sign-on for the apps
+
+**Tracks:** #1150, #452. **Off by default**, and each app keeps its own password login.
+
+Grafana, Langfuse and Open WebUI can offer **Sign in with Authentik**.
+`scripts/setup-sso.sh` does the technical part; matching the accounts is yours, and comes
+first. What the apps do with their settings was read from the source of the pinned
+versions. CI runs the script against a real Authentik, but **no sign-in has been run in a
+browser**, so do step 4.
+
+The apps ask Authentik under the same name your browser uses, `https://auth.ai.local`,
+through Caddy on this host, and trust Caddy's root certificate. So the HTTPS procedure
+above has to be applied, and you open the apps by their `https://` names.
+
+Steps marked **[SECRETS]** write or handle a secret.
+
+### 1. Match the accounts first
+
+Do this before step 2. An app knows your account by its **email address**. Give your Authentik user
+(**Directory > Users > edit**) and your account in each app the same address, in lower
+case:
+
+| App | Your account there | Do |
+|---|---|---|
+| Grafana | `admin` | set its email address (its **Profile** page), and the same in `docker/.env` as `GRAFANA_OIDC_ADMIN_EMAIL` |
+| Langfuse | the one you created | nothing else if the address already matches. Sign-up is closed, so the account [must exist](caddy-subpaths.md#langfuse-accounts) |
+| Open WebUI | the admin account | [step 1 above](#1-match-the-email-addresses-first) |
+
+Linking by email trusts the address Authentik sends, verified or not. Before you go on,
+check the three points under [Open WebUI, step 1](#1-match-the-email-addresses-first):
+nobody else has your address, no enrollment flow or social login adds users, and **Allow
+users to change email** is off. Keep that last one off for as long as
+`GRAFANA_OIDC_ADMIN_EMAIL` is set: whoever has that address is a Grafana Admin.
+
+### 2. [SECRETS] Run the script
+
+On the workstation, naming the apps you want:
+
+```bash
+cd ~/share/src/beta-workstation      # the repo checkout on the host
+bash scripts/setup-sso.sh grafana langfuse open-webui
+```
+
+It adds a client ID and secret to `docker/.env`, copies Caddy's root certificate for the
+apps, and makes in Authentik one OAuth2 provider per app, with its exact redirect URI,
+attached to the application `grafana`, `langfuse` or `open-webui`. An application that is
+there (its tile on the Authentik page) keeps its name and address; a missing one is made.
+A provider you made by hand is taken over: claims are put into the ID token, token
+encryption is switched off, and Langfuse's gets an RSA signing key if it had another. No
+secret is printed, and a second run changes nothing. For Open WebUI it does steps 2 and 3
+of its section above and writes the keys of step 5, all but the email merge; read the note
+there on `host.docker.internal`.
+
+**With the keys in `docker/.env` the button is as good as on.** Anything that recreates an
+app from then on turns it on: an ordinary `bash scripts/update.sh`, a stack update from the
+dashboard, or any `up -d`.
+
+**Then decide who gets in.** In Authentik, open each application, **Policy / Group / User
+Bindings**, and bind the groups that may use it, with your own user in one of them. The
+binding also decides who sees the application on the Authentik page; it does not touch the
+app's password login. With no binding every Authentik user may sign in. In Grafana each of them gets an account:
+**Admin** for members of `authentik Admins` or `Administrator`, **Viewer** for everyone
+else, set again at every sign-in. Langfuse and Open WebUI refuse a person who has no
+account there (unless you opened their sign-up).
+
+### 3. [SECRETS] Switch it on
+
+Add to `docker/.env`, for the apps you set up. All but the first line are for the first
+sign-in only: they let it take over the existing account with your address.
+
+```text
+GRAFANA_OIDC_ADMIN_EMAIL=<your address, exactly as in Authentik>
+GRAFANA_OIDC_EMAIL_LOOKUP=true
+LANGFUSE_OIDC_ALLOW_ACCOUNT_LINKING=true
+WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL=true
+```
+
+Leave out the line of an app that you list in `DISABLED_SERVICES`: `up -d` would start it.
+
+```bash
+bash scripts/backup.sh
+docker compose -f docker/compose.monitoring.yml up -d --no-deps grafana
+docker compose -f docker/compose.storage.yml up -d --no-deps langfuse
+docker compose -f docker/compose.webui.yml up -d --no-deps open-webui
+```
+
+### 4. Sign in once, then close the door again
+
+1. In a private window, open `https://ai.local/grafana/`, `https://langfuse.ai.local` and
+   `https://webui.ai.local`, and sign in with Authentik. You are in your **existing**
+   account: in Grafana as `admin`, with **Administration** in the menu; in Langfuse with
+   your organization and projects; in Open WebUI with your chats.
+2. Comment out `GRAFANA_OIDC_EMAIL_LOOKUP`, `LANGFUSE_OIDC_ALLOW_ACCOUNT_LINKING` and
+   `WEBUI_OIDC_MERGE_ACCOUNTS_BY_EMAIL`, and run the `up -d` commands again. Linked
+   accounts stay linked. **Keep `GRAFANA_OIDC_ADMIN_EMAIL`**: without it your next
+   sign-in renames `admin` to your Authentik user name and, outside the two admin groups,
+   makes it a Viewer.
+3. Sign in with Authentik once more, and once with the password.
+
+```bash
+docker logs grafana 2>&1 | grep -iE 'oauth|tls|certificate' | tail -20    # if a sign-in fails
+docker logs langfuse 2>&1 | grep -iE 'oauth|certificate|next-auth' | tail -20
+```
+
+### Later
+
+- **A new client secret:** `bash scripts/setup-sso.sh --rotate grafana` (or another app),
+  then the app's `up -d` command. The Secrets page and `init-secrets.sh` leave these
+  alone, because Authentik holds the other copy.
+- **Caddy's CA was recreated, or the host was rebuilt or restored:** run the script again
+  for your apps, then `docker restart` the ones that run.
+- **Removing someone** from Authentik does not end their session in an app, and their
+  password there, if they have one, still works. Disable the account in the app too.
+
+### Go back
+
+1. Comment out the `GRAFANA_OIDC_*`, `LANGFUSE_OIDC_*` or `WEBUI_OIDC_*` lines in
+   `docker/.env` and run the app's `up -d` command (not for a disabled app). The button is
+   gone.
+2. In Authentik, delete the app's provider and the bindings you added. The application may
+   stay: it is a plain link then.
+3. Passwords keep working. Accounts that a sign-in created have none you know: delete them
+   in the app, or set one. A lost Grafana admin password:
+   `docker exec -it grafana grafana cli admin reset-admin-password --password-from-stdin`.
+4. **Grafana's `admin` keeps the login name and role of its last SSO sign-in.** If that is
+   no longer `admin` and Admin, put them back on the workstation, after step 1: until then
+   Grafana refuses the change. (Its Profile page stays locked for an account that has used
+   SSO, so this goes through the API.) `curl` asks for the password; the address is the
+   account's:
+
+   ```bash
+   curl -u 'you@example.org' -X PUT -H 'Content-Type: application/json' \
+     -d '{"login":"admin","email":"you@example.org"}' http://localhost:3001/api/user
+   curl -u 'you@example.org' -X PATCH -H 'Content-Type: application/json' \
+     -d '{"role":"Admin"}' http://localhost:3001/api/orgs/1/users/1
+   ```
+
+   The second one works for a Viewer too: the first account stays the Grafana server admin.
+
+### Apps that keep their own login
+
+| App | Why |
+|---|---|
+| MinIO console | our MinIO build has no OpenID sign-in on the console: its login handler always answers with the access key form and has no OAuth route |
+| n8n | single sign-on (OIDC) needs an n8n Enterprise licence |
+| Dify | the Community edition signs in with email, GitHub or Google; it takes no other provider |
+
+These stay behind the Authentik login that Caddy asks for first, so you sign in twice.

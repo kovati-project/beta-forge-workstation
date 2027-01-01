@@ -1,0 +1,5 @@
+# Caddy's internal root certificate (public), for single sign-on: Grafana and Langfuse
+# trust https://auth.ai.local with it. scripts/setup-sso.sh writes caddy-root.crt here
+# (docs/runbooks/authentik-https.md). The folder is tracked so that Docker does not create
+# it as root when it mounts it.
+caddy-root.crt

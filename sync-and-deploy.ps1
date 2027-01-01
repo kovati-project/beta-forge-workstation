@@ -291,6 +291,7 @@ switch ($Method) {
             # Rendered or built on the host; never overwrite (or delete) the host's copy.
             "--exclude=/configs/postgres/init.sql",
             "--exclude=/configs/searxng/settings.yml",
+            "--exclude=/configs/sso-ca/caddy-root.crt",
             "--exclude=/loadout-manager/static/",
             "--exclude=/.synced-copy",
             "--exclude=/scripts/.deployed-commit",

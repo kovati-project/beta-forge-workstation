@@ -489,6 +489,7 @@ def test_rsync_deletes_only_when_asked_and_never_the_hosts_own_files(world, dele
 
 # Named in an --exclude of its own, so kept whether or not the target has a .gitignore.
 HOST_RENDERED = ("docker/.env", "docker/.env.local", "configs/postgres/init.sql", "configs/searxng/settings.yml",
+                 "configs/sso-ca/caddy-root.crt",
                  "loadout-manager/static/app.js", "scripts/.last-applied-commit",
                  "scripts/.resume-loadout", "scripts/.data-disk")
 

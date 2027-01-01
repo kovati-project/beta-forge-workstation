@@ -847,7 +847,7 @@ The loadouts may not fit, the code does not adapt this, and phase 03 expects fou
 Only for a stolen machine or disk. First do [step 0](#stolen-machine-or-disk-do-this-now). After
 the restore:
 
-- Authentik, admin interface: end all sessions. Delete every MFA device and enrol again. Give each OAuth2 provider a new client secret (and put it into the app, for example `WEBUI_OIDC_CLIENT_SECRET`) and a new signing key. Delete its tokens and app passwords.
+- Authentik, admin interface: end all sessions. Delete every MFA device and enrol again. Give each OAuth2 provider a new client secret (for Grafana, Langfuse and Open WebUI `bash scripts/setup-sso.sh --rotate <app>` does that and puts it into `docker/.env`; for another app put it in by hand) and a new signing key. Delete its tokens and app passwords.
 - Settings, Secrets section: rotate the passwords and tokens it lets you rotate.
 - By hand in the app: Grafana admin, Open WebUI admin, and all user passwords (Authentik, n8n, Dify, Label Studio, InvokeAI, Langfuse).
 - Delete and create again: Loadout Manager API keys, `AUTHENTIK_TOKEN`, Langfuse keys, and the API keys made in Open WebUI, n8n and Dify.
