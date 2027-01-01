@@ -178,7 +178,8 @@ def test_nothing_is_made_before_there_is_a_sign_in_application(ak, capsys):
     before = ak.snapshot()
     out = run(ak, capsys)
     assert ak.snapshot() == before
-    assert "only authentik Admins can open the apps" in out and "authentik-tiles.sh again" in out
+    assert "no access rules were set: there is no forward auth application for https://ai.local" in out
+    assert "Only authentik Admins can open the apps until you make it and run: bash scripts/authentik-tiles.sh" in out
 
 
 def test_the_first_run_sets_up_every_app(ak, capsys):
@@ -280,11 +281,21 @@ def test_a_missing_application_is_no_fault_and_gets_the_rule_later(ak, capsys):
     assert ak.bound(later) == ["kovati-app-access"]
 
 
-def test_an_admins_own_policy_expression_stays(ak, capsys):
+def test_the_scripts_own_policy_gets_the_current_text(ak, capsys):
     ak.sign_in()
-    ak.policies.add(name="kovati-app-access", expression="return True")
-    run(ak, capsys)
-    assert ak.policies.filter(name="kovati-app-access").first().expression == "return True"
+    ours = ak.policies.add(name="kovati-app-access", expression="return True")
+    other = ak.policies.add(name="mine", expression="return True")
+    out = run(ak, capsys)
+    assert ours.expression == ak.access.EXPRESSION and ours.saves == 1
+    assert other.expression == "return True"
+    assert "the policy kovati-app-access now has the script's text" in out
+    assert "the policy" not in run(ak, capsys) and ours.saves == 1
+
+
+def test_a_policy_saved_without_its_last_newline_is_not_written_again(ak, capsys):
+    ak.sign_in()
+    ours = ak.policies.add(name="kovati-app-access", expression=ak.access.EXPRESSION.strip())
+    assert "the policy" not in run(ak, capsys) and not hasattr(ours, "saves")
 
 
 def test_a_missing_group_stops_before_anything_is_made(ak, capsys):

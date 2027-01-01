@@ -7,7 +7,8 @@ application (its tile, and the one Grafana, Langfuse and Open WebUI sign in to) 
 bound to one policy that asks for the same entitlement.
 
 Only what is missing is made. An entitlement that is there keeps its bindings, whatever
-they are, and a binding an admin removed from an application stays removed.
+they are, and a binding an admin removed from an application stays removed. The one thing
+kept current is the text of the policy kovati-app-access, which is this script's.
 """
 
 from django.db import transaction
@@ -118,8 +119,10 @@ def warn(providers):
 def set_up_access():
     signins = signin_applications()
     if not signins:
-        print("access: there is no sign-in application for https://ai.local yet, so only authentik Admins "
-              "can open the apps. Make it, then run bash scripts/authentik-tiles.sh again")
+        # no failure: on a new installation the application is made by hand after the first deploy
+        print("access: no access rules were set: there is no forward auth application for https://ai.local "
+              "yet. Only authentik Admins can open the apps until you make it and run: "
+              "bash scripts/authentik-tiles.sh")
         return
     groups = {}
     for name in sorted({name for names in DEFAULT_GROUPS.values() for name in names}):
@@ -132,6 +135,11 @@ def set_up_access():
     # all or nothing: an entitlement left without its bindings would never get them
     with transaction.atomic():
         policy, _ = ExpressionPolicy.objects.get_or_create(name=POLICY, defaults={"expression": EXPRESSION})
+        # this script's own policy: a fix to its text has to reach where it already is
+        if policy.expression.strip() != EXPRESSION.strip():
+            policy.expression = EXPRESSION
+            policy.save(update_fields=["expression"])
+            print(f"access: the policy {POLICY} now has the script's text")
         for _, signin in signins:
             for slug, names in DEFAULT_GROUPS.items():
                 entitlement, new = ApplicationEntitlement.objects.get_or_create(app=signin, name=slug)

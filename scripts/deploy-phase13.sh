@@ -134,10 +134,11 @@ if [ "$AUTH_DOWN" -eq 1 ]; then
 fi
 echo ""
 
-# Tiles on the Authentik page (#1149). Not fatal: sign-in does not depend on them.
+# Tiles (#1149) and who may open which app (#1153). Not fatal, but without the rules the
+# Caddyfile below lets only authentik Admins open the apps.
 echo "Authentik tiles..."
 bash "$REPO_ROOT/scripts/authentik-tiles.sh" ||
-    phase_warning "⚠ Authentik tiles not updated — run: bash scripts/authentik-tiles.sh"
+    phase_warning "⚠ Authentik tiles and access rules were not set: only authentik Admins can open the apps until this succeeds (rules from an earlier run stay) — run: bash scripts/authentik-tiles.sh"
 echo ""
 
 # Caddy forward auth config (Phase 01 — optional)

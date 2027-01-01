@@ -14,9 +14,10 @@ too.
 
 Also sets up who may open which app (configs/authentik/access.py): the default
 rules, on the application that signs https://ai.local in, and the same rule on each
-app's tile. It adds only what is missing, so your own changes stay. Run it after
-making that application. It takes the place of the old administrators rule on the
-MinIO and Prometheus tiles; nothing else is deleted, and a second run changes nothing.
+app's tile. It adds only what is missing, so your own changes stay; only the text
+of its policy kovati-app-access is kept current. Run it after making that
+application. It takes the place of the old administrators rule on the MinIO and
+Prometheus tiles; nothing else is deleted, and a second run changes nothing.
 
   AUTHENTIK_TILES_TIMEOUT   seconds for the call into authentik-worker (default 300)
 USAGE

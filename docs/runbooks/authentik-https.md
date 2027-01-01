@@ -190,8 +190,10 @@ the table, and binds each app's tile to them. `deploy-phase13.sh` runs it.
      update, someone in none of the three and not in `authentik Admins` can open nothing.
   2. `bash scripts/update.sh`
   3. `sudo bash scripts/deploy-phase13.sh`. It sets the rules up and then installs the
-     new Caddyfile. Read its `access:` lines. (If you copy the Caddyfile by hand, run
-     `bash scripts/authentik-tiles.sh` first.)
+     new Caddyfile. Read its `access:` lines. If it warns that the tiles and access rules
+     were not set, or an `access:` line says so, only `authentik Admins` can open the apps
+     until `bash scripts/authentik-tiles.sh` succeeds (rules from an earlier run stay).
+     (If you copy the Caddyfile by hand, run that script first.)
   4. Whoever is signed in has to [sign out](https://ai.local/outpost.goauthentik.io/sign_out)
      once (the link is on the refusal page too): the old session does not carry the rules.
 
@@ -202,7 +204,7 @@ entitlement. To have one rule again, remove them from the application and run
 `bash scripts/authentik-tiles.sh`.
 
 If the sign-in provider has **Unauthenticated URLs** set, those requests are now refused:
-they carry no groups.
+they carry no groups. For an n8n webhook, see [n8n webhooks](caddy-subpaths.md#n8n-webhooks).
 
 ### Add a person
 
@@ -312,7 +314,8 @@ application the **Launch URL** `blank://blank` when you create it.
 - **Who sees a tile:** [change who may open the app](#change-who-may-open-an-app). The
   tiles are bound to the expression policy `kovati-app-access`, which asks for the app's
   entitlement. It takes the place of `kovati-tiles-administrators` on MinIO and
-  Prometheus; a rule of yours there is kept.
+  Prometheus; a rule of yours there is kept. The text of `kovati-app-access` is the
+  script's: each run puts it back, so change the entitlement, not the policy.
 
 ## Open WebUI single sign-on (OIDC, optional)
 

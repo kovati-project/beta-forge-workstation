@@ -247,6 +247,21 @@ def test_every_app_for_every_group(site, group, app, host, path):
 
 
 @needs_caddy
+@pytest.mark.parametrize("app", DEFAULT_GROUPS)
+def test_one_entitlement_opens_its_app_and_no_other(site, app):
+    """App by app: the groups hold several apps each, so a route that names the wrong one
+    of them passes the test above."""
+    headers = person("Anything", app)
+    wrong = []
+    for owner, host, path in ROUTES:
+        extra = WEBSOCKET if "socket" in path or path.endswith("/ws") else {}
+        status, _, _, reached = _request(site, host, path, {**headers, **extra})
+        if (status, len(reached)) != ((200, 1) if owner == app else (403, 0)):
+            wrong.append((host + path, owner, status))
+    assert wrong == []
+
+
+@needs_caddy
 @pytest.mark.parametrize("method", ["POST", "HEAD", "DELETE", "OPTIONS"])
 def test_the_rule_is_for_every_method(site, method):
     status, _, _, reached = _request(site, "ai.local", "/n8n/rest/x", member("User"), method)
