@@ -53,6 +53,8 @@ err() { echo "ERROR: $*" >&2; }
 
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"
+# shellcheck source=lib/optional-services.sh
+source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled
 cd "$REPO_ROOT"
 # shellcheck source=lib/docker-limit.sh
 source "$REPO_ROOT/scripts/lib/docker-limit.sh"
@@ -169,9 +171,14 @@ grep '^sso: ' <<<"$out"
 # ── What is left ─────────────────────────────────────────────────────────────
 echo
 echo "Now, after the account steps in docs/runbooks/authentik-https.md, apply to the apps:"
-! wanted grafana    || echo "  docker compose -f docker/compose.monitoring.yml up -d --no-deps grafana"
-! wanted langfuse   || echo "  docker compose -f docker/compose.storage.yml up -d --no-deps langfuse"
-! wanted open-webui || echo "  docker compose -f docker/compose.webui.yml up -d --no-deps open-webui"
+declare -A STACK=([grafana]=monitoring [langfuse]=storage [open-webui]=webui)
+for app in "${APPS[@]}"; do
+    if service_disabled "$app"; then
+        echo "  ($app is in DISABLED_SERVICES: no command for it, up -d would start it)"
+    else
+        echo "  docker compose -f docker/compose.${STACK[$app]}.yml up -d --no-deps $app"
+    fi
+done
 (( ! ROTATE )) || echo "Until then the app holds the old client secret and SSO sign-in to it fails."
 if wanted open-webui; then
     echo "NOTE: open-webui: WEBUI_OIDC_HOST removes the name host.docker.internal from Open WebUI."

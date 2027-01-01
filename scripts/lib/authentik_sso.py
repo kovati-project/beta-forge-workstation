@@ -2,9 +2,11 @@
 application with the app's slug. scripts/setup-sso.sh pipes this into `ak shell` in the
 Authentik worker (2025.2.4). Safe to run again: only what differs is written.
 
-An application that exists keeps everything but its provider. The provider it has, or one
-made by hand with the same client ID or name, is taken over: its client ID, secret and
-redirect URI are set, its other choices stay.
+An application that exists keeps everything but its provider; one that is made here gets
+the app's address as its launch URL. The provider it has, or one made by hand with the same
+client ID or name, is taken over: its client ID, secret and redirect URI are set, and what
+would stop the sign-in is put right (claims in the ID token, no token encryption, and for
+Langfuse an RS256 key). Its other choices stay.
 
 Environment: SSO_APPS (slugs), and per app SSO_<APP>_CLIENT_ID, _CLIENT_SECRET and
 _REDIRECT_URI. Prints one "sso:" line per app and never a value.
@@ -22,6 +24,8 @@ from authentik.providers.oauth2.models import (ClientTypes, OAuth2Provider, Redi
 from authentik.providers.proxy.models import ProxyProvider
 
 NAMES = {"grafana": "Grafana", "langfuse": "Langfuse", "open-webui": "Open WebUI"}
+# Where each app's callback path starts: what is before it is the app's own address.
+CALLBACK = {"grafana": "/login/", "langfuse": "/api/auth/", "open-webui": "/oauth/"}
 SCOPES = [f"goauthentik.io/providers/oauth2/scope-{s}" for s in ("openid", "email", "profile")]
 NOT_YET = "a new install needs a few minutes before its defaults are there: run this again"
 
@@ -80,11 +84,17 @@ def apply(slug, client_id, client_secret, redirect_uri, fill, scopes):
     if provider is None:
         provider = OAuth2Provider(name=NAMES[slug])
         done.append("provider created")
+    # Without the claims in the ID token Grafana finds no groups there and makes everyone a
+    # Viewer; none of the apps can read an encrypted token.
     wanted = {"client_type": ClientTypes.CONFIDENTIAL, "client_id": client_id,
               "client_secret": client_secret,
-              "redirect_uris": [RedirectURI(RedirectURIMatchingMode.STRICT, redirect_uri)]}
+              "redirect_uris": [RedirectURI(RedirectURIMatchingMode.STRICT, redirect_uri)],
+              "include_claims_in_id_token": True, "encryption_key": None}
     changed = [key for key, value in wanted.items() if getattr(provider, key) != value]
     changed += [key for key in fill if getattr(provider, key) is None]
+    # Langfuse (next-auth) refuses every ID token that is not signed with RS256.
+    if slug == "langfuse" and "signing_key" not in changed and provider.jwt_key[1] != "RS256":
+        changed.append("signing_key")
     for key in changed:
         setattr(provider, key, wanted.get(key, fill.get(key)))
     if changed:
@@ -98,7 +108,10 @@ def apply(slug, client_id, client_secret, redirect_uri, fill, scopes):
         if not done:
             done.append("scopes added")
     if application is None:
-        Application.objects.create(slug=slug, name=NAMES[slug], provider=provider)
+        # Authentik would derive the launch URL from the redirect URI's host, which for
+        # Grafana is another app's address.
+        Application.objects.create(slug=slug, name=NAMES[slug], provider=provider,
+                                   meta_launch_url=redirect_uri.partition(CALLBACK[slug])[0] + "/")
         done.append("application created")
     elif application.provider_id != provider.pk:
         application.provider = provider

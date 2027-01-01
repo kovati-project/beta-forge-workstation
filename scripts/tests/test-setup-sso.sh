@@ -155,6 +155,12 @@ run langfuse
 check "LANGFUSE_URL moves the redirect URI with it" \
     '[ "$(given SSO_LANGFUSE_REDIRECT_URI)" = http://localhost:3002/api/auth/callback/custom ]'
 
+fresh 'DISABLED_SERVICES=langfuse'
+run grafana langfuse
+check "no up command for an app in DISABLED_SERVICES" \
+    '[ "$RC" = 0 ] && grep -q "up -d --no-deps grafana" <<<"$OUT" && ! grep -q "up -d --no-deps langfuse" <<<"$OUT" &&
+     grep -q "langfuse is in DISABLED_SERVICES" <<<"$OUT"'
+
 # ── Refusals: nothing changed ────────────────────────────────────────────────
 for down in caddy authentik-worker open-webui; do
     fresh

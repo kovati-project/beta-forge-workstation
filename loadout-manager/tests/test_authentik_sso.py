@@ -95,7 +95,13 @@ def authentik(db):
             self.name, self.client_id, self.client_secret = name, "generated", "generated"
             self.client_type, self.redirect_uris = "confidential", []
             self.authorization_flow = self.invalidation_flow = self.signing_key = None
+            self.include_claims_in_id_token, self.encryption_key = True, None   # the model's defaults
             self.property_mappings = Mappings()
+
+        @property
+        def jwt_key(self):
+            alg = "ES256" if getattr(self.signing_key, "ec", False) else "RS256"
+            return "key", alg if self.signing_key else "HS256"
 
         def save(self):
             db.saves += 1
@@ -215,6 +221,9 @@ def test_a_provider_and_application_for_each_app_and_nothing_the_second_time(ak)
         assert provider.authorization_flow.slug == "default-provider-authorization-implicit-consent"
         assert provider.invalidation_flow and provider.signing_key
         assert len(provider.property_mappings.rows) == 3
+    # a new application opens the app itself, not the host's front page
+    assert [ak.app(slug).meta_launch_url for slug in APPS] == \
+        ["https://ai.local/grafana/", "https://langfuse.ai.local/", "https://webui.ai.local/"]
     assert ak.run() == [f"sso: {slug}: unchanged" for slug in APPS]
     assert ak.db.saves == 0
 
@@ -246,6 +255,31 @@ def test_a_provider_made_by_hand_is_taken_over_and_keeps_its_choices(ak):
     assert (hand.authorization_flow, hand.signing_key, hand.sub_mode) == (flow, key, "user_email")
     assert extra in hand.property_mappings.rows and len(hand.property_mappings.rows) == 4
     assert len(ak.db.table("Provider")) == 1
+
+
+@pytest.mark.parametrize("slug", list(APPS))
+def test_what_would_stop_the_sign_in_is_put_right_on_a_taken_over_provider(ak, slug):
+    """No claims in the ID token: Grafana finds no groups and demotes the admin. An
+    encrypted token: no app can read it."""
+    key, cert = ak.models.Key(name="mine"), ak.models.Key(name="cert")
+    hand = ak.made_by_hand("Hand", client_id=f"id-{slug}", signing_key=key,
+                           include_claims_in_id_token=False, encryption_key=cert)
+    ak.models.Application(slug=slug, name="Mine", provider=hand)
+    assert "include_claims_in_id_token, encryption_key" in ak.run([slug])[0]
+    assert (hand.include_claims_in_id_token, hand.encryption_key, hand.signing_key) == (True, None, key)
+
+
+@pytest.mark.parametrize("slug", list(APPS))
+def test_an_ec_signing_key_is_replaced_for_langfuse_only(ak, slug):
+    """next-auth accepts RS256 alone; the others read the algorithm from discovery."""
+    ec = ak.models.Key(name="ec", ec=True)
+    hand = ak.made_by_hand("Hand", client_id=f"id-{slug}", signing_key=ec)
+    ak.models.Application(slug=slug, name="Mine", provider=hand)
+    out = ak.run([slug])[0]
+    assert ("signing_key" in out) == (slug == "langfuse")
+    assert (hand.signing_key.name == "authentik Self-signed Certificate") == (slug == "langfuse")
+    assert (hand.signing_key is ec) == (slug != "langfuse")
+    assert ak.run([slug]) == [f"sso: {slug}: unchanged"]
 
 
 @pytest.mark.parametrize("attached", [True, False])

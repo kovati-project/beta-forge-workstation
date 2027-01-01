@@ -125,8 +125,11 @@ sed -n 's/^# \(GRAFANA_OIDC_[A-Z_]*=.*\|LANGFUSE_OIDC_[A-Z_]*=.*\)$/\1/p' "$REPO
 check ".env.example documents the seven keys" '[ "$(grep -c _OIDC_ "$TMP/on.env")" = 7 ]'
 grep -v -e EMAIL -e LINKING "$TMP/on.env" > "$TMP/client.env"
 
-role() { echo "(email == '$1' || contains(groups[*], 'authentik Admins') || contains(groups[*], 'Administrator')) && 'Admin' || 'Viewer'"; }
-login() { echo "email == '$1' && 'admin' || preferred_username"; }
+# The address is compared without regard to case, as a JSON literal; a user without an
+# address is compared as '' (lower() fails on nothing).
+same() { printf "lower(email || '') == lower(\140\"%s\"\140)" "$1"; }
+role() { echo "($(same "$1") || contains(groups[*], 'authentik Admins') || contains(groups[*], 'Administrator')) && 'Admin' || 'Viewer'"; }
+login() { echo "$(same "$1") && 'admin' || preferred_username"; }
 auth=https://auth.ai.local/application/o
 grafana() { # ADMIN_EMAIL LOOKUP
     printf '%s\n' GF_AUTH_GENERIC_OAUTH_ENABLED=true GF_AUTH_GENERIC_OAUTH_NAME=Authentik \
@@ -154,6 +157,8 @@ on "grafana, all keys" "$TMP/on.env" monitoring grafana grafana "$ADMIN" true
 # Admin and be named `admin` on every install that has not set the address.
 on "grafana, client only: no email lookup, nobody matches the unset address" "$TMP/client.env" \
     monitoring grafana grafana "no address set" ""
+sed "s/^GRAFANA_OIDC_ADMIN_EMAIL=.*/GRAFANA_OIDC_ADMIN_EMAIL=O'Brien@Example.org/" "$TMP/on.env" > "$TMP/apostrophe.env"
+on "grafana, an address with an apostrophe" "$TMP/apostrophe.env" monitoring grafana grafana "O'Brien@Example.org" true
 on "langfuse, all keys" "$TMP/on.env" storage langfuse langfuse true
 on "langfuse, client only: no account linking" "$TMP/client.env" storage langfuse langfuse ""
 
