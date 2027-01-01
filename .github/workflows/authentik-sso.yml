@@ -1,0 +1,42 @@
+name: authentik-sso
+
+# scripts/setup-sso.sh (#1150) against a real Authentik from docker/compose.auth.yml:
+# providers and applications, redirect URIs, discovery, a second run, rotation.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docker/compose.auth.yml
+      - configs/authentik/**
+      - scripts/setup-sso.sh
+      - scripts/init-secrets.sh
+      - scripts/lib/authentik_sso.py
+      - scripts/tests/authentik-sso-live.sh
+      - .github/workflows/authentik-sso.yml
+  pull_request:
+    paths:
+      - docker/compose.auth.yml
+      - configs/authentik/**
+      - scripts/setup-sso.sh
+      - scripts/init-secrets.sh
+      - scripts/lib/authentik_sso.py
+      - scripts/tests/authentik-sso-live.sh
+      - .github/workflows/authentik-sso.yml
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    name: setup-sso against Authentik
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: bash scripts/tests/authentik-sso-live.sh
+        env:
+          SSO_LIVE_TEST: "1"
+      - name: container logs
+        if: failure()
+        run: for c in authentik authentik-worker; do echo "== $c"; docker logs --tail 80 "$c" || true; done

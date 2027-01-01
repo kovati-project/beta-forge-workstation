@@ -102,6 +102,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "scripts/security-hardening-audit.sh": T + "test-audit-hardcoded-secrets.sh",
     "scripts/setup-minio-buckets.sh": T + "test-env-file.sh",
     "scripts/setup-phase08.sh": T + "test-setup-scripts.sh",
+    "scripts/setup-sso.sh": T + "test-setup-sso.sh",
     "scripts/setup-storage-phase04.sh": T + "test-script-defects.sh",
     "scripts/setup-storage-phase07.sh": T + "test-script-defects.sh",
     "scripts/setup-storage.sh": T + "test-script-defects.sh",

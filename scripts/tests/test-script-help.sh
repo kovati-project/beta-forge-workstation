@@ -31,7 +31,7 @@ deploy-phase13.sh start-all.sh
 OWN_PARSER="
 backup.sh check-nvlink.sh convert-fp8-block.sh deploy-all.sh deploy-phase02.sh
 deploy-ui.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh init-secrets.sh
-predeploy-check.sh release.sh setup-minio-buckets.sh setup-ufw.sh sync-checkpoints.sh
+predeploy-check.sh release.sh setup-minio-buckets.sh setup-sso.sh setup-ufw.sh sync-checkpoints.sh
 update-system.sh update.sh
 "
 # Of those: the help is the header comment and has no "Usage" line.
