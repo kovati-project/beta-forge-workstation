@@ -202,6 +202,18 @@ check "Caddy was not running: no reload"           log_lacks "$RELOAD"
 check "...and it is said to have started"          says '✓ Caddy started'
 check "Authentik is waited for until it is ready"  log_has ':9080/-/health/ready/'
 
+echo "deploy: the Authentik tiles (#1149)"
+printf '#!/usr/bin/env bash\necho "tiles script" >> "$LOG"\nexit "${STUB_TILES_RC:-0}"\n' > "$REPO/scripts/authentik-tiles.sh"
+rm -f "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "authentik-tiles.sh is run"                  log_has 'tiles script'
+check "...and nothing is noted"                    bash -c '! grep -qs "tiles" "$0"' "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_TILES_RC=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "a failure does not stop the phase"          rc_is 0
+check "...Caddy is still reloaded"                 log_has "$RELOAD"
+check "...and it is noted with the command"        grep -q 'run: bash scripts/authentik-tiles.sh' "$WORK/warnings"
+rm "$REPO/scripts/authentik-tiles.sh"
+
 echo "deploy: a failed reload, then a second run"
 echo "# changed" >> "$SRC"
 run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_RELOAD_FAILS=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
