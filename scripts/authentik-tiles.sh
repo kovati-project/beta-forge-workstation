@@ -1,5 +1,6 @@
 #!/bin/bash
-# Make the tiles on Authentik's "My applications" page match this host (#1149).
+# Make the tiles on Authentik's "My applications" page match this host (#1149), and
+# set up who may open which app (#1153).
 set -euo pipefail
 
 usage() {
@@ -9,7 +10,13 @@ Usage: bash scripts/authentik-tiles.sh
 Applies the tiles of configs/authentik/blueprints/kovati-tiles.yaml, hides the
 tiles of the apps in DISABLED_SERVICES (docker/.env) and shows those of apps that
 were taken out of it. Run it after changing that line; deploy-phase13.sh runs it
-too. Nothing is deleted, and running it again changes nothing.
+too.
+
+Also sets up who may open which app (configs/authentik/access.py): the default
+rules, on the application that signs https://ai.local in, and the same rule on each
+app's tile. It adds only what is missing, so your own changes stay. Run it after
+making that application. It takes the place of the old administrators rule on the
+MinIO and Prometheus tiles; nothing else is deleted, and a second run changes nothing.
 
   AUTHENTIK_TILES_TIMEOUT   seconds for the call into authentik-worker (default 300)
 USAGE
@@ -35,15 +42,20 @@ fi
 env_file_complete "$ENV_FILE" || exit 1
 
 LIMIT=$(wait_seconds "${AUTHENTIK_TILES_TIMEOUT:-300}" 300 AUTHENTIK_TILES_TIMEOUT)
-code="$(cat "$REPO_ROOT/configs/authentik/tiles.py")
-main(__import__('os').environ['KOVATI_DISABLED'].split())"
+code="$(cat "$REPO_ROOT/configs/authentik/tiles.py" "$REPO_ROOT/configs/authentik/access.py")
+main(__import__('os').environ['KOVATI_DISABLED'].split())
+set_up_access()"
 
 # `ak` logs JSON lines; only the script's own lines are shown, all of it on failure.
 if out=$(timeout -k 5 "$LIMIT" docker exec -e KOVATI_DISABLED="$DISABLED_SERVICES_LIST" \
         authentik-worker ak shell -c "$code" 2>&1); then
-    grep '^tiles:' <<<"$out" || { tail -n 20 <<<"$out"; echo "ERROR: no answer from the tiles script" >&2; exit 1; }
+    grep -E '^(tiles|access):' <<<"$out" || true
+    # both parts end with their own "up to date" or say why not
+    if ! grep -q '^tiles:' <<<"$out" || ! grep -q '^access:' <<<"$out"; then
+        tail -n 20 <<<"$out"; echo "ERROR: no answer from the tiles script" >&2; exit 1
+    fi
 else
     tail -n 20 <<<"$out" >&2
-    echo "ERROR: the Authentik tiles were not updated. Is authentik-worker running (docker ps)?" >&2
+    echo "ERROR: the Authentik tiles or access rules were not updated. Is authentik-worker running (docker ps)?" >&2
     exit 1
 fi

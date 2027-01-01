@@ -139,6 +139,10 @@ These need the admin role on top of authentication: `/api/admin/*`,
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 
+Through Caddy, "signed-in user" means one who may open that address
+([Who can open which app](runbooks/authentik-https.md#who-can-open-which-app)): the
+Dashboard takes the Developer group, `https://ai.local/v1` the one for Open WebUI.
+
 Writes that stay open to any signed-in user, on purpose (#353 sweep):
 
 * `POST /api/vectors/search`: a read-only similarity query; POST only because

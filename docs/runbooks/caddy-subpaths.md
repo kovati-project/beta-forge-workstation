@@ -193,7 +193,7 @@ included. n8n shows those URLs under `https://ai.local/n8n/` (`WEBHOOK_URL`):
 
 | Caller | Use | Works |
 |---|---|---|
-| A browser signed in to Authentik | the URL n8n shows | yes |
+| A browser signed in to Authentik, as someone who [may open n8n](authentik-https.md#who-can-open-which-app) | the URL n8n shows | yes |
 | A container on `ai-workstation` (a workflow calling itself, loadout-manager's alert webhook) | `http://n8n:5678/webhook/<path>` | yes |
 | A program on the workstation | `http://localhost:5678/webhook/<path>` | yes |
 | Another machine or an outside service | the URL n8n shows | **no**: redirected to the Authentik login |

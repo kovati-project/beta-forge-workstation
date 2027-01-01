@@ -75,7 +75,7 @@ def _tiles_module(monkeypatch):
 
 def _routes():
     """"/x" of each forward-auth path route on ai.local, and each app's hostname."""
-    paths = set(re.findall(r"^\thandle (/[a-z0-9-]+)/\* \{\n\t\timport authentik_forward_auth$", CADDYFILE, re.M))
+    paths = set(re.findall(r"^\thandle (/[a-z0-9-]+)/\* \{\n\t\timport authentik_forward_auth ", CADDYFILE, re.M))
     hosts = set(re.findall(r"^([a-z0-9-]+\.ai\.local) \{$", CADDYFILE, re.M))
     return paths | hosts
 

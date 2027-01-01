@@ -148,6 +148,114 @@ redirects to it.
 - The `/if/*` route on `ai.local` (initial setup without auth) is now redundant
   with `auth.ai.local` and can be removed in a later change.
 
+## Who can open which app
+
+**Tracks:** #1153. The Authentik groups decide which apps a person can open:
+
+| Group | Apps |
+|---|---|
+| **User** | Open WebUI |
+| **Developer** | also Dashboard, ComfyUI, Dify, Grafana, InvokeAI, JupyterLab, Kohya, Label Studio, Langfuse, n8n, OpenHands, Unsloth |
+| **Administrator** | every app, MinIO and Prometheus included |
+| no group | nothing |
+
+Members of Authentik's own **authentik Admins** group (`akadmin`) can always open
+everything. A group opens apps, nothing more: managing users and secrets in the Dashboard
+still takes `authentik Admins`.
+
+One rule per app decides three things: the tile on **My applications**, the app's address,
+and **Sign in with Authentik** in Grafana, Langfuse and Open WebUI. Someone without access
+gets a page that names the group it takes by default.
+
+Published Dify chat apps and n8n forms are pages of those apps: only people who may open
+Dify or n8n reach them. Two addresses count as one of the apps: the model API at `https://ai.local/v1` opened
+with an Authentik session (a browser) goes with Open WebUI, and `overseer.ai.local` with
+OpenHands. **Nothing changes for API keys, webhooks and health checks** that did not go
+through the Authentik login before (`/v1` with a Bearer key, Dify's service API, triggers
+and signed file links, the overseer's Bearer token, Langfuse's public API with project
+keys). The rules are about the addresses Caddy serves, not the ports on the workstation.
+
+### Setting the rules up
+
+The rules are **application entitlements** on your forward auth application (the one whose
+provider is the Caddy sign-in, for example *AI Workstation*), one per app, named like its
+tile. `bash scripts/authentik-tiles.sh` makes the ones that are missing, with the groups of
+the table, and binds each app's tile to them. `deploy-phase13.sh` runs it.
+
+- **New installation:** after you create the forward auth application, run
+  `bash scripts/authentik-tiles.sh` once. Until then only `authentik Admins` can open the
+  apps. It prints `access: up to date` when the rules are there.
+- **Existing installation:**
+  1. Put everyone who is to keep access into a group (**Directory > Users**). After the
+     update, someone in none of the three and not in `authentik Admins` can open nothing.
+  2. `bash scripts/update.sh`
+  3. `sudo bash scripts/deploy-phase13.sh`. It sets the rules up and then installs the
+     new Caddyfile. Read its `access:` lines. (If you copy the Caddyfile by hand, run
+     `bash scripts/authentik-tiles.sh` first.)
+  4. Whoever is signed in has to [sign out](https://ai.local/outpost.goauthentik.io/sign_out)
+     once (the link is on the refusal page too): the old session does not carry the rules.
+
+An application that already has bindings of its own (for example from
+[Open WebUI single sign-on](#open-webui-single-sign-on-oidc-optional)) keeps them, and each
+run says so: its tile and Authentik sign-in follow those bindings, its address follows the
+entitlement. To have one rule again, remove them from the application and run
+`bash scripts/authentik-tiles.sh`.
+
+If the sign-in provider has **Unauthenticated URLs** set, those requests are now refused:
+they carry no groups.
+
+### Add a person
+
+1. Create the user, either in the Dashboard (**Admin > Users > + Create User**, as a member
+   of `authentik Admins`) or in Authentik (**Directory > Users > Create**, then **Set
+   password**). Give them an email address in lower case.
+2. Put them into **User**, **Developer** or **Administrator** (the Dashboard's form has
+   the groups; in Authentik, the user's **Groups** tab).
+3. Make the accounts the apps need. The group lets them reach an app; these have accounts
+   of their own, which Authentik does not create:
+   - **Open WebUI:** sign-up is closed. Add the account under **Admin Panel > Users**, with
+     the same email address (or see [New accounts](#new-accounts-optional) for single
+     sign-on).
+   - **Langfuse:** sign-up is closed too: [Langfuse accounts](caddy-subpaths.md#langfuse-accounts).
+   - **Grafana** (without single sign-on), **n8n**, **Dify**, **Label Studio** and
+     **MinIO** have their own logins: add the person there if they are to use them.
+4. They sign in at `https://auth.ai.local/` and see the tiles of their apps.
+
+### Change who may open an app
+
+In `https://auth.ai.local/if/admin/`: **Applications > Applications**, open your forward
+auth application, tab **Application entitlements**, expand the entitlement named like the
+app (`n8n`, `open-webui`, `dashboard`, ...) and add or remove group or user bindings. The
+address, the tile and the sign-in all follow, and `authentik-tiles.sh` and updates leave
+your bindings as they are.
+
+- **Change the entitlement, not the bindings on the app's own application.** A binding
+  there changes the tile and single sign-on only, not the address.
+- To close an app to everyone but `authentik Admins`, remove its bindings. Do not delete
+  the entitlement: the next run makes it again, with the default groups.
+- A group of your own works like the three: bind it to the entitlements.
+- Do not rename `authentik Admins`, and do not use `|` in a group name: Authentik
+  separates the names with it when it tells Caddy.
+
+A new route in the Caddyfile names its app on the sign-in line, `import
+authentik_forward_auth <slug> "<name>" <default group>` (inside its `handle`), and a new
+app also gets a line in `configs/authentik/access.py` and a tile.
+`loadout-manager/tests/test_caddy_app_access.py` fails until it has; a route that names no
+app opens for `authentik Admins` only.
+
+### When a change takes effect
+
+- **The address:** Authentik tells Caddy a person's groups and entitlements as they were
+  when the sign-in session began. The session lasts for the **Token validity** of the
+  forward auth provider (24 hours as the admin UI creates it). For a change to count
+  sooner, the person [signs out](https://ai.local/outpost.goauthentik.io/sign_out) and opens
+  the app again, or you delete their session (**Directory > Users**, the user,
+  **Sessions**). To take access away at once, do the second.
+- **Sign in with Authentik:** within about 5 minutes. A session the app already gave, and
+  its API keys, go on: disable the account in the app too.
+- **The tiles:** Authentik keeps each person's list for up to a day. **Customization >
+  Policies > Clear cache** shows the change now.
+
 ## Tiles on the Authentik page
 
 **Tracks:** #1149. `https://auth.ai.local/` shows a tile for each app under **My applications**:
@@ -156,13 +264,12 @@ redirects to it.
 |---|---|
 | Apps | Dashboard (the Loadout Manager), Dify, Grafana, Label Studio, Langfuse, n8n, Open WebUI, OpenHands |
 | Apps that only run with some loadouts | ComfyUI, InvokeAI, JupyterLab, Kohya, Unsloth. The tile is there also while the app is stopped |
-| System administration | MinIO, Prometheus: only for superusers (**authentik Admins**, so `akadmin`) and **Administrator** |
+| System administration | MinIO, Prometheus |
 
-A tile is a link; it does not sign you in to the app. Once [single sign-on](#single-sign-on-for-the-apps)
-is set up for Grafana, Langfuse or Open WebUI, the bindings of that application also decide who
-may use **Sign in with Authentik**; the app's password login is not affected. Hiding
-MinIO and Prometheus from others is not an access rule. The tiles open the `ai.local`
-names, so a client needs the hosts entries of [One-time host steps](caddy-subpaths.md#one-time-host-steps).
+A tile is a link; it does not sign you in to the app. A person sees the tiles of the apps
+they may open ([Who can open which app](#who-can-open-which-app)). The tiles open the
+`ai.local` names, so a client needs the hosts entries of
+[One-time host steps](caddy-subpaths.md#one-time-host-steps).
 
 The tiles are applications without a provider (until `setup-sso.sh` gives Grafana, Langfuse or
 Open WebUI one), made by
@@ -188,7 +295,8 @@ itself. It makes only the ones that are missing.
    `https://ai.local/` or empty; one you chose yourself is kept.
 
 An application you made yourself with the slug of a tile (the table above in lower case,
-`label-studio` and `open-webui` with a dash) is left as it is, and gets no bindings.
+`label-studio` and `open-webui` with a dash) is left as it is; if it has no bindings, it
+gets the [rule](#who-can-open-which-app) of its app.
 
 On a new installation the tiles are there after `deploy-phase13.sh`. Give the forward auth
 application the **Launch URL** `blank://blank` when you create it.
@@ -201,10 +309,10 @@ application the **Launch URL** `blank://blank` when you create it.
 - **Your own name, icon, group or address** for a tile: edit the application. It stays.
 - **Remove a tile for good:** set its **Launch URL** to `blank://blank`. A deleted one
   comes back the next time the blueprint is applied.
-- **Show MinIO or Prometheus to others:** add a group or user binding to the
-  application; remove its bindings to show it to everyone. A removed binding stays
-  removed. The rule they are bound to is the expression policy
-  `kovati-tiles-administrators`.
+- **Who sees a tile:** [change who may open the app](#change-who-may-open-an-app). The
+  tiles are bound to the expression policy `kovati-app-access`, which asks for the app's
+  entitlement. It takes the place of `kovati-tiles-administrators` on MinIO and
+  Prometheus; a rule of yours there is kept.
 
 ## Open WebUI single sign-on (OIDC, optional)
 
@@ -259,10 +367,10 @@ Open WebUI account gets that account, **also after its owner has linked it**.
 **Authentik does not require email addresses to be unique.** Before you turn it on:
 
 - In **Directory > Users**, search for your admin address (and the address of every
-  other Open WebUI account). No other user in a group you bind in step 2 may have it.
+  other Open WebUI account). No other user who may open Open WebUI may have it.
 - No enrollment flow (**Flows and Stages > Flows**, designation Enrollment) and no
   social-login source (**Directory > Federation and Social login**) may put users
-  into those groups.
+  into a group that opens it.
 - In **System > Settings**, **Allow users to change email** is off (Authentik's
   default), or a user could set yours.
 
@@ -288,10 +396,10 @@ In `https://auth.ai.local/if/admin/`:
 2. **Applications > Applications**: edit `Open WebUI`, the [tile](#tiles-on-the-authentik-page)
    (slug `open-webui`), and choose the provider `Open WebUI`. If there is none, create it:
    name `Open WebUI`, slug `open-webui`, provider `Open WebUI`.
-3. Open the application, **Policy / Group / User Bindings**, and bind the groups
-   that may use it (for example `User`, `Developer` and `Administrator`). **Add your
-   own user to one of them.** An application with no binding is open to every
-   Authentik user.
+3. Who may sign in is already decided by [Who can open which app](#who-can-open-which-app)
+   (run `bash scripts/authentik-tiles.sh` if you created the application just now). **Be in
+   `authentik Admins` or one of its groups yourself.** An application with no binding is
+   open to every Authentik user.
 
 ### 3. Let the container reach and trust `auth.ai.local`
 
@@ -370,8 +478,8 @@ docker compose -f docker/compose.webui.yml up -d open-webui
 1. In a private window, open `https://webui.ai.local`, pass the Authentik login,
    click **Continue with Authentik**. You are in your **existing** account: your
    chats are there and **Admin Panel** is visible.
-2. A user outside the bound groups is refused by Authentik.
-3. A user in a bound group with no Open WebUI account is refused while
+2. A user who [may not open Open WebUI](#who-can-open-which-app) is refused by Authentik.
+3. A user who may, but has no Open WebUI account, is refused while
    `WEBUI_OIDC_ENABLE_SIGNUP` is false.
 4. The password login still works, on `https://webui.ai.local` and on `:3000`.
 5. If you use Open WebUI API keys (off by default), they still work on `:3000`: they
@@ -426,9 +534,8 @@ set the key again and recreate once more.
 
 1. Comment out every `WEBUI_OIDC_*` line in `docker/.env`.
 2. `docker compose -f docker/compose.webui.yml up -d open-webui`
-3. In Authentik, delete the `Open WebUI` provider and the bindings of step 2 if you are
-   done with them; the application stays as the tile. The CA bundle in the volume is then
-   unused.
+3. In Authentik, delete the `Open WebUI` provider if you are done with it; the application
+   stays as the tile, with its rule. The CA bundle in the volume is then unused.
 
 The OAuth settings are read from the environment only (not saved in Open WebUI's
 database), so this removes the button. Linked accounts keep their password. Accounts
@@ -492,10 +599,11 @@ there on `host.docker.internal`.
 app from then on turns it on: an ordinary `bash scripts/update.sh`, a stack update from the
 dashboard, or any `up -d`.
 
-**Then decide who gets in.** In Authentik, open each application, **Policy / Group / User
-Bindings**, and bind the groups that may use it, with your own user in one of them. The
-binding also decides who sees the application on the Authentik page; it does not touch the
-app's password login. With no binding every Authentik user may sign in. In Grafana each of them gets an account:
+**Who gets in** is decided by [Who can open which app](#who-can-open-which-app), which
+`bash scripts/authentik-tiles.sh` sets up (run it if this script made an application). It
+does not touch the app's password login. An application with no binding lets every Authentik
+user sign in, though Caddy still refuses the app's address to someone without access. In
+Grafana each person who signs in gets an account:
 **Admin** for members of `authentik Admins` or `Administrator`, **Viewer** for everyone
 else, set again at every sign-in. Langfuse and Open WebUI refuse a person who has no
 account there (unless you opened their sign-up).
@@ -554,8 +662,8 @@ docker logs langfuse 2>&1 | grep -iE 'oauth|certificate|next-auth' | tail -20
 1. Comment out the `GRAFANA_OIDC_*`, `LANGFUSE_OIDC_*` or `WEBUI_OIDC_*` lines in
    `docker/.env` and run the app's `up -d` command (not for a disabled app). The button is
    gone.
-2. In Authentik, delete the app's provider and the bindings you added. The application may
-   stay: it is a plain link then.
+2. In Authentik, delete the app's provider. The application may stay: it is a plain link
+   then.
 3. Passwords keep working. Accounts that a sign-in created have none you know: delete them
    in the app, or set one. A lost Grafana admin password:
    `docker exec -it grafana grafana cli admin reset-admin-password --password-from-stdin`.
