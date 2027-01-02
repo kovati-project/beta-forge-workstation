@@ -24,7 +24,8 @@ hf download shawnw3i/Huihui-Qwen3.8-27B-abliterated-AWQ-MTP \
 ```
 
 The GPUs default to index 0 (4090) and 1 (5070 Ti). If yours differ (`nvidia-smi -L`), put
-`LOCAL_4090_GPU` and `LOCAL_5070TI_GPU` in `configs/local-4090/.env` (git ignores it). To keep
+`LOCAL_4090_GPU` and `LOCAL_5070TI_GPU` in a `.env` file next to the compose file (git ignores
+it). To keep
 models elsewhere, set `LOCAL_MODELS_DIR` there.
 
 ## Start and stop
