@@ -29,7 +29,7 @@ deploy-phase13.sh start-all.sh
 # Scripts with an argument parser of their own, read and found to act on -h/--help
 # before changing anything. Their messages and exit codes for a bad argument differ.
 OWN_PARSER="
-backup.sh check-nvlink.sh convert-fp8-block.sh deploy-all.sh deploy-phase02.sh
+backup.sh block-copilot-hosts.sh check-nvlink.sh convert-fp8-block.sh deploy-all.sh deploy-phase02.sh
 deploy-ui.sh enable-gpu-persistence.sh host-consolidate-checkouts.sh init-secrets.sh
 predeploy-check.sh release.sh setup-minio-buckets.sh setup-sso.sh setup-ufw.sh sync-checkpoints.sh
 update-system.sh update.sh

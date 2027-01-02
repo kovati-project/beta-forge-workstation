@@ -181,6 +181,8 @@ jobs:
       # /data are temp directories.
       - run: bash scripts/tests/test-install-backup-timer.sh
       - run: bash scripts/tests/test-stage-hf-upload.sh
+      # block-copilot-hosts.sh against a temp hosts file; getent and resolvectl are stubs.
+      - run: bash scripts/tests/test-block-copilot-hosts.sh
       # #278: validate scripts run every check and exit non-zero on failures.
       - run: bash scripts/tests/test-validate-scripts.sh
       # Phase 08 checks the storage n8n really has; docker and curl are stubs.

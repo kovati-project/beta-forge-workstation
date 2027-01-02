@@ -4,7 +4,7 @@
 # 0.0.0.0 / :: in /etc/hosts. Local models via vllm-copilot and Continue keep
 # working: they talk to your own model server.
 #
-#   sudo bash scripts/block-copilot-hosts.sh [--apply|--remove|--check] [options]
+# Usage: sudo bash scripts/block-copilot-hosts.sh [--apply|--remove|--check] [options]
 #
 #   (no action)       dry run: print the block that would be written
 #   --apply           write/replace the marked block in /etc/hosts (backs it up first)
