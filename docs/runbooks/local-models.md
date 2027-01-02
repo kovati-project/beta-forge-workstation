@@ -28,6 +28,10 @@ The GPUs default to index 0 (4090) and 1 (5070 Ti). If yours differ (`nvidia-smi
 it). To keep
 models elsewhere, set `LOCAL_MODELS_DIR` there.
 
+The split service also needs the 4090 to come before the 5070 Ti in PCI order
+(`nvidia-smi -L`). vLLM numbers the cards that way, so the two settings do not change which
+card is stage 1.
+
 ## Start and stop
 
 ```bash
@@ -41,16 +45,18 @@ The workstation's `start-all.sh`, `update.sh` and reset scripts do not touch thi
 
 ## Clients
 
-The [Continue templates](../../configs/continue/config.yaml) have entries for port 8010. They
-also have entries for a llama.cpp server on port 8080 (container `llama-huihui-4090`), which
+The [Continue templates](../../configs/continue/config.yaml) have entries for port 8010, which
+declare the split service's 98,304 tokens: with `vllm-huihui-4090`, set their
+`contextLength` to 57344. They also have entries for a llama.cpp server on port 8080 (container `llama-huihui-4090`), which
 this repository does not provide; delete those if you do not run one. It cannot share the 4090
 with the vLLM services.
 
 ## Blocking Copilot (optional)
 
-To make sure a client does not send requests to GitHub Copilot,
+To keep a client away from GitHub Copilot's services,
 [`scripts/block-copilot-hosts.sh`](../../scripts/block-copilot-hosts.sh) blocks its host names
-in `/etc/hosts`. With no option it only prints what it would write; read its header first.
+in `/etc/hosts`. This is not complete: the token request to `api.github.com` still goes out,
+and a new host name gets past. With no option it only prints what it would write; read its header first.
 
 ```bash
 sudo bash scripts/block-copilot-hosts.sh --apply    # --check, --remove

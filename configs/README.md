@@ -18,7 +18,7 @@ Configuration that the compose files and scripts read, plus a few client-side te
 | `kohya/` | SDXL LoRA training settings | training stack |
 | `local-4090/` | Models on a client's own GPU ([runbook](../docs/runbooks/local-models.md)) | run by hand on the client |
 | `nccl/` | Multi-GPU transport settings for vLLM | inference stack |
-| `open-webui/` | Pipe that connects Open WebUI to the MCP servers | agentic and web UI stacks |
+| `open-webui/` | Pipe that connects Open WebUI to the MCP servers | you paste it into Open WebUI |
 | `openhands/` | Container security options for OpenHands | codegen stack |
 | `postgres/` | Template for the database initialisation SQL | storage stack |
 | `prometheus/` | Scrape jobs, alert rules and alert routing | monitoring stack |

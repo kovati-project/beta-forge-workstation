@@ -10,7 +10,7 @@ response schemas are served by the running app at `/openapi.json` (browsable at 
 - `signed in`: an API key or an Authentik sign-in.
 - `admin`: the admin role on top of that.
 
-Live status is also pushed over the WebSocket `/ws`.
+Live status is also pushed over the WebSocket `/ws`, which needs sign-in when it is on.
 
 `loadout-manager/tests/test_api_reference.py` fails if a route or its access level here
 differs from the app, so update this page with the route.
