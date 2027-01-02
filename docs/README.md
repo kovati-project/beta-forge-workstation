@@ -32,11 +32,15 @@ Current pages first; [historical](#historical) ones, whose commands you should n
 - [Stable LLM endpoint](runbooks/stable-llm-endpoint.md): one address that follows the active loadout.
 - [Loadout assistant providers](runbooks/loadout-assistant-providers.md): OpenAI-compatible, Anthropic and Bedrock configs.
 - [MCP server client access](runbooks/mcp-client-access.md): tokens and client setup for the MCP servers.
+- [Connect vLLM Copilot in VS Code](runbooks/vscode-vllm-copilot.md): certificate, key and common errors.
+- [Local models on a client GPU](runbooks/local-models.md): a fallback when the workstation is away.
 - [Convert a model to FP8](runbooks/fp8-block-conversion.md): make a BF16 model load on the A5500s.
 - [OpenHands overseer](runbooks/openhands-overseer.md): supervised OpenHands task runs; opt-in, off by default.
 
 ## Reference
 
+- [API reference](api-reference.md): every Loadout Manager route and who can call it.
+- [What is in `configs/`](../configs/README.md): each folder and what reads it.
 - [Environment settings](configuration.md): variables of the Loadout Manager, MCP servers and host scripts that `docker/.env.example` does not list to fill in, and how to set them.
 - [Architecture diagram](kovati-architecture.drawio): open with draw.io. Some labels are dated (Ollama, Authentik "planned", OpenHands "planned").
 - [Validation reports](validation/): dated `TASK-NNN` check results; records, not instructions.
