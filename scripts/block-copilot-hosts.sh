@@ -124,12 +124,18 @@ need_root() {
   [[ $EUID -eq 0 ]] || { echo "needs root: sudo bash $0 $*" >&2; exit 1; }
 }
 
+# A BEGIN line with no END line would make strip_block drop the rest of the file.
+check_markers() {
+  awk -v b="$BEGIN" -v e="$END" '$0==b{if(open) bad=1; open=1; next} $0==e{if(!open) bad=1; open=0} END{exit (bad||open)}' \
+    "$HOSTS_FILE" || { echo "the block-copilot-hosts marker lines in $HOSTS_FILE are damaged; fix them by hand, nothing was changed" >&2; exit 1; }
+}
+
 write_hosts() {  # $1 = new content file; overwrite in place so the inode/perms stay
   local backup
   backup="$HOSTS_FILE.bak-copilot-$(date +%Y%m%d-%H%M%S)"
   cp -p "$HOSTS_FILE" "$backup"
-  cat "$1" > "$HOSTS_FILE"
   echo "backup: $backup"
+  cat "$1" > "$HOSTS_FILE"
   if command -v resolvectl >/dev/null; then resolvectl flush-caches 2>/dev/null || true; fi
   echo "Restart VS Code so it drops cached DNS answers."
 }
@@ -137,7 +143,7 @@ write_hosts() {  # $1 = new content file; overwrite in place so the inode/perms 
 check() {
   local blocked=0 open=0 addr
   for h in "${hosts[@]}"; do
-    addr="$(getent ahosts "$h" 2>/dev/null | awk 'NR==1{print $1}')"
+    addr="$(getent ahosts "$h" 2>/dev/null | awk 'NR==1{print $1}')" || true
     if [[ -z "$addr" ]]; then
       printf '  no DNS name  %s\n' "$h"; blocked=$((blocked+1))
     elif [[ "$addr" == "0.0.0.0" || "$addr" == "::" ]]; then
@@ -158,6 +164,7 @@ case "$action" in
     ;;
   apply)
     need_root --apply
+    check_markers
     tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
     { strip_block; render_block; } > "$tmp"
     write_hosts "$tmp"
@@ -166,6 +173,7 @@ case "$action" in
     ;;
   remove)
     need_root --remove
+    check_markers
     grep -qxF "$BEGIN" "$HOSTS_FILE" || { echo "no block-copilot-hosts block in $HOSTS_FILE"; exit 0; }
     tmp="$(mktemp)"; trap 'rm -f "$tmp"' EXIT
     strip_block > "$tmp"

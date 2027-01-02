@@ -2,7 +2,8 @@ name: local-4090
 
 # For a client with its own GPU, not the workstation: Huihui Qwen3.8-27B
 # abliterated, 4-bit, served by
-# vLLM on the RTX 4090. The 5070 Ti is left free.
+# vLLM on the RTX 4090 (vllm-huihui-4090), or split with an RTX 5070 Ti
+# (vllm-huihui-split, below).
 #
 # The model fills the 4090, so this service and the llama.cpp container
 # `llama-huihui-4090` (GGUF UD-Q4_K_XL on 127.0.0.1:8080) cannot run together:
@@ -73,6 +74,8 @@ services:
   # linear/full-attention period). ~120-125k fits at startup, but the
   # desktop's share of the 5070 Ti drifts and vLLM counts it, so 98,304 keeps
   # ~1 GB of slack.
+  # The 4090 must come before the 5070 Ti in PCI order (`nvidia-smi -L`): vLLM
+  # numbers the cards that way, whatever order device_ids lists them in.
   vllm-huihui-split:
     image: vllm/vllm-openai:${VLLM_TAG:-v0.23.0}
     container_name: vllm-huihui-split
