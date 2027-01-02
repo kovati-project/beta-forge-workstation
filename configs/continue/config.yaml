@@ -76,6 +76,69 @@ models:
       temperature: 0.01
       stop: ["<|endoftext|>", "<|fim_prefix|>", "<|fim_suffix|>", "<|fim_middle|>", "<|fim_pad|>", "<|file_sep|>", "<|im_end|>"]
 
+  # ── Local RTX 4090 on this client (not the workstation) ──────────────────────────
+  # Huihui Qwen3.8-27B abliterated, 4-bit. Only one of the two servers fits on
+  # the 4090 at a time (see configs/local-4090/compose.yml):
+  #   :8080  llama.cpp  container llama-huihui-4090, GGUF UD-Q4_K_XL, 131k ctx
+  #   :8010  vLLM       service vllm-huihui-split (4090 + 5070 Ti), AWQ int4, 96k ctx
+  - name: Local 4090 Huihui Q4 llama.cpp [Chat/agent]
+    provider: openai
+    model: huihui-qwen3.8-27b-abliterated-q4
+    apiBase: http://127.0.0.1:8080/v1
+    apiKey: EMPTY
+    roles: [chat]
+    capabilities: [tool_use]
+    defaultCompletionOptions:
+      contextLength: 131072
+      maxTokens: 32768
+
+  - name: Local 4090 Huihui Q4 llama.cpp [Edit/apply, no thinking]
+    provider: openai
+    model: huihui-qwen3.8-27b-abliterated-q4
+    apiBase: http://127.0.0.1:8080/v1
+    apiKey: EMPTY
+    roles: [edit, apply]
+    defaultCompletionOptions:
+      contextLength: 131072
+      maxTokens: 8192
+      temperature: 0.7
+      topP: 0.8
+      topK: 20
+    requestOptions:
+      extraBodyProperties:
+        presence_penalty: 1.5
+        chat_template_kwargs:
+          enable_thinking: false
+
+  - name: Local 4090 Huihui AWQ vLLM 4090+5070Ti [Chat/agent]
+    provider: vllm
+    model: huihui-qwen3.8-27b-abliterated-awq
+    apiBase: http://127.0.0.1:8010/v1
+    apiKey: EMPTY
+    roles: [chat]
+    capabilities: [tool_use]
+    defaultCompletionOptions:
+      contextLength: 98304
+      maxTokens: 16384
+
+  - name: Local 4090 Huihui AWQ vLLM 4090+5070Ti [Edit/apply, no thinking]
+    provider: vllm
+    model: huihui-qwen3.8-27b-abliterated-awq
+    apiBase: http://127.0.0.1:8010/v1
+    apiKey: EMPTY
+    roles: [edit, apply]
+    defaultCompletionOptions:
+      contextLength: 98304
+      maxTokens: 8192
+      temperature: 0.7
+      topP: 0.8
+      topK: 20
+    requestOptions:
+      extraBodyProperties:
+        presence_penalty: 1.5
+        chat_template_kwargs:
+          enable_thinking: false
+
   - name: Nomic Embed
     provider: openai
     model: nomic-embed-text
