@@ -1,10 +1,11 @@
 """User-configurable settings API endpoints."""
 
+import contextlib
 import ipaddress
 import logging
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 try:
@@ -13,10 +14,12 @@ except ImportError:
     from ..config import COMPOSE_FILES, CONFIG_SCHEMA, CONFIG_SCHEMA_MAP, SERVICE_PROFILES
 
 from . import access as api_access
+from . import keys as api_keys
 from . import limits
 from . import secrets as secrets_api  # owns ENV_FILE
-from .envfile import (EnvFileError, EnvPendingError, EnvValueError, literal,
-                      reference_line, set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, EnvValueError, control_character,
+                      escapes_control_character, literal, read_back, reference_line,
+                      set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503
 
 logger = logging.getLogger(__name__)
@@ -24,12 +27,23 @@ router = APIRouter()
 
 MASKED = "••••••"
 
+# Said when a value is saved and then read as something else than what was sent.
+# Not the value: it can be a secret.
+NOT_AS_TYPED = ("{key} was saved, but not exactly as typed: quotes or spaces around a value, "
+                "and anything after a closing quote, are not kept.")
+
 # Settings that only take a fixed set of values; anything else is refused with
 # 400 before docker/.env is touched. An empty value (unset: the default) is
 # always accepted.
 ALLOWED_VALUES = {
     api_access.SYSTEM_MODE_SETTING: api_access.SYSTEM_MODES,
 }
+
+# The settings that say which Authentik sign-in is an admin's.
+ADMIN_SIGN_IN_SETTINGS = (api_access.ADMIN_GROUP_SETTING, api_access.TRUSTED_PROXIES_SETTING)
+
+# The settings that say which names and browser origins this service accepts.
+NAME_SETTINGS = (api_access.ALLOWED_HOSTS_SETTING, api_access.ALLOWED_ORIGINS_SETTING)
 
 
 class UpdateConfigRequest(BaseModel):
@@ -115,15 +129,30 @@ VALIDATORS: Dict[str, Callable[[str], Optional[str]]] = {
 }
 
 
-def _write_value(key: str, value: str) -> None:
+def _write_value(key: str, value: str) -> bool:
     """Write a setting so that compose takes it literally (envfile.literal). The
     form is filled with the value as docker/.env has it, so one that refers to a
-    variable and comes back unchanged is left as it is."""
+    variable and comes back unchanged is left as it is. True when what was written
+    is not read as ``value``."""
     env_file = secrets_api.ENV_FILE
     # a 503 before anything is written when the file cannot be read
     if value == read_env_or_503(env_file).get(key) and reference_line(env_file, key):
-        return
+        return False
     set_env_values(env_file, {key: literal(value)})
+    return read_back(value) != value
+
+
+def _refuse_control_characters(key: str, value: str) -> None:
+    """400 for a value with a control character, or one that compose would read
+    with one. The answer names the kind, never the value."""
+    kind = control_character(value)
+    if kind:
+        raise HTTPException(status_code=400,
+                            detail=f"{key}: the value has {kind}. Nothing was saved.")
+    if escapes_control_character(value):
+        raise HTTPException(status_code=400, detail=(
+            f"{key}: between double quotes, a backslash in the value would be read as a control "
+            "character. Nothing was saved. Leave out the quotes."))
 
 
 def _validate_value(key: str, value: str) -> None:
@@ -134,9 +163,74 @@ def _validate_value(key: str, value: str) -> None:
         raise HTTPException(status_code=400, detail=f"{key} {problem}")
 
 
+def _lockout_refusal(has_admin_key: Optional[bool]) -> str:
+    why = ("the API key file cannot be read, so it is not known whether there is an admin "
+           "API key (see the loadout-manager log). Repair the file first"
+           if has_admin_key is None else
+           "there is no admin API key. Create one first (Expose > API Keys, scope Full "
+           "access) and keep it")
+    return (f"Turning sign-in on is refused while no one could get in as admin: {why}, or make "
+            "this change signed in through https://ai.local/loadout/ as a member of "
+            f"'{api_access.admin_group()}'.")
+
+
+def _sign_in_refusal(has_admin_key: Optional[bool]) -> str:
+    why = ("the API key file cannot be read, so it is not known whether there is an admin "
+           "API key (see the loadout-manager log). Repair the file first, or use a value "
+           "with which your sign-in still counts as admin"
+           if has_admin_key is None else
+           "there is no admin API key. Use a value with which your sign-in still counts as "
+           "admin, or create an admin API key first (Expose > API Keys, scope Full access) "
+           "and keep it")
+    return ("The check that an admin can still get in did not pass: with this value your "
+            f"sign-in does not count as admin, and {why}.")
+
+
+def _check_reachable(key: str, value: str, request: Request) -> None:
+    """409 for one of NAME_SETTINGS when this page does not stay reachable with
+    ``value``: the request saving it would not be accepted then."""
+    if key not in NAME_SETTINGS:
+        return
+    refused = api_access.refused_address(request, (key, read_back(value)))
+    if refused is not None:
+        raise HTTPException(status_code=409, detail=(
+            "The check that this page stays reachable did not pass: with this value "
+            f"{refused!r}, used by this request, would not be accepted. Keep it in the value, "
+            "or make this change at https://ai.local/loadout/."))
+
+
+@contextlib.contextmanager
+def _admin_can_get_in(key: str, value: str, request: Request) -> Iterator[None]:
+    """409, with nothing written, when the check that an admin can still get in
+    after saving ``value`` does not pass. It is made for a change that turns
+    sign-in on and, while sign-in is on, for ADMIN_SIGN_IN_SETTINGS. No key is
+    revoked before the block ends."""
+    turns_on = api_access.would_turn_sign_in_on(key, value)
+    checked = turns_on or (key in ADMIN_SIGN_IN_SETTINGS and api_access.auth_enforced())
+    if not checked or api_access.signs_in_as_admin(request, (key, read_back(value))):
+        yield
+        return
+    with api_keys.admin_key_check() as has_admin_key:
+        if not has_admin_key:
+            refusal = _lockout_refusal if turns_on else _sign_in_refusal
+            raise HTTPException(status_code=409, detail=refusal(has_admin_key))
+        yield
+
+
 @router.patch("/config/{key}")
-async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
+async def update_config(key: str, body: UpdateConfigRequest, request: Request) -> Dict:
     """Update a single user-configurable setting and apply it.
+
+    409 for a change that turns sign-in on (LOADOUT_REQUIRE_AUTH, or
+    KOVATI_OS_MODE=appliance) while no admin could get in afterwards. While
+    sign-in is on, LOADOUT_ADMIN_GROUP and LOADOUT_TRUSTED_PROXIES get a check
+    that an admin can still get in before saving (409). LOADOUT_ALLOWED_HOSTS and
+    LOADOUT_ALLOWED_ORIGINS get a check that this page stays reachable before
+    saving (409).
+
+    400 for a value with a control character (a tab excepted). A value that is
+    read back differently (quotes or spaces around it) is saved, and ``note``
+    says so.
 
     The value is written to docker/.env, then every affected service that is
     running is recreated and the outcome awaited. If a recreate fails, or a
@@ -154,10 +248,9 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     if stripped and set(stripped) == {MASKED[0]}:
         raise HTTPException(status_code=400, detail=(
             f"{key}: that is the masked placeholder, not a value. Type the new value."))
+    _refuse_control_characters(key, body.value)
     _validate_value(key, body.value)
 
-    if "\n" in body.value or "\r" in body.value:
-        raise HTTPException(status_code=400, detail="Value must be a single line")
     allowed = ALLOWED_VALUES.get(key)
     if allowed is not None and body.value and body.value not in allowed:
         raise HTTPException(status_code=400,
@@ -170,7 +263,9 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
     # runs; both are refused while this recreates.
     with secrets_api.outside_switch(f"a config update ({key})"):
         try:
-            _write_value(key, body.value)
+            _check_reachable(key, body.value, request)
+            with _admin_can_get_in(key, body.value, request):
+                note = NOT_AS_TYPED.format(key=key) if _write_value(key, body.value) else None
         except EnvPendingError:
             raise
         except EnvFileError as e:          # names keys and lines only, never a value
@@ -191,6 +286,10 @@ async def update_config(key: str, body: UpdateConfigRequest) -> Dict:
         raise HTTPException(status_code=502, detail=(
             f"{key} was saved to docker/.env but not applied: "
             + "; ".join(f"{s['service']}: {s.get('detail') or 'error'}" for s in failed)
-            + (f". Applied to: {', '.join(applied)}" if applied else "")))
+            + (f". Applied to: {', '.join(applied)}" if applied else "")
+            + (f". {note}" if note else "")))
 
-    return {"status": "updated", "key": key, "affects": affects, "services": services}
+    result = {"status": "updated", "key": key, "affects": affects, "services": services}
+    if note:
+        result["note"] = note
+    return result

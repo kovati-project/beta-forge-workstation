@@ -40,6 +40,12 @@ test('statusDetail is the backend reason for a degraded service only', () => {
   assert.equal(statusDetail(null), null);
 });
 
+test('a training job that has ended says how', () => {
+  assert.equal(statusDetail({ status: 'stopped', status_detail: 'finished' }), 'finished');
+  assert.equal(statusDetail({ status: 'error', status_detail: 'failed (out of memory)' }), 'failed (out of memory)');
+  assert.equal(statusDetail({ status: 'stopped', status_detail: null }), null);
+});
+
 test('a crash loop is an error with a reason', () => {
   const why = 'restarted 7 times, last exit code 1';
   assert.equal(statusColor('crash_loop'), 'red');

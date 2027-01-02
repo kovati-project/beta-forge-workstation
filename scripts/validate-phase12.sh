@@ -10,17 +10,39 @@ Usage: bash scripts/validate-phase12.sh [-h|--help]
 
 Checks Phase 12: Piper, Whisper and their directories. Sends test requests to
 both (which loads their models); the test audio goes to a temporary folder that
-is removed at the end. Run it from the repository root. Exit status: 1 if a
-check failed.
+is removed at the end.
+
+Piper is always checked: speech that fails or is not WAV audio fails the check.
+Whisper is checked when the active loadout has it, and skipped when it does not.
+When the Loadout Manager does not say (no answer, no loadout active), it is
+checked while its container runs. During a loadout switch the check fails: run
+it again.
+
+A speech request may take 2 minutes and a transcription 10 (the first one loads
+the model). After a transcription that did not answer, no other is sent.
+
+Exit status: 0 no check failed (warnings and skipped checks do not fail), 1 a
+check failed, 2 a bad argument.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_running (exact name)
+source "$REPO_ROOT/scripts/lib/loadout-state.sh"  # container_running, loadout_read_scope
 # shellcheck source=lib/env-file.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/env-file.sh"       # env_file_value
+source "$REPO_ROOT/scripts/lib/env-file.sh"       # env_file_value
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
+# The compose and config files below are the repo's, wherever this is run from.
+repo_cd "$REPO_ROOT"
 
 # A folder of its own: a fixed name in /tmp may be another user's file, which can't be
 # written, and the test would then blame Piper.
@@ -47,20 +69,103 @@ check_warn() {
     echo "⊘ $1"
 }
 
+# request <body file> <seconds> <curl argument>...: 0 on HTTP 200. Else SEEN says
+# what came instead (never the body), and CURL_RC is curl's exit status.
+request() {
+    local out=$1 limit=$2 code
+    shift 2
+    CURL_RC=0
+    code=$(curl -s --max-time "$limit" -o "$out" -w '%{http_code}' "$@" 2>/dev/null) || CURL_RC=$?
+    case "$CURL_RC" in
+        0) [[ "$code" != 200 ]] || return 0
+           SEEN="HTTP $code" ;;
+        7) SEEN="no connection" ;;
+        28) SEEN="no answer in $limit s" ;;
+        *) SEEN="no complete answer (curl exit $CURL_RC)" ;;
+    esac
+    return 1
+}
+
+# healthy <url> [<regex>]: 0 on HTTP 200 with a body that matches, else SEEN.
+healthy() {
+    request "$AUDIO/health" 10 "$1" || return 1
+    if [[ ! -s "$AUDIO/health" ]]; then
+        SEEN="an empty answer"
+    elif [[ -n "${2:-}" ]] && ! grep -Eq "$2" "$AUDIO/health"; then
+        SEEN="HTTP 200, but not as this service answers"
+    else
+        return 0
+    fi
+    return 1
+}
+
+# speech <WAV file> <request JSON>: 0 when the answer is audio, else SEEN.
+# No voice is named: Piper then uses the one it was started with (PIPER_VOICE).
+speech() {
+    request "$1" 120 -X POST http://localhost:5000/v1/audio/speech \
+        -H "Content-Type: application/json" -d "$2" || return 1
+    # piper-openai answers WAV for every format but pcm: RIFF....WAVE, a header of 44 bytes
+    if [[ ! -s "$1" ]]; then
+        SEEN="an empty answer"
+    elif [[ "$(od -An -tx1 -N12 "$1" | tr -d ' \n')" != 52494646????????57415645 ]]; then
+        SEEN="HTTP 200, but not WAV audio"
+    elif (( $(wc -c < "$1") <= 44 )); then
+        SEEN="a WAV file with no audio in it"
+    else
+        return 0
+    fi
+    return 1
+}
+
+# transcribe <WAV file> <body file>: 0 on HTTP 200 with a body, else SEEN.
+transcribe() {
+    request "$2" 600 -F "file=@$1" -F "model=whisper-1" \
+        http://localhost:9099/v1/audio/transcriptions || return 1
+    [[ -s "$2" ]] || { SEEN="an empty answer"; return 1; }
+}
+
 # ========== AUTOMATED CHECKS ==========
 echo "Automated checks:"
 echo ""
 
-# 1. Whisper container running
-if container_running whisper; then
+docker_ask || check_fail "$DOCKER_WHY"
+compose_ask || check_fail "$COMPOSE_WHY"
+need_tools curl python3 || check_fail "$TOOLS_WHY"
+
+# 1. Whisper container running. It is a loadout member (#250), so the active loadout
+# says whether it should be; when that is not known, one that runs is checked.
+LOADOUT_RC=0
+loadout_read_scope || LOADOUT_RC=$?
+CHECK_WHISPER=0                               # send it requests
+WHISPER_SKIPPED="Whisper is not running"      # else why not
+if (( LOADOUT_RC == 2 )); then
+    check_fail "Whisper not checked: a loadout switch is in progress, run this again"
+    WHISPER_SKIPPED="a loadout switch is in progress"
+elif (( LOADOUT_RC == 0 )) && ! loadout_expects whisper; then
+    check_warn "Whisper not checked: not expected by the active loadout '$LOADOUT_PROFILE'"
+    WHISPER_SKIPPED="Whisper is not part of the active loadout"
+elif (( DOCKER_ANSWERS )) && container_running whisper; then
     check_pass "Whisper container running"
+    CHECK_WHISPER=1
+elif (( LOADOUT_RC == 1 && DOCKER_ANSWERS )); then
+    check_warn "Whisper container not running, not checked: $LOADOUT_WHY"
+elif (( LOADOUT_RC == 1 )); then
+    check_warn "Whisper container not checked: cannot query docker, and $LOADOUT_WHY"
+    WHISPER_SKIPPED="Whisper was not checked"
+elif (( ! DOCKER_ANSWERS )); then
+    check_fail "Whisper container not checked: cannot query docker (check: docker ps)"
+    CHECK_WHISPER=1                           # its API can still say
+elif container_exists whisper; then
+    check_fail "Whisper container stopped, but the active loadout '$LOADOUT_PROFILE' includes it (check: docker logs whisper)"
 else
-    check_warn "Whisper container not running (it only runs in loadouts that include it; activate inference-4gpu or a huihui loadout)"
+    check_fail "Whisper container missing, but the active loadout '$LOADOUT_PROFILE' includes it (start it on the Tools page of the UI)"
 fi
 
 # 2. Piper (Wyoming) and its OpenAI-compatible HTTP adapter running
 for c in piper piper-openai; do
-    if container_running "$c"; then
+    if (( ! DOCKER_ANSWERS )); then
+        check_fail "$c container not checked: cannot query docker"
+    elif container_running "$c"; then
         check_pass "$c container running"
     else
         check_fail "$c container not running"
@@ -68,21 +173,39 @@ for c in piper piper-openai; do
 done
 
 # 3. Whisper API responding
-if curl -sf --max-time 10 http://localhost:9099/health > /dev/null 2>&1; then
-    check_pass "Whisper API responding on :9099"
-else
-    check_warn "Whisper API not responding on :9099 (only runs while the active loadout includes whisper)"
+WHISPER_UP=0
+# without curl nothing can be asked: no "no response" for the round trip below
+if (( CHECK_WHISPER )) && lacks_tool "Whisper API on :9099" curl; then
+    CHECK_WHISPER=0
+    WHISPER_SKIPPED=$NO_TOOL
+fi
+if (( CHECK_WHISPER )); then
+    if healthy http://localhost:9099/health; then
+        check_pass "Whisper API responding on :9099"
+        WHISPER_UP=1
+    else
+        health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' whisper 2>/dev/null) || health=""
+        case "$health" in
+            starting) SEEN="$SEEN (the container is still starting: run this again)" ;;
+            unhealthy) SEEN="$SEEN (the container is unhealthy)" ;;
+        esac
+        check_fail "Whisper API not responding on :9099: $SEEN - check: docker logs whisper"
+    fi
 fi
 
 # 4. Piper API responding (piper-openai /health is 200 only if Wyoming answers)
-if curl -sf --max-time 10 http://localhost:5000/health > /dev/null 2>&1; then
+if lacks_tool "Piper API on :5000" curl; then
+    :
+elif healthy http://localhost:5000/health '"status": ?"ok"'; then
     check_pass "Piper API responding on :5000"
 else
-    check_fail "Piper API not responding on :5000"
+    check_fail "Piper API not responding on :5000: $SEEN (check: docker logs piper-openai)"
 fi
 
 # 5. Docker compose file valid
-if docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
+if (( ! COMPOSE_ANSWERS )); then
+    check_fail "docker/compose.voice.yml not checked: docker compose does not answer"
+elif docker compose -f docker/compose.voice.yml config > /dev/null 2>&1; then
     check_pass "docker/compose.voice.yml is valid"
 else
     check_fail "docker/compose.voice.yml syntax error"
@@ -115,9 +238,13 @@ else
 fi
 
 # 9. Test Whisper API with a tone
-echo ""
-echo "Testing Whisper transcription..."
-if python3 -c "
+STT_TIMED_OUT=0
+if (( WHISPER_UP )); then
+    echo ""
+    echo "Testing Whisper transcription (the first request loads the model: up to 10 minutes)..."
+    if lacks_tool "Whisper transcription" python3; then
+        :
+    elif python3 -c "
 import sys, wave, struct, math
 # Generate 1 second of 440Hz sine wave
 with wave.open(sys.argv[1], 'w') as f:
@@ -127,49 +254,58 @@ with wave.open(sys.argv[1], 'w') as f:
     for i in range(16000):
         f.writeframes(struct.pack('<h', int(32767 * 0.3 * math.sin(2*math.pi*440*i/16000))))
 " "$AUDIO/tone.wav" 2>/dev/null; then
-    # Try transcription
-    if curl -sf -m 600 -F "file=@$AUDIO/tone.wav" -F "model=whisper-1" \
-        http://localhost:9099/v1/audio/transcriptions > /dev/null 2>&1; then
-        check_pass "Whisper transcription API working"
+        # Try transcription
+        if transcribe "$AUDIO/tone.wav" "$AUDIO/tone.json"; then
+            check_pass "Whisper transcription API working"
+        else
+            (( CURL_RC != 28 )) || STT_TIMED_OUT=1
+            check_fail "Whisper transcription failed: $SEEN (check: docker logs whisper)"
+        fi
     else
-        check_warn "Whisper transcription test inconclusive"
+        check_warn "Could not generate test audio"
     fi
-else
-    check_warn "Could not generate test audio"
 fi
 
 # 10. Test Piper TTS with a request
 echo ""
-echo "Testing Piper TTS..."
-# No voice named: Piper then uses the one it was started with (PIPER_VOICE).
-if curl -sf -m 120 -X POST http://localhost:5000/v1/audio/speech \
-    -H "Content-Type: application/json" \
-    -d '{"model":"piper","input":"Test"}' \
-    -o "$AUDIO/tts.wav" 2>/dev/null && [ -s "$AUDIO/tts.wav" ]; then
+echo "Testing Piper TTS (up to 2 minutes)..."
+if lacks_tool "Piper TTS" curl; then
+    :
+elif speech "$AUDIO/tts.wav" '{"model":"piper","input":"Test"}'; then
     check_pass "Piper TTS API working"
 else
-    check_warn "Piper TTS test inconclusive"
+    check_fail "Piper TTS request failed: $SEEN (check: docker logs piper-openai, docker logs piper)"
 fi
 
 # 11. Round trip: Piper speech -> Whisper text (uses the configured model)
 echo ""
 echo "Testing TTS -> STT round trip..."
-if ! container_running whisper; then
-    check_warn "Round trip skipped (Whisper is not running)"
-elif curl -sf -m 120 -X POST http://localhost:5000/v1/audio/speech \
-    -H "Content-Type: application/json" \
-    -d '{"model":"piper","input":"The quick brown fox jumps over the lazy dog.","response_format":"wav"}' \
-    -o "$AUDIO/roundtrip.wav" 2>/dev/null; then
-    RT=$(curl -sf -m 600 -F "file=@$AUDIO/roundtrip.wav" -F "model=whisper-1" \
-        http://localhost:9099/v1/audio/transcriptions 2>/dev/null) || RT=""   # set -e: reported below
-    if echo "$RT" | grep -qi "quick brown fox"; then
-        check_pass "Round trip transcribed: $RT"
-    else
-        check_fail "Round trip mismatch: ${RT:-no response}"
-    fi
-    echo "    loaded whisper model(s): $(curl -s --max-time 10 http://localhost:9099/api/ps || echo "no answer")"
+if (( ! CHECK_WHISPER )); then
+    check_warn "Round trip skipped ($WHISPER_SKIPPED)"
+elif (( ! WHISPER_UP )); then
+    check_fail "Round trip mismatch: no response (Whisper does not answer on :9099)"
+elif (( STT_TIMED_OUT )); then
+    check_warn "Round trip skipped (the first transcription did not answer in 600 s)"
 else
-    check_warn "Round trip skipped (TTS failed)"
+    echo "Waiting for the speech (up to 2 minutes), then for its transcription (up to 10)..."
+    if ! speech "$AUDIO/roundtrip.wav" \
+            '{"model":"piper","input":"The quick brown fox jumps over the lazy dog.","response_format":"wav"}'; then
+        check_fail "Round trip not run: Piper returned no speech: $SEEN (check: docker logs piper-openai)"
+    else
+        if ! transcribe "$AUDIO/roundtrip.wav" "$AUDIO/roundtrip.json"; then
+            check_fail "Round trip mismatch: no response ($SEEN) - check: docker logs whisper"
+        elif RT=$(cat "$AUDIO/roundtrip.json"); grep -qi "quick brown fox" <<< "$RT"; then
+            check_pass "Round trip transcribed: $RT"
+        else
+            heard=$(_json_string text <<< "$RT")      # not the body itself: it may be a web page
+            if [[ -n "$heard" ]]; then
+                check_fail "Round trip mismatch: heard '${heard:0:120}'"
+            else
+                check_fail "Round trip mismatch: the answer has no transcript (check: docker logs whisper)"
+            fi
+        fi
+        echo "    loaded whisper model(s): $(curl -s --max-time 10 http://localhost:9099/api/ps || echo "no answer")"
+    fi
 fi
 
 echo ""

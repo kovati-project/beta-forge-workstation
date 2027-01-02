@@ -101,6 +101,14 @@
   background: var(--amber-a10);
 }
 
+/* Under a refused save: load the loadout as it is now. */
+.le-reload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .le-actions {
   display: flex;
   justify-content: flex-end;

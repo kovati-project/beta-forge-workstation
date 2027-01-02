@@ -68,24 +68,36 @@ loadout_expects() {
     grep -Eq "^loadout_service_expected\{.*service=\"$1\"" <<< "$LOADOUT_METRICS"
 }
 
-# loadout_check_other_vllm <service the caller checks itself>...: one `check` of the
-# caller for every other vllm-* service the active loadout should be running, passed
-# only while its container runs and is healthy (they all have a compose healthcheck).
-# Needs lib/wait-helpers.sh.
+# loadout_check_vllm_health <service>: one `check` of the caller, passed only while the
+# service's container runs and is healthy (the vllm-* services all have a compose
+# healthcheck). Needs lib/wait-helpers.sh. With DOCKER_ANSWERS=0 (the validators set
+# it, lib/validate-docker.sh) the state is not known, which is no "missing".
+loadout_check_vllm_health() {
+    local state
+    if [[ "${DOCKER_ANSWERS:-1}" == 0 ]]; then
+        check "$1 container healthy: not checked, cannot query docker" false
+        return
+    fi
+    if container_running "$1"; then
+        state=$(wait_for_healthy 0 "$1") || true    # 0: one look, no waiting
+    elif container_exists "$1"; then
+        state="stopped"
+    else
+        state="missing"
+    fi
+    check "$1 container healthy (state: $state)" "[[ '$state' == healthy ]]"
+}
+
+# loadout_check_other_vllm <service the caller checks itself>...:
+# loadout_check_vllm_health for every other vllm-* service the active loadout should
+# be running.
 loadout_check_other_vllm() {
-    local services service state
+    local services service
     services=$(sed -n 's/^loadout_service_expected{.*service="\(vllm-[^"]*\)".*/\1/p' <<< "$LOADOUT_METRICS")
     [[ -n "$services" ]] || echo -e "${YELLOW:-}—${NC:-} the active loadout '$LOADOUT_PROFILE' has no vllm service"
     for service in $services; do
         [[ " $* " != *" $service "* ]] || continue
-        if container_running "$service"; then
-            state=$(wait_for_healthy 0 "$service") || true    # 0: one look, no waiting
-        elif container_exists "$service"; then
-            state="stopped"
-        else
-            state="missing"
-        fi
-        check "$service container healthy (state: $state)" "[[ '$state' == healthy ]]"
+        loadout_check_vllm_health "$service"
     done
 }
 
@@ -96,6 +108,7 @@ loadout_read_scope() {
     local rc=0
     LOADOUT_PROFILE=""
     LOADOUT_WHY="the Loadout Manager did not answer"
+    command -v curl > /dev/null || { LOADOUT_WHY="curl is not installed"; return 1; }
     loadout_read_metrics || rc=$?
     (( rc == 0 )) || return "$rc"
     LOADOUT_PROFILE=$(sed -n 's/^loadout_active_profile_info{profile="\([^"]*\)"}.*/\1/p' <<< "$LOADOUT_METRICS")
@@ -319,27 +332,30 @@ compose_config_drifted() {
 # _loadout_curl <max-time> <curl argument>...: curl's exit status. LOADOUT_API_KEY,
 # when set, goes as "Authorization: Bearer" in a curl config read from stdin (-K -):
 # printf is a builtin, so the key is never in any process's argv (`ps`). Inside
-# the quoted config value, backslash and double quote are escaped.
+# the quoted config value, backslash and double quote are escaped. Not through a proxy:
+# the manager is on this machine.
 _loadout_curl() {
     local max_time="$1" key
     shift
     if [[ -z "${LOADOUT_API_KEY:-}" ]]; then
-        curl --max-time "$max_time" "$@"
+        curl --max-time "$max_time" --noproxy '*' "$@"
         return
     fi
     key=${LOADOUT_API_KEY//\\/\\\\}
     key=${key//\"/\\\"}
     printf 'header = "Authorization: Bearer %s"\n' "$key" \
-        | curl --max-time "$max_time" -K - "$@"
+        | curl --max-time "$max_time" --noproxy '*' -K - "$@"
 }
 
 # _loadout_warn_if_refused: after a GET /status that curl -f failed (exit 22), say
-# so when it was for want of a key the manager takes (401, 403).
+# so when it was for want of a key the manager takes (401, 403), or because it
+# cannot check access at the moment (503).
 _loadout_warn_if_refused() {
     local code why="no LOADOUT_API_KEY in the environment or docker/.env"
     code=$(_loadout_curl 5 -s -o /dev/null -w '%{http_code}' "$LOADOUT_API/status" 2>/dev/null) || return 0
-    [[ "$code" == 401 || "$code" == 403 ]] || return 0
+    [[ "$code" == 401 || "$code" == 403 || "$code" == 503 ]] || return 0
     [[ -z "${LOADOUT_API_KEY:-}" ]] || why="it does not accept LOADOUT_API_KEY"
+    [[ "$code" != 503 ]] || why="it cannot check access right now, see its log"
     echo "  WARNING: the Loadout Manager refuses GET /status (HTTP $code; $why): a running loadout switch or other work of the manager cannot be seen, so it is not waited for." >&2
 }
 

@@ -1,0 +1,52 @@
+name: authentik
+
+# The blueprints and scripts/authentik-tiles.sh on a real Authentik, the version
+# docker/compose.auth.yml pins (#1149), with who may open which app (#1153).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "configs/authentik/**"
+      - "docker/compose.auth.yml"
+      - "scripts/authentik-tiles.sh"
+      - "scripts/lib/env-file.sh"
+      - "scripts/lib/optional-services.sh"
+      - "scripts/tests/start-authentik.sh"
+      - "scripts/tests/check_authentik_tiles.py"
+      - ".github/workflows/authentik.yml"
+  pull_request:
+    paths:
+      - "configs/authentik/**"
+      - "docker/compose.auth.yml"
+      - "scripts/authentik-tiles.sh"
+      - "scripts/lib/env-file.sh"
+      - "scripts/lib/optional-services.sh"
+      - "scripts/tests/start-authentik.sh"
+      - "scripts/tests/check_authentik_tiles.py"
+      - ".github/workflows/authentik.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tiles:
+    name: authentik (tiles on a real instance)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: start Authentik, PostgreSQL and Redis
+        timeout-minutes: 20
+        run: bash scripts/tests/start-authentik.sh
+      - name: tiles and who may open which app
+        timeout-minutes: 25
+        run: /usr/bin/python3 scripts/tests/check_authentik_tiles.py
+      - name: logs on failure
+        if: failure()
+        run: |
+          docker compose -f docker/compose.auth.yml ps -a || true
+          docker compose -f docker/compose.auth.yml logs --no-color --tail 300 || true

@@ -68,12 +68,16 @@ check "commented export is still missing"  'grep -qx "  MCPB" <<<"$out"'
 check "exportKEY is another key"           'grep -qx "  OPTIONAL_KEY" <<<"$out"'
 
 # Apps without an owner and an open API are listed (#579), without changing the exit status.
-check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 4 ]'
+check "owners: nothing runs, all skipped" '[ "$(grep -c "^  skipped .*: not running" <<<"$out")" = 5 ]'
 cp "$TMP/bin/docker" "$TMP/docker.keep"
-printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\nexit 0\n' > "$TMP/bin/docker"
+printf '#!/bin/sh\n[ "$1" = version ] && echo 28.0.1\n[ "$1" = compose ] && echo "{}"\n[ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = "{{.State.Running}}" ] && echo true\n[ "$4 $5" = "authentik-postgres psql" ] && exec python3 -I -B "$AK_STUB" "$@"\nexit 0\n' > "$TMP/bin/docker"
+export AK_STUB="$REPO/scripts/tests/fixtures/authentik_db.py" STUB_AK_CASE=open
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/sh
 for u; do :; done
+case "$u" in
+  *flows/executor*|*:9080/setup*|*:9080/if/*) echo "$u" >> "$STUB_AK_ASKED" ;;
+esac
 case "$u" in
   */schedule)      printf 200 ;;
   */rest/settings) printf '{"showSetupOnFirstLoad":true}\n200' ;;
@@ -82,16 +86,29 @@ case "$u" in
 esac
 EOF
 chmod +x "$TMP/bin/curl"
+export STUB_AK_ASKED="$TMP/ak-asked"
+# the containers run: the roles need a password, or they count as not tested
+printf 'LANGFUSE_DB_PASSWORD=fake-pw\nDIFY_DB_PASSWORD=fake-pw\n' >> "$TMP/repo/docker/.env"
 run
 check "owners: exit status unchanged"  '[ "$rc" = 0 ]'
 check "owners: unclaimed app is OPEN"  'grep -q "^  OPEN  *n8n: has no owner" <<<"$out"'
+check "owners: Authentik without an owner is OPEN" \
+    'grep -q "^  OPEN  *Authentik: has no owner account yet: create it at http://[^ ]*:9080/if/flow/initial-setup/$" <<<"$out"'
 check "owners: open API is OPEN"       'grep -q "^  OPEN  *Loadout Manager API: answers without a key" <<<"$out"'
 check "owners: claimed app is ok"      'grep -q "^  ok  *Open WebUI: has an owner" <<<"$out"'
 check "owners: 503 is unknown"         'grep -q "^  unknown  *Dify: cannot tell.*HTTP 503" <<<"$out"'
 check "owners: names the runbook"      'grep -q "fix: docs/troubleshooting-runbook.md" <<<"$out"'
+export STUB_AK_CASE=owned
+run
+check "owners: Authentik with an owner is ok" '[ "$rc" = 0 ] && grep -q "^  ok  *Authentik: has an owner account$" <<<"$out"'
+export STUB_AK_CASE=member
+run
+check "owners: Authentik with no clear answer is unknown" '[ "$rc" = 0 ] && grep -q "^  unknown  *Authentik: cannot tell" <<<"$out"'
+check "owners: no request to Authentik's setup pages" '[ ! -s "$STUB_AK_ASKED" ]'
 printf '#!/bin/sh\ncase "$*" in *schedule) ;; *) echo ;; esac\nprintf 000\nexit 7\n' > "$TMP/bin/curl"
 run
-check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ]'
+check "owners: unreachable apps do not end the list" '[ "$rc" = 0 ] && [ "$(grep -c "^  unknown .*: cannot tell.*HTTP 000" <<<"$out")" = 4 ] && grep -q "^  unknown  *Authentik: cannot tell" <<<"$out"'
+unset AK_STUB STUB_AK_CASE STUB_AK_ASKED
 mv "$TMP/docker.keep" "$TMP/bin/docker"; guard curl
 
 # A value that is not valid UTF-8 does not end up in the key's name under a UTF-8 locale.
@@ -271,6 +288,9 @@ case "\$*" in
     esac ;;
   "ps -a --format"*)
     for c in \$STUB_PS; do echo "\${c}|$TMP/repo/docker|h|running"; done ;;
+  inspect*Mounts*)
+    [ -z "\${STUB_MOUNTS_FAIL:-}" ] || exit 1
+    [ -z "\${STUB_MOUNTS:-}" ] || echo "\$STUB_MOUNTS /in/it" ;;
 esac
 exit 0
 STUB
@@ -306,6 +326,18 @@ check "our default name: exit 1"   '[ "$rc" = 1 ]'
 check "our default name: MISMATCH" 'grep -qE "^MISMATCH +ai-storage-redis-1 .*compose.auth.yml declares project .ai-auth-stack.; remove this container" <<<"$out"'
 ps_run "shop-mail-1|shop|mail"
 check "a service of no file: as before" 'grep -qE "^NOT-IN-REPO +shop-mail-1 .*no compose file defines .mail." <<<"$out"'
+
+# A volume that the new container would not use is said with the MISMATCH.
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
+{
+STUB_MOUNTS=docker_postgres-data ps_run "postgres|docker|postgres"
+check "old volume: named in the note" 'grep -qE "^MISMATCH +postgres .*a new one would not use the data in docker_postgres-data: back up first: sudo bash scripts/backup.sh" <<<"$out"'
+STUB_MOUNTS=ai-storage_postgres-data ps_run "postgres|docker|postgres"
+check "the volume the new one uses: not said" 'grep -qE "^MISMATCH +postgres " <<<"$out" && ! grep -qE "would not use|cannot be read" <<<"$out"'
+STUB_MOUNTS_FAIL=1 ps_run "postgres|docker|postgres"
+check "mounts unreadable: said" 'grep -qE "^MISMATCH +postgres .*its volumes cannot be read" <<<"$out"'
+}
 
 # mcp-fetch and mcp-browser need the isolated gateway mode of Docker 28 (#68).
 for v in 28.0.0 29.1.3-ce; do
@@ -403,6 +435,62 @@ check "a later inspect hangs: one inspect, not one per check" '[ "$(grep -c "^in
 took psfail
 check "docker ps fails at once: the report goes on" '[ "$rc" = 1 ] && grep -q "^NOT-CHECKED: cannot list containers" <<<"$out" && grep -q "^Owner accounts" <<<"$out"'
 mv "$TMP/docker.keep" "$TMP/bin/docker"
+
+# A container made from another folder, and one whose image differs. It was made
+# with hash made-hash; STUB_HERE is what the checkout's docker/ gives.
+cat > "$TMP/bin/docker" <<STUB
+#!/bin/sh
+[ "\$1" != version ] || { echo 28.0.1; exit 0; }
+[ "\$1 \$2" != "image inspect" ] || { [ -n "\$STUB_REF_ID" ] || exit 1; echo "\$STUB_REF_ID"; exit 0; }
+[ "\$1 \$2 \$3" != "inspect --format {{.Image}}" ] || { echo sha256:run; exit 0; }
+for a; do last=\$a; case "\$a" in */compose.*.yml) file=\${a##*/} ;; esac; done
+case "\$*" in
+  *"config --services"*) case "\$file" in compose.training.yml) echo label-studio ;; compose.inference.yml) echo vllm-embed ;; esac ;;
+  *"config --format json"*) case "\$file" in
+      compose.training.yml) echo '{"name":"ai-training","services":{"label-studio":{"container_name":"label-studio","image":"studio:1"}}}' ;;
+      compose.inference.yml) echo '{"name":"ai-inference","services":{"vllm-embed":{"container_name":"vllm-embed","image":"vllm:1"}}}' ;;
+      *) echo '{}' ;;
+    esac ;;
+  *"--project-directory $TMP/repo/docker -f "*"config --hash"*) [ -n "\$STUB_HERE" ] || exit 1; echo "\$last \$STUB_HERE" ;;
+  *"config --hash"*) echo "\$last made-hash" ;;
+  "ps -a --format"*) echo "\$STUB_SVC|\$STUB_PROJECT|\$STUB_SVC|\$STUB_WD|made-hash|running" ;;
+esac
+exit 0
+STUB
+mkdir -p "$TMP/elsewhere"
+printf 'ZED=1\nMCP_A=1\nMCPB=\nOPTIONAL_KEY=\n' > "$TMP/repo/docker/.env"
+# made SVC PROJECT [VAR=val...]: one run with --all; by default nothing differs
+made() {
+    local svc=$1 project=$2; shift 2
+    out="$(env -u LC_ALL -u DISABLED_SERVICES PATH="$TMP/bin" STUB_SVC="$svc" STUB_PROJECT="$project" \
+           STUB_WD="$TMP/repo/docker" STUB_HERE=made-hash STUB_REF_ID=sha256:run "$@" \
+           bash "$TMP/repo/scripts/predeploy-check.sh" --all 2>&1)"; rc=$?
+}
+row() { grep -qE "^$1 +$2 " <<<"$out"; }
+# The checks are strings that check() evals.
+# shellcheck disable=SC2016
+{
+made label-studio ai-training
+check "same folder, same image: unchanged"  '[ "$rc" = 0 ] && row unchanged label-studio && ! grep -qE "^(IMAGE|RECREATE) " <<<"$out"'
+made label-studio ai-training STUB_WD="$TMP/elsewhere" STUB_HERE=other-hash
+check "another folder, other hash here: RECREATE, says why" \
+    'row RECREATE label-studio && grep -qF "made from another folder ($TMP/elsewhere), would be recreated from $TMP/repo/docker" <<<"$out"'
+check "another folder: not called unchanged" '! row unchanged label-studio && [ "$rc" = 0 ]'
+made label-studio ai-training STUB_WD="$TMP/elsewhere"
+check "another folder, same hash here: unchanged" 'row unchanged label-studio && ! grep -q "another folder" <<<"$out"'
+made label-studio ai-training STUB_WD="$TMP/elsewhere" STUB_HERE=
+check "no hash from this checkout: NOT-CHECKED, exit 1" '[ "$rc" = 1 ] && row NOT-CHECKED label-studio'
+made vllm-embed ai-inference STUB_WD="$TMP/elsewhere" STUB_HERE=other-hash
+check "vLLM made from another folder: exit 1" '[ "$rc" = 1 ] && grep -qE "^RECREATE +vllm-embed .*another folder.*vLLM would restart" <<<"$out"'
+made label-studio ai-training STUB_REF_ID=sha256:new
+check "image differs: IMAGE, not unchanged" \
+    '[ "$rc" = 0 ] && row IMAGE label-studio && grep -qF "image differs: not the one studio:1 names on this host" <<<"$out" && ! row unchanged label-studio'
+made vllm-embed ai-inference STUB_REF_ID=sha256:new
+check "vLLM image differs: exit 1" '[ "$rc" = 1 ] && grep -qE "^IMAGE +vllm-embed .*image differs.*vLLM would restart" <<<"$out"'
+made vllm-embed ai-inference STUB_REF_ID=
+check "image not on this host: said, not claimed, exit 0" \
+    '[ "$rc" = 0 ] && grep -qE "^IMAGE +vllm-embed .*image not compared" <<<"$out" && ! grep -qE "image differs|would restart" <<<"$out"'
+}
 
 out="$(PATH="$TMP/bin" bash "$TMP/repo/scripts/predeploy-check.sh" --help 2>&1)"
 check "--help: the whole header" 'grep -q "also list unchanged containers" <<<"$out" && ! grep -q "set -euo" <<<"$out"'

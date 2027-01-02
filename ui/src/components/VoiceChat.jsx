@@ -5,7 +5,7 @@
 import { useState, useEffect, useId, useRef } from 'react';
 import { usePoll } from '../hooks/usePoll';
 import { voiceAPI } from '../utils/voiceAPI';
-import { micErrorText, sttState, voiceProblems } from '../utils/voiceStatus';
+import { micErrorText, sttState, voiceFailure, voiceProblems } from '../utils/voiceStatus';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import './VoiceChat.css';
@@ -68,7 +68,7 @@ export function VoiceChat() {
   // The voice services' status, now and then every VOICE_STATUS_POLL_MS (the
   // shared poll loop stops when the page is left). Piper lists the voices once, and
   // again after it was not ready: it may have come back with others.
-  usePoll(async ({ active, signal }) => {
+  const readStatus = usePoll(async ({ active, signal }) => {
     let voiceStatus;
     try {
       voiceStatus = await voiceAPI.getStatus({ signal });
@@ -143,7 +143,11 @@ export function VoiceChat() {
       try {
         result = await voiceAPI.transcribeAudio(audioBlob);
       } catch (err) {
-        if (mountedRef.current) setError(`Transcription failed: ${err.message}`);
+        if (!mountedRef.current) return;
+        setError(voiceFailure('Transcription failed', err));
+        // A GPU or model fault marks Whisper as not ready: read the status now,
+        // so that this page says so as Tools does, not one poll later.
+        readStatus();
         return;
       }
       if (!mountedRef.current) return;
@@ -182,7 +186,7 @@ export function VoiceChat() {
         speaking.playback = voiceAPI.playAudio(audioBlob);
         await speaking.playback.done;
       } catch (err) {
-        if (current()) setError(`Text-to-speech failed: ${err.message}`);
+        if (current()) setError(voiceFailure('Text-to-speech failed', err));
       } finally {
         if (current()) {
           speakingRef.current = null;

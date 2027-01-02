@@ -42,6 +42,112 @@ journalctl -u ai-workstation -n 100 --no-pager   # the start at boot
 | `file not found` | Compose file missing | Check `docker/` directory exists |
 | `port already in use` | Service already running or port conflict | Find the holder: `docker ps --filter publish=<port>`, else `sudo ss -ltnp`; stop that one (`docker stop <name>`) |
 | `image not found` | Image pull failed (network) | `docker pull <image>` manually; MinIO, the MCP servers and Loadout Manager are built here: `docker compose -f docker/compose.<stack>.yml build <service>` |
+| `docker/.env is incomplete` (or `is missing`) | The file lacks settings that a database on this machine needs | [below](#start-allsh-says-dockerenv-is-incomplete) |
+
+### `start-all.sh` says `docker/.env` is incomplete
+
+**Symptom:** `ERROR: …/docker/.env is incomplete. It has no value for:` and the names of settings.
+No stack is started and nothing is written; at boot, `ai-workstation.service` fails.
+
+**Cause:** a database that is already on this machine needs these settings and the file gives
+them no value: it was emptied or cut short, or lines were removed. `start-all.sh` looks for these
+before anything else:
+
+| Setting | Needed when there is |
+|---|---|
+| `POSTGRES_ADMIN_PASSWORD`, `LANGFUSE_DB_PASSWORD` (the latter not with `langfuse` in `DISABLED_SERVICES`) | the `postgres` container or the `ai-storage_postgres-data` volume |
+| `AUTHENTIK_PG_PASSWORD`, `AUTHENTIK_SECRET_KEY` | the `authentik-postgres` container, or a database in `/data/authentik/postgres` |
+| `DIFY_DB_PASSWORD` | the `dify-db` container or the `ai-agentic_dify-db-data` volume, with or without `DIFY_AT_BOOT` |
+
+It asks Docker only when one of them has no value, and stops too if Docker cannot say what is
+there. It checks that these have a value, not that the value is right, and no other setting.
+
+A Dify you no longer use: put any value on its `DIFY_DB_PASSWORD` line, or remove its container
+and volume (removing the volume deletes its data).
+
+**Fix:** put the file back from a copy by writing into it. Do not replace it (`mv`, `cp` over a
+removed file, an editor that saves to a new file): the Loadout Manager mounts that one file. A
+backup run of mode `all` or `configs` keeps a copy as `docker-env`; take the newest run from
+before the file was damaged, as a later one holds the damaged file. The copy holds secrets.
+
+```bash
+sudo ls /data/backups                                   # pick a run
+B=/data/backups/<date-time>/docker-env
+sudo test -f "$B" && sudo test -s "$B" && (umask 077
+  { [ ! -f docker/.env ] || cp docker/.env "docker/.env.bak-before-restore-$(date +%Y%m%d-%H%M%S)"; } &&
+  sudo cat "$B" > docker/.env)
+bash scripts/start-all.sh                               # at boot: sudo systemctl start ai-workstation
+```
+
+If the last `sudo cat` fails, the `.bak-before-restore-` copy beside `docker/.env` has the old one.
+Settings added since that run have to be added again. If `docker/.env` had been removed, or replaced
+by another file, also run `docker restart loadout-manager`: it still holds the old one.
+
+Without a copy, add the missing lines with the values the stacks were set up with. Do not run
+`init-secrets.sh` without an option: it makes new passwords, which the existing databases refuse.
+
+A lost `LANGFUSE_DB_PASSWORD` need not be the old one: put a new value of at least 16 letters and
+digits on its line, start the `postgres` container if it is not running (`docker start postgres`),
+and run `bash scripts/init-secrets.sh --sync-db-role-passwords`, which sets the database role to
+that value. Then run `start-all.sh`.
+
+### The Data Disk Marker
+
+When `/data` is a disk of its own and is missing or mounted late, an empty folder stands in its
+place: containers start on it, and a backup of it looks like any other. A marker on the disk
+catches that. Only a disk of its own needs a marker: a folder on the system disk cannot go missing.
+
+**Set it** once, while the disk is mounted, and again after you replace the disk:
+
+```bash
+findmnt /data                    # must show your disk
+bash scripts/mark-data-disk.sh   # shows what is on it, asks, then marks it
+```
+
+It writes `/data/ai-workstation-data-disk` (an id) and records that id in `scripts/.data-disk`
+in the checkout, which is not in git or in a backup. From then on, when `/data` does not hold
+that marker:
+
+| Script | What it does |
+|--------|--------------|
+| `start-all.sh` | stops before any stack; also when `/data` is mounted read-only |
+| `backup.sh` | exits 2 before it writes or removes anything (a read-only disk that holds the marker is still backed up, to a `BACKUP_ROOT` elsewhere) |
+| `healthcheck.sh` | fails; also when `/data` is read-only or does not answer |
+
+`update.sh`, the deploy scripts, `sync-checkpoints.sh`, the Loadout Manager's own actions and
+Docker do not look at it.
+
+**When it fires:** mount the disk (`findmnt /data`, `/etc/fstab`). Containers that Docker started
+while it was away still see the empty folder: restart them (`docker restart $(docker ps -q)`), then
+run `bash scripts/start-all.sh`. If Docker's own files are on that disk
+(`docker info --format '{{.DockerRootDir}}'`), run `sudo systemctl restart docker` instead. What was
+written meanwhile is on the system disk, hidden under the mount. `cannot read` or `cannot open` in
+the message is a warning about permissions, with the command that fixes them; nothing is stopped for
+it.
+
+- A new clone of the repo has no record: nothing is checked until you run the command again (it
+  keeps the marker that is on the disk).
+- A copy of the whole checkout takes the record with it: on another machine, delete
+  `scripts/.data-disk` or mark that machine's disk.
+- To stop checking: `rm scripts/.data-disk`.
+- Without a marker everything works as before. Where the storage root has a disk of its own (mounted
+  there, or named in `/etc/fstab`), the three scripts say in one line how to set one.
+
+**Docker starts containers by itself.** At boot it starts every container with a restart policy,
+before any script of ours. To make Docker wait for the disk, add this yourself, and only when `/data`
+is a disk of its own with a line in `/etc/fstab` (`findmnt --fstab /data` shows it). The price:
+while the disk is missing, Docker does not start at all, so no container runs, not even the
+dashboard.
+
+```bash
+sudo mkdir -p /etc/systemd/system/docker.service.d
+printf '[Unit]\nRequiresMountsFor=/data\n' | sudo tee /etc/systemd/system/docker.service.d/wait-for-data.conf
+sudo systemctl daemon-reload
+```
+
+It counts from the next start of Docker. If the checkout lies on a disk other than `/`, add its
+path after `/data`: containers mount files from it too. To remove it:
+`sudo rm /etc/systemd/system/docker.service.d/wait-for-data.conf && sudo systemctl daemon-reload`.
 
 ### Dify Is Down After a Reboot
 
@@ -72,6 +178,25 @@ records what is running; it does not finish or undo the switch.
 
 **Fix:** press **Stop All**, then activate the loadout you want. Until the manager
 has checked what was left (up to 2 minutes after its start), activating is refused.
+
+### A Custom Loadout Is Missing
+
+**Symptom:** a loadout you made is gone, or the Loadout page says `About the custom
+loadouts file:`, or `Left out, cannot be used:` with `(custom loadouts file)`.
+
+**Cause:** the custom loadouts file, `/data/loadout-manager/custom-profiles.yaml`,
+was edited by hand or damaged: it was emptied or removed, it has a name or a
+`loadouts:` block twice (only the last one counts), or it has entries outside
+`loadouts:`. A save writes back only what was read, so before the first save that
+would lose something the Loadout Manager keeps the file that still holds it as
+`custom-profiles.yaml.damaged` (then `.damaged-2`, `.damaged-3`): the file itself,
+or for an emptied or removed file the previous version, `custom-profiles.yaml.bak`.
+With all three names taken, saves are refused until you move a copy away.
+
+**Fix:** look at the file the page names (`sudo cat`, in `/data/loadout-manager/`)
+and create the missing loadouts again on the Loadout page, or repair
+`custom-profiles.yaml` by hand. Then remove the `.damaged` copy: the page stops
+naming it.
 
 ### Services Start But Don't Respond
 
@@ -249,8 +374,29 @@ can become its owner, so do these at once:
 | Dify | Open `https://dify.ai.local/install` and create the admin account. If `DIFY_INIT_PASSWORD` was set in `docker/.env` when `dify-api` started, the page asks for that password first |
 | Loadout Manager API | [Create the first key](security-api-access.md#first-key-and-lockout-safety), store it, then set `LOADOUT_REQUIRE_AUTH=true` in `docker/.env`. No restart is needed |
 
+**Authentik:** both scripts also check that it has an owner account, and `healthcheck.sh` fails
+while it has none. Open `http://<WORKSTATION_HOST>:9080/if/flow/initial-setup/` (Authentik 2026.5
+or newer: `http://<WORKSTATION_HOST>:9080/setup`) and create the admin account.
+
+If that page refuses you (access denied, or it leads to a sign-in instead) while the check still
+reports no owner, create a one-time sign-in link for `akadmin` on the workstation. The number is
+how long the link stays valid, and its unit depends on the version (`AUTHENTIK_TAG`):
+
+| Authentik | Command | Valid for |
+|---|---|---|
+| 2025.2 to 2025.8 | `docker exec authentik ak create_recovery_key 1 akadmin` | 1 year |
+| 2025.10 and newer | `docker exec authentik ak create_recovery_key 10 akadmin` | 10 minutes |
+
+It prints a path that starts with `/recovery/use-token/`. Use it at once: open
+`http://<WORKSTATION_HOST>:9080` followed by that path, which signs you in as `akadmin`, then set a
+password at `http://<WORKSTATION_HOST>:9080/if/flow/default-password-change/`. Anyone who has the
+link can sign in with it, so do not paste it anywhere.
+
 **"cannot tell":** the app answered with something else, for example while it starts. Run the check
 again after a minute. If it stays, open the app and look: an update may have changed its answer.
+Authentik is asked through its database (`authentik-postgres`) instead. It also stays "cannot
+tell" when no active admin has a password and the check cannot rule out an owner who signs in
+another way, for example with another account or through another sign-in service.
 
 ---
 
@@ -586,7 +732,8 @@ rm -rf /data/outputs/comfyui/*
 ```
 
 Do not run `docker system prune`: it also removes stopped containers, the stopped
-databases included. `docker image prune -a` removes every image without a
+databases included, and unused networks, `docker_default` among them (see "Services Can't
+Communicate"). `docker image prune -a` removes every image without a
 container, among them those of the loadouts that are not active (many GB to pull
 again).
 
@@ -640,6 +787,10 @@ docker run --rm -v <volume-name>:/data:ro alpine ls -la /data | head -20
 # errors in the kernel log (never fsck a mounted filesystem)
 sudo dmesg | grep -iE "i/o error|ext4-fs error|xfs.*corrupt|nvme"
 ```
+
+If a deploy script sent you here because a new container would not use an old one's volume: `V` is
+the new volume, and the run to restore is the one you made before removing the old container, not
+the last good run of step 3, which may hold the new, empty volume.
 
 **Fix (if corrupted):** restore it from a backup (onto a new machine:
 [Restore onto a new machine](runbooks/restore-new-machine.md)). This block only looks and copies:
@@ -707,17 +858,208 @@ empty. Everything in it is gone except for the copy from step 2. Go on with step
   echo emptied
 ```
 
-**PostgreSQL volumes** (`postgres-data`, `dify-db-data`): the archive is a copy of a running
-database, and such a copy does not always start. If it doesn't, use the `.sql.gz` dump of the same
-run: stop the services that use the database (Langfuse for `postgres-data`, Dify for
-`dify-db-data`), empty the volume as above, start only the database, load the dump as that run's
-`MANIFEST.txt` shows, then start the others.
+#### PostgreSQL volumes
+
+The archive of `postgres-data` or `dify-db-data` is a copy of a running database, and such a copy
+does not always start. If it doesn't, load the `.sql.gz` dump of the same run into an empty
+volume. All blocks below run in the repo folder, in one terminal. In a new terminal, run step 1
+again first.
+
+**1. Name the database.** For the shared postgres:
+
+```bash
+# as you. RUN = the folder name of the run
+RUN=<run>
+V=ai-storage_postgres-data; DUMP=postgres-dump; C=postgres; U=admin; F=docker/compose.storage.yml
+```
+
+For Dify, instead:
+
+```bash
+RUN=<run>
+V=ai-agentic_dify-db-data; DUMP=dify-db-dump; C=dify-db; U=dify; F=docker/compose.agentic.yml
+```
+
+**2. Check the dump.** Go on only if it prints `database cluster dump complete`:
+
+```bash
+sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep 'database cluster dump complete'
+```
+
+**3. Stop what uses the database, and keep a copy of the volume as it is.** First stop the
+services that use it. Run only the block for your database.
+
+Shared postgres only:
+
+```bash
+docker compose -f docker/compose.storage.yml stop langfuse
+```
+
+Dify only:
+
+```bash
+docker compose -f docker/compose.agentic.yml stop dify-api dify-worker dify-beat dify-plugin-daemon
+```
+
+Then, for both. Go on only if it says `copied`:
+
+```bash
+docker ps -q --filter volume="${V:?}" | xargs -r docker stop
+docker volume inspect "${V:?}" >/dev/null &&
+  docker run --rm -e V="$V" -v "$V":/source:ro -v /data/backups:/backup alpine \
+    sh -c 'umask 077; tar czf "/backup/corrupted-$V-$(date +%Y%m%d-%H%M%S).tar.gz" -C /source .' &&
+  echo copied
+```
+
+**4. Empty the volume.** **DANGER: deletes what is in it.** The block does nothing unless the dump
+of `RUN` is there and complete, and a copy of this volume from the last 24 hours reads to the end.
+Go on only if it prints `emptied`:
+
+```bash
+: "${V:?}" &&
+  { sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep -q 'database cluster dump complete' ||
+    { echo "STOP: no complete dump for this RUN. Nothing was changed"; false; }; } &&
+  COPY=$(sudo find /data/backups -maxdepth 1 -name "corrupted-$V-*.tar.gz" -mmin -1440 | sort | tail -n 1) &&
+  sudo tar tzf "${COPY:?no copy from the last 24 hours. Nothing was changed}" >/dev/null &&
+  docker ps -aq --filter volume="$V" | xargs -r docker rm &&
+  docker volume rm "$V" &&
+  docker volume create "$V" &&
+  echo emptied
+```
+
+**5. Start only the database.** The shared postgres reads `configs/postgres/init.sql` at its first
+start on an empty volume, as a user that may not read the file as it is kept (mode 600). So the
+block opens it for that start and closes it after. For Dify it leaves the file alone.
+
+```bash
+# as you
+if [ "${C:?}" = postgres ]; then
+  test -f configs/postgres/init.sql || bash scripts/init-secrets.sh --render-postgres-init
+  chmod 644 configs/postgres/init.sql
+fi
+docker compose --env-file docker/.env -f "${F:?}" up -d "${C:?}"
+until docker exec "${C:?}" pg_isready -h 127.0.0.1 -U "${U:?}"; do sleep 3; done
+if [ "$C" = postgres ]; then chmod 600 configs/postgres/init.sql; fi
+```
+
+It ends with `accepting connections`. If it goes on for minutes: Ctrl-C, then `docker logs "$C"`,
+and for the shared postgres `chmod 600 configs/postgres/init.sql`.
+
+**6. Load the dump.** A dump loads into every database it holds. So the block loads only a complete
+dump, and only while no database of that server has tables; a database that is not there yet is
+created by the load:
+
+```bash
+# as you
+busy=
+if ! sudo gunzip -c "/data/backups/${RUN:?}/${DUMP:?}.sql.gz" | tail -n 20 | grep -q 'database cluster dump complete'
+then
+  echo "STOP: no complete dump for this RUN. Nothing was loaded"
+elif dbs=$(docker exec "${C:?}" psql -U "${U:?}" -d postgres -Atc "select datname from pg_database where datallowconn order by datname") &&
+  [ -n "$dbs" ] &&
+  busy=$(printf '%s\n' "$dbs" | while IFS= read -r db; do
+    [ "$(docker exec -e PGDATABASE="$db" "$C" psql -U "$U" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")" = 0 ] || printf ' %s' "$db"
+  done) && [ -z "$busy" ]
+then
+  if ( umask 077; sudo gunzip -c "/data/backups/$RUN/$DUMP.sql.gz" |
+         docker exec -i "$C" psql -U "$U" -d postgres > ~/"$DUMP".log 2>&1 )
+  then
+    echo loaded
+    grep -E '(ERROR|FATAL|PANIC):|invalid command' ~/"$DUMP".log | grep -v 'already exists' || echo "no errors"
+  else
+    echo "STOP: psql failed, see ~/$DUMP.log"
+  fi
+else
+  echo "STOP: nothing was loaded. $C cannot be asked, or has databases with tables, or that cannot be read${busy:+:$busy}"
+fi
+```
+
+Expect `loaded` and `no errors`. Otherwise do not start the services and delete nothing: fix the
+cause and start again at step 3 (it stops the database and copies the volume), then 4, 5 and 6.
+
+After `loaded` and `no errors`, delete the log, which holds password hashes (`rm ~/"$DUMP".log`),
+and start what you stopped in step 3.
+
+Shared postgres only:
+
+```bash
+docker compose -f docker/compose.storage.yml up -d --no-recreate langfuse
+```
+
+Dify only:
+
+```bash
+docker compose -f docker/compose.agentic.yml up -d --no-recreate dify-api dify-worker dify-beat dify-plugin-daemon
+```
+
+**The volume was already emptied and postgres started without step 5's `chmod`?**
+`docker logs postgres` then shows `init.sql: Permission denied`, the container has restarted
+with a database that lacks `langfuse`, and the load command in an older run's `MANIFEST.txt` says
+`database "langfuse" does not exist`. Delete nothing. The dump creates the databases and their
+users itself: set the variables of step 1, check the dump (step 2), stop Langfuse (the shared
+postgres block of step 3), run step 5 (it is safe on a database that runs), and run step 6.
 
 **Directories under `/data`** (Authentik's database, n8n and others are not volumes): stop the
 containers that use the directory and move it aside (`sudo mv /data/<dir> /data/<dir>.damaged`)
-before you run the restore command from `MANIFEST.txt`. Unpacking over the damaged files mixes
+before you run the restore command from `MANIFEST.txt` (of an older run, first see
+[which commands not to use](runbooks/restore-new-machine.md#commands-in-an-older-manifesttxt)). Unpacking over the damaged files mixes
 the two. The `minio` archive leaves out the `backups` and `models` buckets: move those two back
 from `/data/minio.damaged`.
+
+### Restore One File
+
+One file was deleted or damaged, and the rest is fine. Take only that file from a run made before
+the damage. Do not do this with files inside a database folder or a database volume.
+
+```bash
+# as you
+sudo ls /data/backups                        # a run is named YYYYmmdd-HHMMSS
+RUN=<run>
+ARCHIVE=<archive>                            # the archive name without .tar.gz, for example n8n
+sudo tar tzf "/data/backups/$RUN/$ARCHIVE.tar.gz" | grep -i '<part of the file name>'
+```
+
+Where the files of an archive live:
+
+| Archive | Listed path | The file |
+|---|---|---|
+| `n8n`, `n8n-files`, `authentik`, `loadout-manager`, `caddy`, `notebooks`, `minio`, `datasets` | `./<path>` | `/data/<archive>/<path>` |
+| `openhands-state` | `./<path>` | `/data/openhands/state/<path>` |
+| a volume with plain files (`comfyui-custom-nodes`, `dify-storage`, the `uploads` of `open-webui`; not a database file in it) | `./<path>` | `<path>` under `sudo docker volume inspect -f '{{.Mountpoint}}' <volume>` |
+| `project-configs` | `configs/<path>` | `configs/<path>` in the repo folder |
+| `lora-adapters` | `loras/<path>` | `/data/models/comfyui/loras/<path>` |
+| `vllm-models` | `vllm/<path>` | `/data/models/vllm/<path>` |
+| `recent-checkpoints` | `data/checkpoints/<path>` | `/data/checkpoints/<path>` |
+| `training-configs` | `configs/<path>` | `/data/configs/<path>` (not the repo's `configs`) |
+
+Stop the service that uses the file (`docker stop <container>`). Then fetch the file into your
+home folder and look at it:
+
+```bash
+# FILE: the path exactly as listed. TARGET: where it belongs, from the table
+FILE='./x'
+TARGET='/data/<folder>/x'
+rm -f ~/restored-file
+( umask 077; sudo tar xzOf "/data/backups/${RUN:?}/${ARCHIVE:?}.tar.gz" "${FILE:?}" > ~/restored-file )
+ls -l ~/restored-file                        # is this the file you expect?
+```
+
+If it is, keep what is there now and copy it into place. The chain stops if nothing was fetched:
+
+```bash
+test -s ~/restored-file &&
+  { ! sudo test -e "$TARGET" || sudo cp -p "$TARGET" "$TARGET.before-restore-$(date +%F-%H%M%S)"; } &&
+  sudo cp ~/restored-file "$TARGET" &&
+  rm ~/restored-file && echo restored
+```
+
+`cp` onto a file that exists keeps its owner and mode. A file that was gone now belongs to `root`:
+read the owner and mode in the archive
+(`sudo tar tzvf "/data/backups/$RUN/$ARCHIVE.tar.gz" --numeric-owner "$FILE"`), and set them with
+`sudo chown UID:GID "$TARGET"` and `sudo chmod MODE "$TARGET"` (`-rw-------` is 600, `-rw-r--r--`
+is 644).
+
+In every case, start the service you stopped again: `docker start <container>`.
 
 ---
 
@@ -764,8 +1106,57 @@ docker run --net ai-workstation --rm alpine nslookup <service-name>
    # Redis, use `--net ai-auth-backend`), and some others are kept off on
    # purpose, such as the Dify database and Redis.
 
-   # Containers left on docker_default: report them (without --check it moves them)
+   # Containers left on docker_default, stopped ones too: report them. Without --check it
+   # moves this project's, with their aliases; containers of others and services that
+   # compose keeps off ai-workstation are named and left where they are.
    bash scripts/migrate-network.sh --check
+   ```
+
+   A container that was created on `docker_default`
+   (`docker inspect --format '{{.HostConfig.NetworkMode}}' <name>`) looks for that network at
+   every start, also after it was moved. Keep the network until such containers have been
+   recreated: `docker network prune` and `docker system prune` remove it, as nothing is
+   attached to it any more. If it is gone, `migrate-network.sh --check` names the containers;
+   `docker network create docker_default`, run the script, then `docker start <name>` for those
+   you need (run models with a loadout switch).
+
+   **Recreating such a container** is only needed to get rid of `docker_default`. Keeping the
+   network is safe. Leave a database (`postgres`, `authentik-postgres`, `dify-db`, Qdrant) as
+   it is. Before you recreate:
+
+   - **Named volumes** (`docker inspect --format '{{range .Mounts}}{{.Name}} {{end}}' <name>`):
+     back up first (`sudo bash scripts/backup.sh`). The image version may change to the one in
+     today's file. The volumes belong to the container's old project: keeping `-p` keeps them.
+     Deploy scripts expect the project named in the compose file: at a container of another
+     project that has a named volume they stop, and say how to back it up and restore it.
+   - **Stopped now, or a model or GPU tool** (inference, training, studio): use
+     `up --no-start` in place of `up -d`, so that nothing starts. Run models with a loadout
+     switch as usual.
+   - **More than one compose file** in the label below: give each as its own `-f docker/<file>`.
+   - **An init service** hands these their files (Qdrant: only if you recreate it after all).
+     Run it first, with the same command ending
+     in `up --no-deps <init service>` (if its name is in use, `docker rm` that one-shot):
+     - `alertmanager`: `alertmanager-init-permissions`
+     - `caddy`: `caddy-init-permissions`
+     - `dify-api`: `dify-init-permissions`
+     - `dify-plugin-daemon`: `dify-init-permissions`
+     - `minio`: `minio-init-permissions`
+     - `qdrant`: `qdrant-init-permissions`
+
+   The project, service and compose files of a container:
+
+   ```bash
+   docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}
+   {{index .Config.Labels "com.docker.compose.service"}}
+   {{index .Config.Labels "com.docker.compose.project.config_files"}}' <name>
+   ```
+
+   Then, as you, in the repository folder. `<file>` is only the file name from the label: the
+   path in front of it can be the loadout manager's (`/compose/`) or another checkout's.
+
+   <!-- recreate-command: test-migrate-network-docker.sh runs the line below -->
+   ```bash
+   docker compose -p <project> --env-file docker/.env -f docker/<file> up -d --force-recreate --no-deps <service>
    ```
 
 2. **Ports not exposed correctly**
@@ -919,7 +1310,9 @@ credential pointing at loadout-manager's stable address (#290,
    always the active loadout's chat model.
 3. A loadout with a vLLM chat server must be active. The error says which case applies:
    `loadout_switching`, `no_active_model` or `model_not_ready` (503; vLLM is still loading
-   after a switch). A credential still on `http://vllm-4gpu:8000/v1` works only while an
+   after a switch). A 502 `upstream_closed` means vLLM took the request and then closed the
+   connection (it stopped, or failed on that request): check `docker logs` of the vLLM
+   service before sending it again. A credential still on `http://vllm-4gpu:8000/v1` works only while an
    `inference-4gpu` loadout is active: re-point it.
 
 ```bash

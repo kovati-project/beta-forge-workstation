@@ -27,7 +27,8 @@ because the UI has nowhere to put a key. Flipping it needs one operator action
 with a known recovery path (below), not a side effect of a code deploy.
 
 Set it to `true` in `docker/.env` (or the Settings page) as soon as you have
-confirmed sign-in works through `https://ai.local/loadout/`.
+confirmed sign-in works through `https://ai.local/loadout/`. The Settings page
+refuses it while [no admin could get in](#turning-sign-in-on-from-the-settings-page).
 
 ### What enforcement protects (default-deny)
 
@@ -88,6 +89,9 @@ order of steps as below. Only `workstation` and `appliance` are accepted
 (`PATCH /api/config/KOVATI_OS_MODE` answers 400 otherwise; an unknown value
 hand-edited into `docker/.env` counts as `workstation`). `GET /status` reports
 the mode in effect as `system_mode`, which is what the UI switches on.
+In appliance mode Settings > Configuration shows an admin the mode, so that it
+can be set back there, and no other setting. Everyone else sees only that the
+configuration is managed by the administrator.
 
 ### Roles
 
@@ -135,6 +139,10 @@ These need the admin role on top of authentication: `/api/admin/*`,
 
 (The read-only backup/stack/setup GETs stay ordinary.)
 
+Through Caddy, "signed-in user" means one who may open that address
+([Who can open which app](runbooks/authentik-https.md#who-can-open-which-app)): the
+Dashboard takes the Developer group, `https://ai.local/v1` the one for Open WebUI.
+
 Writes that stay open to any signed-in user, on purpose (#353 sweep):
 
 * `POST /api/vectors/search`: a read-only similarity query; POST only because
@@ -144,7 +152,7 @@ Writes that stay open to any signed-in user, on purpose (#353 sweep):
 * `POST /api/alerts/webhook`: Alertmanager, authenticated by its own bearer
   token (see "Alertmanager webhook" below), not by a user,
 * `POST /api/keys/bootstrap`: answers only on loopback inside the container
-  while no key exists (see "First key and lockout safety" below).
+  while no admin key exists (see "First key and lockout safety" below).
 In appliance mode the setup writes are gated too: `main.py` used to skip
 authentication for every `/api/setup` path there.
 
@@ -248,18 +256,37 @@ key with `scope: "read-only"`, and logs a warning, so existing scripts keep
 working. Update them to send `read-only`.
 
 Keys created before scopes were enforced have no scope and keep full access. The
-scope cannot be changed afterwards: revoke the key and create another. The first
-key from `bootstrap` has no scope (admin) unless `scope=` is given.
+scope cannot be changed afterwards: create another key, then
+[revoke the old one](#replacing-and-revoking-keys). The first key from
+`bootstrap` has no scope (admin) unless `scope=` is given.
 
 These keys are for the Loadout API only. Scopes do not restrict anything on the
 model servers (vLLM, Open WebUI); those do not read this key store, and vLLM
 takes no key at all.
 
+### Replacing and revoking keys
+
+To replace a key, create the new one first, move what uses it over, then revoke
+the old one (Expose > API Keys, or `DELETE /api/keys/<name>`). The host scripts
+use the key in `LOADOUT_API_KEY` (their environment, else `docker/.env`;
+`healthcheck.sh` reads only its environment): put the new one there before you
+revoke the old one.
+
+If the key file cannot be written (a read-only folder, a full disk), creating or
+revoking a key answers 500 and says that nothing was changed: no key is added,
+and the one to revoke is still accepted.
+
+While sign-in is on, revoking the last admin key answers 409 and removes
+nothing: create another admin key first. An Authentik admin signed in through
+`https://ai.local/loadout/` may still revoke it, because they can create a new
+one there. The host scripts have no working key until the new one is in
+`LOADOUT_API_KEY`.
+
 ### First key and lockout safety
 
 `POST /api/keys/bootstrap?name=<n>[&scope=<s>]` creates a key only if
 
-1. no keys exist (checked and written atomically), and
+1. no admin key exists (checked and written atomically), and
 2. the caller connects from loopback inside the container, with no
    `X-Forwarded-For` / `X-Real-IP` / `Forwarded` header.
 
@@ -267,8 +294,13 @@ takes no key at all.
 docker exec loadout-manager curl -sX POST 'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'
 ```
 
-It returns the key once. After that it answers 409. Every other source,
-including the LAN, Caddy and Docker's bridge gateway, gets 403.
+It returns the key once. While an admin key exists it answers 409. Every other
+source, including the LAN, Caddy and Docker's bridge gateway, gets 403.
+
+The same command makes a new admin key when only read-only keys are left (leave
+`scope` out, and pick a name that is not taken); the other keys stay. With a key
+file that cannot be read, or has a damaged entry, bootstrap is refused as before
+and the file is left as it is.
 
 Why loopback and not a one-time token in the logs: the token would sit in
 `docker logs` (and anything that ships them) until used, and a leaked or
@@ -290,7 +322,37 @@ Recommended order to turn enforcement on:
    returns 401 and `-H "X-API-Key: nk_..."` returns 200.
 
 Recovery if you lock yourself out: edit `docker/.env` on the host, set
-`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key.
+`LOADOUT_REQUIRE_AUTH=false` (takes effect immediately), or use the key. With no
+admin key left, the bootstrap command above makes one.
+
+### Turning sign-in on from the Settings page
+
+`PATCH /api/config/<key>` (Settings > Configuration) answers 409, with nothing
+saved, to a change that turns sign-in on (`LOADOUT_REQUIRE_AUTH`, or
+`KOVATI_OS_MODE=appliance`) while no admin could get in afterwards. One of
+these is needed:
+
+* an admin API key in the key file: scope `admin`, or none. A read-only key
+  does not count, nor does `LOADOUT_API_KEY` unless it is such a key. Create one
+  on Expose > API Keys and keep it;
+* a request that comes through Authentik as a member of `LOADOUT_ADMIN_GROUP`,
+  that is, the change is made at `https://ai.local/loadout/` by an admin.
+
+While the key file cannot be read, only the second one works. A setting that the
+process environment overrides is saved without this check, as it has no effect.
+Editing `docker/.env` on the host is not checked either. The page asks for
+confirmation before it saves either change.
+
+While sign-in is on, the same call also checks that an admin can still get in
+before saving `LOADOUT_ADMIN_GROUP` or `LOADOUT_TRUSTED_PROXIES`, clearing them
+included (409, nothing saved). One of these is needed:
+
+* an admin API key in the key file, as above;
+* your own Authentik sign-in still counting as admin with the new value: you are
+  a member of the group, and your requests come from a trusted proxy.
+
+To change either one on the host, edit its line in `docker/.env` (removing the
+line restores the default). It applies at the next request, without a restart.
 
 Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
 `scripts/update.sh` with `UPDATE_REACTIVATE_LOADOUT=1`,
@@ -298,6 +360,9 @@ Host scripts that POST to `localhost:8800` (`scripts/start-all.sh`,
 taken from the environment or, when it is not exported, from `docker/.env`. The
 key is passed to curl on stdin, never on its command line, so `ps` does not show
 it. Without a key they get 401 once enforcement is on (#394).
+
+`scripts/validate-phase06.sh` sends the same key with its requests to the manager,
+and says so when the manager refuses it.
 
 In appliance mode `GET /status` needs a key too. `start-all.sh`, `deploy-ui.sh`
 and `deploy-phase06.sh` send the same one to see a running loadout switch, or
@@ -314,19 +379,26 @@ enforcement on, carry a key or trusted-proxy identity. Browsers cannot set
 headers on a WebSocket, so a browser client works through Caddy only. The UI
 does not use `/ws` today.
 
+Live connections follow changes to access settings and keys. `/ws` and the event
+streams (service logs, stack update, backup, setup, database waits) are checked
+again about once a second against `docker/.env` and the key file, and closed when
+those no longer admit them: `/ws` with code 1008, a stream after the line
+`Live view closed: ...`. What a stream was showing runs on. A `docker/.env` or
+key file that cannot be read closes nothing: it counts as last read.
+
 ### When docker/.env cannot be read (503)
 
 The switches above live in `docker/.env`. If that file is there but cannot be
 read (no permission, an I/O error, bytes that are not UTF-8, something that is
-not a file, or a file that has lost every setting it had), the API cannot tell
-what they say and fails closed:
+not a file, a file that has lost every setting it had, or an unfinished write of
+it), the API cannot tell what they say and fails closed:
 
 | `docker/.env` | A request that needs sign-in |
 |---|---|
 | readable | as the settings in it say |
 | unreadable, sign-in was on when last read | 503 |
 | unreadable, sign-in was off when last read | allowed, as before |
-| unreadable, never read since loadout-manager started | 503 (but an emptied file is then allowed: sign-in off) |
+| unreadable, never read since loadout-manager started | 503 (but an emptied file with no unfinished write is then allowed: sign-in off) |
 | missing | allowed: no settings, the defaults apply (sign-in off) |
 
 * The 503 body is `{"detail": {"message": "Access settings are unavailable:
@@ -350,9 +422,23 @@ what they say and fails closed:
   that also makes the file unreadable, it is not on: check for the 401 below.
 * A missing file does not happen to a running container: compose will not start
   loadout-manager without `docker/.env`, and the mount keeps the file.
-* Not detected: a file that was cut short but still holds some settings, or that
-  is valid UTF-8 with wrong content, is read as it is. So is an empty file that
-  was never read with settings in it (defaults, sign-in off).
+* A write is unfinished by the same rule that makes a settings save answer 409:
+  a `.env.bak-write-*` in `docker/` or `docker/env-pending/` that does not hold
+  what `docker/.env` holds. For the first 10 seconds after that copy was written
+  the write counts as running: the settings as last read are used and nothing is
+  refused. A copy equal to `docker/.env`, and a copy under another name, change
+  nothing.
+* The loadout manager cleans up temporary files left by an interrupted save, in
+  `docker/`, `docker/env-pending/` and its data folder: one it has seen
+  unchanged for ten minutes is removed. This never removes a `.env.bak-write-*`
+  or a backup, and nothing in the two `docker/` folders while a write is
+  unfinished. In its container `docker/` is read-only: what a host script left
+  there, the next script that looks for an unfinished write removes, and the
+  manager's log names it once.
+* Not detected: a file with no unfinished write beside it that was cut short but
+  still holds some settings, or that is valid UTF-8 with wrong content, is read
+  as it is. So is an empty file that was never read with settings in it
+  (defaults, sign-in off).
 
 **Getting back in.** All on the host, from the repository root. Confirm the
 cause first; the log names the type of error once, when it starts, and never
@@ -371,7 +457,8 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
 ```
 
 1. `PermissionError`: `ls -l docker/.env`. It must be a regular file that the
-   container's root user can read. Give it back to the user who runs the stack
+   container's root user can read (who must also be able to list `docker/` and
+   `docker/env-pending/`). Give it back to the user who runs the stack
    and keep it private: `sudo chown "$USER" docker/.env && chmod 600 docker/.env`.
    With Docker user namespaces or a network file system, root in the container
    may not be that owner; fix the mapping or the mount rather than making the
@@ -439,6 +526,9 @@ bash -c 'source scripts/lib/env-file.sh; env_file_complete docker/.env'
    line into it (the file then applies as written: without a sign-in line,
    sign-in is off), or by restarting loadout-manager (the empty file then reads
    as no settings: sign-in off).
+6. `UnfinishedWrite`: run the `env_file_complete` command above. It says where
+   the copy is and how to restore or remove it. Either one applies at the next
+   request, without a restart.
 
 **Restart or not.** A change of owner or mode, and an edit that writes into the
 same file, apply at the next request. loadout-manager mounts the file itself,
@@ -450,11 +540,11 @@ answers 503, and also if it was started while the file was unreadable: the CORS
 origins are built at start.
 
 **Do not restart before the file is fixed**: the settings as last read are lost.
-A file that cannot be read (permission, encoding, I/O error, a directory) then
-gets 503 for everything that needs sign-in. An emptied, comment-only or
-NUL-filled file is not refused: **it reads as sign-in off after a restart, and
-the API is open.** Restore it before restarting, and before anything else
-restarts loadout-manager (a reboot does).
+A file that cannot be read (permission, encoding, I/O error, a directory, an
+unfinished write) then gets 503 for everything that needs sign-in. An emptied,
+comment-only or NUL-filled file with no unfinished write is not refused: **it
+reads as sign-in off after a restart, and the API is open.** Restore it before
+restarting, and before anything else restarts loadout-manager (a reboot does).
 
 **Then check** that the API answers normally:
 `curl -i http://<host>:8800/api/secrets` answers 401 with sign-in on, not 503.
@@ -462,6 +552,21 @@ A 200 there means sign-in is now off: compare the sign-in lines with your copy
 (`grep -E '^(LOADOUT_REQUIRE_AUTH|KOVATI_OS_MODE)=' docker/.env`) and set them
 again. Only when the answer is right, remove the copies; each one holds every
 secret: `rm -f docker/.env.bak-encoding-* docker/.env.bak-converted`.
+
+### When the API key file cannot be read (503)
+
+The API keys are in `/data/loadout-manager/api_keys.json`. If that file is there
+but cannot be read (no permission, not JSON, a folder), a request that needs
+sign-in and has only an API key to do it with answers **503**, `API keys cannot
+be checked right now: ...`: the key is not known to be wrong, and nobody is let
+in by it. A sign-in through Authentik works as before, a request without a key
+gets 401 as before, and what is open without credentials stays open; a new `/ws`
+is refused. The loadout-manager log names the file. Repair or restore it on the
+host; it is read again at the next request.
+
+A missing or empty file holds no keys (401). A file in which only some entries
+cannot be used keeps accepting the others; `GET /api/keys`, creating and
+revoking answer 503 until it is repaired on the host.
 
 ### Trusted proxy
 
@@ -610,6 +715,13 @@ Accepted: IP literals, names without a dot (`localhost`, `loadout-manager`),
 another DNS name (a tailnet name, a corporate domain), add it there or you will
 see `400 Host ... is not allowed`.
 
+Before saving `LOADOUT_ALLOWED_HOSTS` or `LOADOUT_ALLOWED_ORIGINS`, clearing them
+included, `PATCH /api/config/<key>` (Settings > Configuration) checks that this
+page stays reachable: the `Host` and `Origin` of the request that saves must
+still be accepted with the new value (409, nothing saved). To change either one
+on the host, edit its line in `docker/.env`; it applies at the next request, the
+CORS headers apart (see "When a change takes effect" above).
+
 ## Error responses (#289)
 
 Every error response of the API, whatever its status, has one body:
@@ -635,8 +747,9 @@ Every error response of the API, whatever its status, has one body:
   `GET /api/voice/status` (`whisper`, `piper`, `whisper_reason`).
 * The access layer's own answers (400 Host not allowed, 403 Origin / CSRF /
   admin only / read-only key, 401 with `WWW-Authenticate: Bearer`, 503 while
-  [docker/.env cannot be read](#when-dockerenv-cannot-be-read-503)) use the same
-  body. In appliance mode the 401 used to be the plain text `Unauthorized`.
+  [docker/.env cannot be read](#when-dockerenv-cannot-be-read-503) or
+  [the API key file cannot be read](#when-the-api-key-file-cannot-be-read-503))
+  use the same body. In appliance mode the 401 used to be the plain text `Unauthorized`.
 * An unexpected exception is a 500 with the message
   `Internal server error; see the loadout-manager log`.
 
@@ -650,7 +763,18 @@ which its clients expect.
 **For API consumers.** Until #289 `detail` was usually a string (and a raw list
 for validation errors). Read `detail.message`; to support both versions, use
 `detail.message` when `detail` is an object and `detail` itself when it is a
-string. Status codes did not change, except the 200 → 503 below.
+string. Status codes did not change, except the 200 → 503 below. Later,
+`GET /api/traces` went from 502 to 503 when Langfuse answers with another HTTP status.
+
+### Saving a custom loadout that changed meanwhile
+
+`GET /loadouts` gives each custom loadout a `version`, which changes whenever its
+stored entry does. A client that sends it back in the body of
+`PUT /loadouts/{name}` does not undo a change made since it read the list: the
+answer is then 409 with `code: "changed"` next to `message`, and nothing is
+written. Read the list again and send the new `version`. Without `version` the
+save replaces whatever is stored, as before. A loadout deleted meanwhile is 404
+either way. The Loadout page sends it; the loadout assistant does not.
 
 ### "Cannot be read right now" is 503
 
@@ -665,8 +789,8 @@ that service cannot be read. Until #289 they answered 200
 | `GET /api/operations/services` | Docker cannot be queried |
 | `GET /api/operations/logs` | Docker cannot be queried, or the service's container does not exist |
 | `GET /api/metrics/containers` | Prometheus cannot be queried |
-| `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails the query, or has no data for the range |
-| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable, or it answers 200 with something that is not a list of traces |
+| `GET /api/metrics/gpu/history`, `GET /api/metrics/system/history` | Prometheus is unreachable, times out, fails every query, or has no data for the range. When only some of its metrics fail, the answer is 200 and each of those has its reason in `error` |
+| `GET /api/traces` | Langfuse keys are missing or rejected, Langfuse is unreachable or times out, it answers with another HTTP status, or with something that is not a list of traces |
 | `GET /api/admin/users`, `/api/admin/groups`, `/api/admin/oauth2-apps`, `/api/admin/auth-logs` | `AUTHENTIK_TOKEN` is not set, or Authentik refuses or cannot be reached |
 
 When Docker is the source the message is fixed (`Docker cannot be queried; see
@@ -675,7 +799,7 @@ Successful answers of these routes still carry `"available": true` for older
 clients.
 
 Not changed: fields that say one part of a larger answer is missing stay as they
-are (`/status` `gpu_telemetry.available`, `GET /api/metrics/gpu` `available`,
+are (`/status` `gpu_telemetry.available` and `unreadable`, `GET /api/metrics/gpu` `available`,
 `GET /api/network` `routes_available` and `interfaces.available`), and so does
 `GET /api/training/status`, whose `available: false` means "this API does not
 track training jobs", not an outage.
@@ -711,13 +835,27 @@ Meanwhile `GET /status` has `health`: `{"state": "waiting" | "not_healthy" |
 "unknown", "services": [...]}`, with the services that state is about. It is null
 when there is nothing to report: all were healthy when last looked (a later crash
 is for the [alerts](runbooks/alerts.md#loadoutservicedegraded) to say), nothing
-was started, or loadout-manager has restarted since.
+was started, or loadout-manager has restarted since (except for a training job, below).
 
 The watch ends without a line when a switch or Stop takes the containers down, or
-loadout-manager stops. A service that is started, stopped or recreated through the
+loadout-manager stops. It leaves a training job (`axolotl`) that has ended to the
+watch below. A service that is started, stopped or recreated through the
 API (Tools, Operations, an image update, a rollback, a secret rotation or a config
 change) is no longer watched; the line then names the others. None of this sets
 `last_error` or changes `loadout_scheduled_switches_total`.
+
+**How a training job ended.** While the active loadout has a job (`axolotl`),
+loadout-manager looks at its container every 15 seconds and writes one line per run:
+`loadout 'training-lora-text': axolotl finished after 3 h 12 min`, or `failed (exit
+code 1)`, `failed (out of memory)`, `was stopped` (Stop on Tools), `was stopped or
+killed (exit code 137)`, or that it has no container any more. "Out of memory" is
+the host's memory; a run that ran out of GPU memory normally shows as `failed` with
+an exit code, and its container log says why. A failure is written at the second
+look. This goes on after a restart of loadout-manager; a job that ended meanwhile is
+reported then. `health` is then `{"state": "job_finished" | "job_stopped" |
+"job_failed", "services": ["axolotl"]}` until the next switch or Stop, and Tools
+shows the same reason on the service's card. The loadout stays active: press Stop,
+or switch, to free its GPUs for another one.
 
 **A switch or Stop that a restart cut off.** Before anything is taken down the
 manager saves what it is about to do. When it starts and finds that unfinished, it
@@ -767,6 +905,43 @@ added, and a deleted one stays scheduled. A scheduled switch that cannot be
 started because of an error is listed by `GET /schedule` with `last_status`
 `failed`.
 
+### An entry that cannot run is named
+
+`GET /schedule` lists an entry as it is, and adds `problems`, a list of
+sentences, to one that:
+
+- has a `time` that is not a 24h HH:MM, or `days` that name no day from 0
+  (Monday) to 6 (Sunday): it never runs;
+- has the same `id` and `time` as an enabled entry above it: it is not run on the
+  days both are due;
+- names a loadout that is not there, or one that is left out, for example a custom
+  loadout whose service was renamed in a compose file (the reason follows).
+
+The file is not changed for this. `DELETE /schedule/{id}` removes every entry
+with that `id`; add the ones you want again. A loadout delete and `POST /schedule`
+take turns, so that no entry is added for a loadout that is being deleted.
+
+### A schedule file that cannot be used
+
+The schedule is used as a whole or not at all. While the file cannot be read, is
+not a list of entries, or holds one entry that cannot be used, no scheduled switch
+runs, `GET /schedule` and the changes to it answer **503**, a loadout cannot be
+deleted, and the file is not changed. It is tried again about every 30 seconds.
+The Activity feed gets one entry when this begins, one when the reason changes and
+one when the file can be used again (or is gone). Restarts add none while the last
+of these is still in the feed. A read that fails after another reason was given
+adds none either, as a failing disk can alternate the two.
+`loadout_schedule_file_usable` is 0 meanwhile, and the
+[ScheduleFileUnusable](runbooks/alerts.md#schedulefileunusable) alert fires after
+5 minutes.
+
+An empty file counts as no scheduled switches. If the scheduler had entries the
+last time it looked, the Activity feed says the file is empty; this raises no
+alert.
+
+Damage, or a file that has been emptied, is noticed when loadout-manager starts,
+not while it is running with a schedule it has already read.
+
 ### A missed scheduled switch is reported, not run late
 
 The scheduler starts an entry only in its own minute. When loadout-manager was
@@ -788,11 +963,29 @@ counted in `loadout_scheduled_switches_total` and raises no alert.
 
 Nothing is reported for an entry added, changed or enabled since the scheduler
 last looked, for a disabled or deleted one, on the first start, for a time that
-daylight saving skips, for a gap of more than a year, or, after a clock that ran
-ahead was set back, until it reaches the time it had shown. The last look is kept
+daylight saving skips, or for a gap of more than a year. The last look is kept
 in `schedule-checked.json` next to the schedule file; without a usable one,
 nothing before the start is reported. Restoring an older copy of both files from
 a backup can report runs as missed that did happen.
+
+The scheduler cannot tell a clock that was ahead from one that is behind now.
+Whenever the clock shows an earlier time than at its last look, missed runs are
+looked for again from that time:
+
+- A report for a time that, by this clock, is still to come is removed from the
+  entry, and the Activity feed says so. A clock showing a date before 2026 was
+  never set: nothing is removed then.
+- An entry whose next time it already ran for, too early, is not run at that time
+  ([not started twice](#a-scheduled-switch-is-not-started-twice)). The Activity
+  feed names, once, the entry's loadout and that time. Delete the entry and add it
+  again if it should run then.
+- An entry added or changed while the clock was up to two days ahead is reported
+  only from the time the clock showed when the scheduler first saw it.
+- If the clock was in fact behind, a run reported as missed before is removed and
+  reported again once the clock is right, unless the entry has run later than that
+  or the clock was more than a year behind. A switch that ran while the clock was
+  behind can make a later run that did happen be reported as missed. After more
+  than two days behind, days from before the entry was added can be counted too.
 
 ### A scheduled switch is not started twice
 
@@ -879,3 +1072,9 @@ host scripts (`scripts/lib/env-file.sh`) keep the escapes. So editing a value th
 unchanged stays as it was. The loadout manager does not expand references in the variables
 above anyway; for a setting that compose reads and should follow another variable, edit
 `docker/.env` on the host.
+
+Quotes or spaces around a value, and anything after a closing quote (`"a" b` is read as `a`),
+are not kept: it is saved, and the answer's `note`, which the page shows, says that it was not
+saved exactly as typed. A value with a control character (a line break, NUL, escape and the
+like; a tab is allowed) is refused with 400 and nothing is written, as is one that double
+quotes would turn into a control character (`"a\nb"`).

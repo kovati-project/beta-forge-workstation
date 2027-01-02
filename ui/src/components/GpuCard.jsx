@@ -52,7 +52,7 @@ function GpuCardContent({ gpu, telemetryError, index, announce, bridged }) {
   let tempColor = '--text';
   if (gpu.temp_c > 75) tempColor = '--amber';
   if (gpu.temp_c > 85) tempColor = '--red';
-  if (gpu.temp_c < 60) tempColor = '--green';
+  if (gpu.temp_c !== null && gpu.temp_c < 60) tempColor = '--green';
 
   // Determine service tag
   let serviceTag = null;
@@ -100,14 +100,14 @@ function GpuCardContent({ gpu, telemetryError, index, announce, bridged }) {
 
       <div className="gpu-card-metric">
         <div className="gpu-card-metric-label">Util</div>
-        <VBar pct={gpu.utilization_pct} variant={utilVariant} />
-        <div className="gpu-card-metric-value">{gpu.utilization_pct}%</div>
+        <VBar pct={gpu.utilization_pct ?? 0} variant={utilVariant} />
+        <div className="gpu-card-metric-value">{gpu.utilization_pct ?? '—'}%</div>
       </div>
 
       <div className="gpu-card-metric">
         <div className="gpu-card-metric-label">Temp</div>
         <div className="gpu-card-metric-value" style={{ color: `var(${tempColor})` }}>
-          {gpu.temp_c}°C
+          {gpu.temp_c ?? '—'}°C
         </div>
       </div>
 

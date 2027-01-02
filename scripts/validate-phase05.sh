@@ -15,10 +15,19 @@ vllm-4gpu and vllm-embed are checked when the active loadout has them, and also
 when the Loadout Manager does not say what should run. The loadout's other vllm-*
 services must have a healthy container. During a loadout switch the check fails:
 run it again.
+The test search of SearXNG needs internet access: a search for which the engines
+give nothing is a warning.
 Changes nothing. Exit status: the number of failed checks.
 
 Environment:
   WORKSTATION_HOST  address named in the manual checks (default: docker/.env)
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -29,6 +38,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/loadout-state.sh"  # container_runnin
 # shellcheck source=lib/wait-helpers.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/wait-helpers.sh"  # wait_for_healthy
 source "$(dirname "${BASH_SOURCE[0]}")/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/validate-docker.sh"  # time limit, Ctrl-C, docker_ask
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
 PASS=0; FAIL=0; WARN=0
@@ -49,14 +59,45 @@ warn() {
     WARN=$((WARN + 1))
 }
 
+# 0 when a search finds something. SearXNG also answers 200 when the engines it asks
+# give nothing: it then lists them as unresponsive_engines, and that is 2.
+searxng_search() {
+    local url='http://localhost:8080/search?q=test&format=json' body
+    ANSWER_WHY=""
+    body=$(curl -sf --max-time 30 --noproxy '*' "$url") || return 1
+    if [[ ! "$body" =~ \"results\":[[:space:]]*\[ ]]; then
+        ANSWER_WHY="$url does not answer with search results (an empty answer, or another program on :8080?)"
+    elif [[ ! "$body" =~ \"results\":[[:space:]]*\[[[:space:]]*\] ]]; then
+        return 0
+    elif [[ "$body" =~ \"unresponsive_engines\":[[:space:]]*\[[[:space:]]*\[ ]]; then
+        return 2
+    else
+        ANSWER_WHY="SearXNG runs and reports no failing search engine, but its search found nothing (check the engines in configs/searxng/settings.yml)"
+    fi
+    return 1
+}
+
 echo "=== Phase 05 Validation ==="
 echo ""
 
+docker_ask || check "$DOCKER_WHY" false
+need_tools curl || check "$TOOLS_WHY" false
+
 # Services
-check "Open WebUI container running"  "container_running open-webui"
-check "Open WebUI HTTP responding"    "curl -sf --max-time 10 http://localhost:3000/"
-check "SearXNG container running"     "container_running searxng"
-check "SearXNG API responding"        "curl -sf --max-time 30 'http://localhost:8080/search?q=test&format=json'"
+docker_check "Open WebUI container running"  "container_running open-webui"
+# the page, and /api/config as lib/first-owner.sh reads it
+ANSWER_WHY=""
+http_check "Open WebUI HTTP responding"    "http_answer http://localhost:3000/ && http_answer http://localhost:3000/api/config '\"status\": ?true'"
+[[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+docker_check "SearXNG container running"     "container_running searxng"
+ANSWER_WHY="" SEARCH_RC=0
+tool_missing curl || searxng_search || SEARCH_RC=$?
+if (( SEARCH_RC == 2 )); then
+    warn "SearXNG answers, but its test search found nothing: the search engines did not answer or refused (rate limit, CAPTCHA, no internet; see: docker logs searxng)"
+else
+    http_check "SearXNG API responding"    "(( SEARCH_RC == 0 ))"
+    [[ -z "$ANSWER_WHY" ]] || echo "   $ANSWER_WHY"
+fi
 
 # Backends reachable from Open WebUI's perspective
 echo ""
@@ -71,12 +112,12 @@ else
     (( LOADOUT_RC == 0 )) || echo -e "${YELLOW}—${NC} $LOADOUT_WHY: checking the default backends"
     if wanted vllm-4gpu; then
         VLLM4=1
-        check "vllm-4gpu reachable at :8002"  "curl -sf --max-time 10 http://localhost:8002/v1/models"
+        answer_check "vllm-4gpu reachable at :8002"  http://localhost:8002/v1/models '"data": ?\['
     else
         warn "SKIP vllm-4gpu check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
     if wanted vllm-embed; then
-        check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
+        http_check "vllm-embed has nomic-embed-text" "curl -sf --max-time 10 http://localhost:8003/v1/models | grep -q nomic-embed-text"
     else
         warn "SKIP vllm-embed check: not expected by the active loadout '$LOADOUT_PROFILE'"
     fi
@@ -85,9 +126,13 @@ fi
 # ComfyUI is a loadout member (image-studio), not part of the phase deploy
 # (#406): missing only fails when the active loadout has it.
 COMFYUI=0
-container_running comfyui && COMFYUI=1
+(( ! DOCKER_ANSWERS )) || { container_running comfyui && COMFYUI=1; }
 if (( COMFYUI )); then
-    check "ComfyUI reachable at :8188"    "curl -sf --max-time 10 http://localhost:8188/system_stats"
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
+elif (( ! DOCKER_ANSWERS && LOADOUT_RC == 0 )) && loadout_expects comfyui; then
+    answer_check "ComfyUI reachable at :8188"    http://localhost:8188/system_stats
+elif (( ! DOCKER_ANSWERS )); then
+    warn "SKIP ComfyUI checks: cannot query docker"
 elif (( LOADOUT_RC == 0 )) && loadout_expects comfyui; then
     check "ComfyUI container running (the active loadout '$LOADOUT_PROFILE' has it)" false
 elif (( LOADOUT_RC == 0 )); then
@@ -101,8 +146,8 @@ fi
 # Config
 echo ""
 # inspect prints each variable as "NAME=value": an empty value has the quote right after "="
-check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep 'WEBUI_SECRET_KEY=[^\"]' | grep -v 'change-this'"
-check "ENABLE_SIGNUP=false set"            "output_has 'ENABLE_SIGNUP=false' docker inspect open-webui"
+docker_check "WEBUI_SECRET_KEY not default"       "docker inspect open-webui | grep 'WEBUI_SECRET_KEY=[^\"]' | grep -v 'change-this'"
+docker_check "ENABLE_SIGNUP=false set"            "output_has 'ENABLE_SIGNUP=false' docker inspect open-webui"
 # `! grep` alone succeeds on a missing file, on a directory (Docker makes one for
 # a bind mount of a missing file, see init-secrets.sh) and on an empty file
 SEARXNG_CFG="$(dirname "${BASH_SOURCE[0]}")/../configs/searxng/settings.yml"

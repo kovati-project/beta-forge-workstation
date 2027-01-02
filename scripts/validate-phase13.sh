@@ -9,34 +9,48 @@ usage() {
 Usage: bash scripts/validate-phase13.sh [-h|--help]
 
 Checks Phase 13: the Authentik containers and API, the Docker networks, the
-Authentik secrets in docker/.env, the Caddyfile, UFW and SSH, logging, the Caddy
-CA, the compose files and the Authentik directories. Changes nothing and never
+Authentik secrets in docker/.env, Caddy (its container, the Caddyfile it reads,
+and that it asks for a sign-in), UFW and SSH, logging, the Caddy CA, the compose
+files and the Authentik directories. Changes nothing and never
 asks for a password (sudo -n); run `sudo -v` first for what needs root.
 
 Environment:
   WORKSTATION_HOST  address in the printed setup link (default: the value in
                     docker/.env, else a built-in one)
+  CADDYFILE         the deployed Caddyfile (default /data/caddy/Caddyfile)
   SSHD_CONFIG       sshd configuration to read (default /etc/ssh/sshd_config)
 
 Exit status: 0 no check failed (warnings do not fail), 1 a check failed, 2 a bad
 argument.
+
+Docker is asked first. When it cannot be asked (not allowed, not running, not
+installed), that is a failed check with Docker's reason, what needs Docker is "not
+checked", and the other checks still run. A Docker that does not answer within
+DOCKER_CALL_TIMEOUT seconds (default 30) ends the run with exit status 1.
+A tool that is not installed is a failed check too, and what needs it is "not
+checked".
 USAGE
 }
 # shellcheck source=lib/args.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/args.sh"
 no_args "$@"
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(CDPATH="" cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/workstation-host.sh"  # WORKSTATION_HOST (#51)
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"          # env_file_value
 source "$REPO_ROOT/scripts/lib/loadout-state.sh"     # container_running (exact name)
+# shellcheck source=lib/boot-services.sh
+source "$REPO_ROOT/scripts/lib/boot-services.sh"     # caddy_disabled (for caddy-checks.sh)
 source "$REPO_ROOT/scripts/lib/docker-logs.sh"       # log size limits
 source "$REPO_ROOT/scripts/lib/ssh-access.sh"        # sshd_ports, ufw_ssh_rule, sshd_password_login
 # shellcheck source=lib/caddy-ca.sh
 source "$REPO_ROOT/scripts/lib/caddy-ca.sh"          # caddy_ca_state
+# shellcheck source=lib/caddy-checks.sh
+source "$REPO_ROOT/scripts/lib/caddy-checks.sh"      # check_container, check_authentik_ready, check_caddy
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"  # the networks compose defines
+source "$REPO_ROOT/scripts/lib/validate-docker.sh"   # time limit, Ctrl-C, docker_ask
 # The checks below read docker/, configs/ and .gitignore relative to the repo.
 cd "$REPO_ROOT"
 
@@ -66,33 +80,19 @@ echo ""
 
 # A tool that does not answer says nothing about what it was asked: still a failed
 # check, but not one that reports a container down or a file broken.
-DOCKER_ANSWERS=1
-docker ps -q >/dev/null 2>&1 || DOCKER_ANSWERS=0
+docker_ask || check_fail "$DOCKER_WHY"
+need_tools curl python3 || check_fail "$TOOLS_WHY"
 COMPOSE_ANSWERS=1
 docker compose version >/dev/null 2>&1 || COMPOSE_ANSWERS=0
 
-# check_authentik <container> <name>
-check_authentik() {
-    if [ "$DOCKER_ANSWERS" -eq 0 ]; then
-        check_fail "$2 not checked: cannot query docker"
-    elif container_running "$1"; then
-        check_pass "$2 running"
-    else
-        check_fail "$2 not running"
-    fi
-}
+# 1-3. Authentik server, worker, PostgreSQL and Redis
+check_container authentik "Authentik server"
+check_container authentik-worker "Authentik worker"
+check_container authentik-postgres "Authentik PostgreSQL"
+check_container authentik-redis "Authentik Redis"
 
-# 1-3. Authentik server, PostgreSQL and Redis containers running
-check_authentik authentik "Authentik server"
-check_authentik authentik-postgres "Authentik PostgreSQL"
-check_authentik authentik-redis "Authentik Redis"
-
-# 4. Authentik API health check
-if curl -sf --max-time 10 http://localhost:9080/-/health/live/ > /dev/null 2>&1; then
-    check_pass "Authentik API responding on :9080"
-else
-    check_fail "Authentik API not responding on :9080"
-fi
+# 4. Authentik API
+check_authentik_ready
 
 # 5. Compose file valid
 if [ "$COMPOSE_ANSWERS" -eq 0 ]; then
@@ -209,47 +209,11 @@ fi
 
 echo ""
 
-# ========== CADDY CONFIGURATION ==========
-echo "Caddy Security Configuration:"
+# ========== CADDY ==========
+echo "Caddy:"
 echo ""
 
-# 1. Caddyfile.security exists
-if [ -f "configs/caddy/Caddyfile.security" ]; then
-    check_pass "Caddy security configuration exists"
-else
-    check_fail "Caddyfile.security not found"
-fi
-
-# 2. Authentik forward auth configured
-# grep: 1 is "not in the file", more than 1 "the file could not be read".
-rc=0
-grep -q "forward_auth.*authentik" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Caddy Authentik forward auth configured" ;;
-    1) check_fail "Caddy forward auth not configured" ;;
-    *) check_fail "Caddy forward auth not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
-
-# 3. Internal TLS configured
-rc=0
-grep -q "tls internal" configs/caddy/Caddyfile.security 2>/dev/null || rc=$?
-case $rc in
-    0) check_pass "Internal TLS configured" ;;
-    1) check_fail "Internal TLS not configured" ;;
-    *) check_fail "Internal TLS not checked: cannot read configs/caddy/Caddyfile.security" ;;
-esac
-
-# 4. Caddy config has service routes
-# grep -c prints 0 and exits 1 when there is none.
-rc=0
-SERVICE_ROUTES=$(grep -c "handle /" configs/caddy/Caddyfile.security 2>/dev/null) || rc=$?
-if [ "$rc" -gt 1 ]; then
-    check_warn "Caddy routes not counted: cannot read configs/caddy/Caddyfile.security"
-elif [ "$SERVICE_ROUTES" -gt 5 ]; then
-    check_pass "Caddy routes configured ($SERVICE_ROUTES routes)"
-else
-    check_warn "Only $SERVICE_ROUTES Caddy routes found"
-fi
+check_caddy
 
 echo ""
 
@@ -305,7 +269,9 @@ else
 fi
 
 # 2. Docker daemon logging
-case "$(docker_log_limit_state /etc/docker/daemon.json)" in
+if tool_missing python3; then LOG_LIMIT="no-python"; else LOG_LIMIT=$(docker_log_limit_state /etc/docker/daemon.json); fi
+case "$LOG_LIMIT" in
+    no-python) check_warn "Log size limit not checked: $NO_TOOL" ;;
     limited) check_pass "New containers get a log size limit" ;;
     unlimited) check_warn "Container logs have no size limit: no max-size in /etc/docker/daemon.json (deploy-phase02.sh sets it)" ;;
     *) check_warn "Log size limit not checked: /etc/docker/daemon.json could not be read" ;;

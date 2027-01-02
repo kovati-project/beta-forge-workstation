@@ -144,9 +144,20 @@ export function formatAxisValue(v) {
 
 const pad = (n) => String(n).padStart(2, '0');
 
-// HH:MM, with the date prefixed when the window crosses days (12h and 24h).
+const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+// "UTC+2", "UTC-3:30"
+function utcOffset(d) {
+  const minutes = -d.getTimezoneOffset();
+  const rest = Math.abs(minutes) % 60;
+  return `UTC${minutes < 0 ? '-' : '+'}${Math.floor(Math.abs(minutes) / 60)}${rest ? `:${pad(rest)}` : ''}`;
+}
+
+// HH:MM, with the date prefixed when the window crosses days (12h and 24h). When the
+// clocks go back, one hour comes twice: its times also get their UTC offset.
 export function formatTime(ts, withDate = false) {
   const d = new Date(ts * 1000);
-  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const twice = [-3600, 3600].some((s) => clock(new Date((ts + s) * 1000)) === clock(d));
+  const hm = twice ? `${clock(d)} ${utcOffset(d)}` : clock(d);
   return withDate ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hm}` : hm;
 }

@@ -71,7 +71,7 @@ The script:
 1. Checks that `docker/.env` exists
 2. Creates `/data/authentik/` directories
 3. Starts `compose.auth.yml` (Postgres, Redis, Authentik server, Authentik worker)
-4. Polls `http://localhost:9080/-/health/live/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
+4. Polls `http://localhost:9080/-/health/ready/` — waits up to 300s (`PHASE13_AUTHENTIK_TIMEOUT`)
 5. Copies `configs/caddy/Caddyfile.security` to `/data/caddy/Caddyfile` (backing up a different one) and starts or reloads Caddy. A Caddy that cannot be started is reported and does not fail the phase. A `Caddyfile.security` that fails `caddy validate`, or a non-empty directory at `/data/caddy/Caddyfile`, does stop the script with an error
 6. Prints the next steps (Authentik setup, firewall, security audit)
 
@@ -98,28 +98,23 @@ Caddy asks Authentik before it passes a request on (`forward_auth` in `configs/c
 In the Authentik admin UI (`http://10.10.10.2:9080/if/admin/`):
 
 1. **Applications → Providers → Create → Proxy Provider**, mode **Forward auth (domain level)**: Authentication URL `https://ai.local`, cookie domain `ai.local`.
-2. **Applications → Applications → Create**: any name, with that provider.
+2. **Applications → Applications → Create**: any name, with that provider, Launch URL `blank://blank` (each app has a [tile of its own](../../docs/runbooks/authentik-https.md#tiles-on-the-authentik-page)).
 3. **Applications → Outposts → authentik Embedded Outpost → Edit**: select the application.
+4. On the workstation, `bash scripts/authentik-tiles.sh`: it sets up [who may open which app](../../docs/runbooks/authentik-https.md#who-can-open-which-app). Until then only `authentik Admins` can open them.
 
 Then follow the [authentik-https runbook](../../docs/runbooks/authentik-https.md) for the login address and the [caddy-subpaths runbook](../../docs/runbooks/caddy-subpaths.md) for the names the clients need.
 
 ---
 
-## Step 7 — Create User Groups
+## Step 7 — User Groups
 
-**Admin → Groups → Create:**
-
-| Group | Purpose |
-| ----- | ------- |
-| `admins` | Full access to all services, MFA required |
-| `users` | Standard access to inference, WebUI, voice |
-| `readonly` | Grafana/Langfuse read-only monitoring access |
+The groups **Administrator**, **Developer** and **User** are made by themselves and decide which apps a person can open: [Who can open which app](../../docs/runbooks/authentik-https.md#who-can-open-which-app), with how to add a person.
 
 ---
 
 ## Step 8 — Enable MFA for Admin Group
 
-**Admin → Groups → admins → Edit → Add Policy: TOTP Authenticator**
+**Admin → Groups → authentik Admins → Edit → Add Policy: TOTP Authenticator**
 
 After assigning, the next admin login will require TOTP setup. Use any TOTP app (Authy, Google Authenticator, etc.).
 
@@ -175,7 +170,7 @@ The audit checks: container privilege levels, Docker daemon configuration, SSH h
 ssh kasemo@10.10.10.2 "cd ~/share/src/beta-workstation && bash scripts/validate-phase13.sh"
 ```
 
-Expected: automated checks pass (Authentik API on `:9080`, secrets in `docker/.env`, networks present, compose files valid, storage directories ready).
+Expected: automated checks pass (Authentik and Caddy containers, Authentik API on `:9080`, the deployed Caddyfile, secrets in `docker/.env`, networks present, compose files valid, storage directories ready). Until forward auth is set up in Authentik, the two lines about the sign-in are warnings.
 
 ---
 

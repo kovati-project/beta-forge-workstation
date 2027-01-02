@@ -73,7 +73,7 @@ anything is saved and for a new config that leaves the field out. See
 | `LOADOUT_GPU_COUNT` | GPUs a custom loadout may use | `4` | number from 1 to 64; a fraction is cut off |
 | `LOADOUT_GPU_VRAM_GB` | GiB per GPU, the limit for a custom loadout's VRAM figure | `24` | number from 0.001 to 1000000 |
 | `LOADOUT_GPU_SLOTS` | GPU slots the Monitor page shows while the GPUs cannot be read | `4` | whole number from 1 to 64 |
-| `LOADOUT_GPU_TELEMETRY_TTL` | Seconds one GPU reading is reused | `1.5` | number; `0` turns the cache off |
+| `LOADOUT_GPU_TELEMETRY_TTL` | Seconds one GPU reading is reused | `1.5` | number; `0` keeps none; requests at the same moment still share one. While the driver does not answer, the last reading is still shown for up to 20 seconds |
 
 ## API, logs, alerts and voice
 
@@ -83,7 +83,8 @@ anything is saved and for a new config that leaves the field out. See
 | `ACTIVITY_LOG_MAX_ENTRIES` | Events kept in the activity log | `500` | whole number, at least 10 |
 | `ACTIVITY_LOG_MAX_BYTES` | Size limit of the activity log file | `524288` | whole number, at least 4096 |
 | `ALERT_FIRING_STALE_HOURS` | While Alertmanager is unreachable, a firing alert not seen for this long is no longer listed | `8` | number from 0.001 to 1000000 |
-| `VOICE_MAX_UPLOAD_MB` | Largest audio upload for transcription, in MiB | `25` | number from 0.001 to 1000000 |
+| `LOADOUT_MAX_REQUEST_MB` | Size limit for requests to loadout-manager, in MiB; a larger one is refused with 413. Audio uploads have `VOICE_MAX_UPLOAD_MB` instead. Set it in `docker/.env` | `10` | number from 1 to 1024 |
+| `VOICE_MAX_UPLOAD_MB` | Largest audio upload for transcription, in MiB. Set it in `docker/.env` | `25` | number from 0.001 to 1000000 |
 | `PIPER_VOICE` | Voice used when a request names none. Set it in `docker/.env`: the compose files pass it to loadout-manager, Piper and Open WebUI | `en_US-lessac-high` | a Piper voice name |
 | `LLM_PROXY_PORT` | Port of the [stable LLM address](runbooks/stable-llm-endpoint.md). Caddy, n8n, Dify and OpenHands expect 8801 | `8801` | a port from 0 to 65535; `0` turns the listener off |
 | `LLM_PROXY_CONNECT_TIMEOUT` | Seconds it waits to connect to vLLM. Read on each request | `5` | number above 0 |
@@ -207,18 +208,22 @@ naming the setting, and uses the default in the last column.
 | `PHASE05_SEARXNG_TIMEOUT` | `deploy-phase05.sh` | SearXNG on :8080, after Open WebUI | `60` |
 | `PHASE07_TIMEOUT` | `deploy-phase07.sh` | Label Studio on :8081 and JupyterLab on :8888, this long for each | `300` |
 | `PHASE08_TIMEOUT` | `deploy-phase08.sh` | the started containers to run, then n8n on :5678, this long for each | `120` |
-| `PHASE09_TIMEOUT` | `deploy-phase09.sh` | MinIO, Qdrant and PostgreSQL to answer, this long for each | `120` |
+| `PHASE09_TIMEOUT` | `deploy-phase09.sh`, `validate-phase09.sh` | MinIO, Qdrant, PostgreSQL and Langfuse (deploy), this long for each; the health check or page of a Langfuse that just started (validate) | `120` |
 | `PHASE09_PG_TIMEOUT` | `deploy-phase09.sh` | PostgreSQL on its first start, while `init.sql` is applied; also this script's default for `DB_WAIT_TIMEOUT`. From 0 to 3600: more is cut to 3600, anything else gives a warning and `180` | `180` |
-| `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus, Alertmanager and Grafana (deploy), cAdvisor (validate), this long for each | `120` |
+| `PHASE10_TIMEOUT` | `deploy-phase10.sh`, `validate-phase10.sh` | Prometheus, Alertmanager, cAdvisor and Grafana (deploy), cAdvisor and, up to 60 s, a DCGM exporter with no metrics yet (validate), this long for each | `120` |
 | `PHASE10_SCRAPE_WAIT` | `validate-phase10.sh` | the next Prometheus scrape, before it looks again at a target that reads as down although its service is healthy | the scrape interval in `configs/prometheus/prometheus.yml` (`15` when that cannot be read) |
 | `PHASE11_OVERSEER_TIMEOUT` | `deploy-phase11.sh` | the OpenHands overseer to be healthy, when it is switched on | `180` |
 | `PHASE12_TIMEOUT` | `deploy-phase12.sh` | Piper on :5000 (the first start downloads the voice) | `300` |
 | `PHASE13_AUTHENTIK_TIMEOUT` | `deploy-phase13.sh` | Authentik on :9080 (the first start runs its database migrations) | `300` |
+| `AUTHENTIK_TILES_TIMEOUT` | `authentik-tiles.sh` | the one call into `authentik-worker` that updates the tiles and access rules | `300` |
 | `AUTHENTIK_WAIT_TIMEOUT` | `start-all.sh` | the Authentik server to be healthy | `180` |
-| `DOCKER_CALL_TIMEOUT` | `healthcheck.sh`, `predeploy-check.sh` | Docker to answer one call. Both ask it once first; a call that gets no answer in time ends the script with exit 1 ("Docker does not answer"). `0` counts as the default | `30` |
+| `DOCKER_CALL_TIMEOUT` | `healthcheck.sh`, `predeploy-check.sh`, `setup-minio-buckets.sh`, `reset-secrets.sh`, `validate-phaseNN.sh`, `deploy-phase11.sh` | Docker to answer one call. A call that gets no answer in time ends the script with exit 1: "Docker does not answer", or for the calls into the container in `setup-minio-buckets.sh`, "MinIO is not answering". The one call that logs in to MinIO and checks the buckets gets five times as long. The validate scripts fail only the check, and go on, when a `docker exec` gets no answer: PostgreSQL gets this long, the MCP servers and Prometheus twice and ComfyUI-Manager four times as long (the completions of `validate-phase11.sh` have their own limit of 75 s). `healthcheck.sh`, `predeploy-check.sh` and the validate scripts ask Docker once first. `deploy-phase11.sh` uses it for the state of an OpenHands that does not answer, and only warns when Docker does not say. `0` counts as the default | `30` |
+| `MC_CALL_TIMEOUT` | `sync-checkpoints.sh` | MinIO to answer a login or a listing. The upload itself has no limit. `0` counts as the default | `120` |
+| `DATA_DISK_TIMEOUT` | `start-all.sh`, `healthcheck.sh`, `backup.sh`, `setup-storage.sh`, `mark-data-disk.sh` | the data disk to answer one look at it. `0` and anything that is not a whole number count as the default, without a warning | `10` |
 | `DB_WAIT_TIMEOUT` | `start-all.sh`, `update.sh`, `deploy-phase09.sh`, `deploy-phase13.sh` | databases and Redis to be healthy, before what needs them. From 0 (look once) to 3600, else a warning and the default. The Loadout Manager has a setting of the same name, set in [`docker/.env`](../docker/.env.example) | `180` (`deploy-phase09.sh`: `PHASE09_PG_TIMEOUT`) |
 | `DB_STABLE_INTERVAL` | the same scripts | how long a database without a healthcheck has to stay up to count as healthy. From 1 to 300, else a warning and the default | `5` |
 | `DEPLOY_UI_SWITCH_WAIT` | `deploy-ui.sh`, `deploy-phase06.sh`, `start-all.sh` | a running loadout switch to end, and other work of the Loadout Manager that a restart would cut off (`busy` of `GET /status`: a secret rotation, an image update or rollback, a config update, a service start, stop or restart, the setup wizard's image pull), before loadout-manager is restarted or recreated; the limit is for all of it together. Not waited for: a model download, which the script says has to be started again (what it has fetched is kept), and a backup, which runs in a container of its own and goes on. A whole number of up to six digits, else a warning and the default. `start-all.sh` also stops at what the boot unit's time limit leaves (never more than 360); it then leaves the running manager in place and exits non-zero | `600` |
+| `RESET_STOP_TIMEOUT` | `reset-secrets.sh` | one stack to stop, before anything is deleted; a stack that takes longer ends the run. `0` counts as the default. Its other docker calls use `DOCKER_CALL_TIMEOUT` | `600` |
 
 `LOADOUT_STOP_WAIT` and `DIFY_START_TIMEOUT` are in the table above.
 

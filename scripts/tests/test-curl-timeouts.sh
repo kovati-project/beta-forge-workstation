@@ -190,6 +190,7 @@ mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$REPO/loadout-manager/static" "$WOR
 cp -R "$REAL_ROOT/configs" "$REPO/"
 cp "$REAL_ROOT"/docker/compose.*.yml "$REPO/docker/"     # never docker/.env
 cp "$REAL_ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
+sed "s#/data/#$DATA/#g" "$REAL_ROOT/scripts/lib/databases.sh" > "$REPO/scripts/lib/databases.sh"
 for f in "$REAL_ROOT"/scripts/{deploy,validate}-phase*.sh; do
     sed "s#/data/#$DATA/#g" "$f" > "$REPO/scripts/${f##*/}"
 done
@@ -203,7 +204,10 @@ done
 for f in main.py requirements.txt Dockerfile static/index.html; do
     touch "$REPO/loadout-manager/$f"
 done
+echo '<!doctype html>' > "$REPO/loadout-manager/static/index.html"   # deploy-ui.sh wants a page
 cp "$REAL_ROOT/loadout-manager/profiles.yaml" "$REPO/loadout-manager/"
+mkdir -p "$DATA/caddy"                                   # as deployed: phase 13 reads it
+cp "$REPO/configs/caddy/Caddyfile.security" "$DATA/caddy/Caddyfile"
 cat > "$REPO/docker/.env" <<'EOF'
 WORKSTATION_HOST=test.host
 MCP_AUTH_TOKEN=fake-mcp-token-for-test
@@ -220,11 +224,12 @@ cat > "$WORK/bin/curl" <<EOF
 REAL_CURL='$REAL_CURL' PORT='$PORT' WORK='$WORK'
 EOF
 cat >> "$WORK/bin/curl" <<'EOF'
-args=() url="" max=none out="" prev=""
+args=() url="" max=none out="" prev="" status=""
 for a in "$@"; do
     case "$prev" in
         --max-time|-m) max=$a; a=0.2 ;;
         -o) out=$a; [[ "$a" == /dev/null ]] || a="$WORK/curl.out" ;;
+        -w) status=1 ;;
     esac
     case "$a" in
         http://localhost:*) url=$a ;;
@@ -244,7 +249,7 @@ fi
 case "$url" in
     */v1/models) body='{"data":[{"id":"qwen3.8-27b"},{"id":"nomic-embed-text"}]}' ;;
     */health) body='{"status":"ok"}' ;;
-    */audio/speech) body='RIFF' ;;
+    */audio/speech) body='RIFF0000WAVE, more than the 44 bytes of a WAV header' ;;
     */audio/transcriptions) body='the quick brown fox' ;;
     */loadouts) body='{}' ;;
     *) body='<div id="root"></div>' ;;
@@ -253,6 +258,12 @@ case "$out" in
     "") echo "$body" ;;
     /dev/null) ;;
     *) echo "$body" > "$WORK/curl.out" ;;
+esac
+# validate-phase12.sh reads the file it names with -o, and asks for the status (-w)
+case "$url" in
+    http://localhost:5000/*|http://localhost:9099/*)
+        [[ -z "$out" || "$out" == /dev/null ]] || echo "$body" > "$out"
+        [[ -z "$status" ]] || printf 200 ;;
 esac
 EOF
 # STUB_PS: the running containers. Before a compose `up` there is no container to
@@ -271,6 +282,8 @@ case "$1 ${2:-}" in
         [[ " $* " != *" config --services "* ]] \
             || awk '/^[a-z]/ { s = /^services:/ } s && /^  [a-z0-9_-]+:/ { sub(/:.*/, ""); print $1 }' "$file" ;;
     "inspect "*)
+        # STUB_LANGFUSE: state and health of a Langfuse container (validate-phase09)
+        if [[ "${!#}" == langfuse && -n "${STUB_LANGFUSE:-}" ]]; then echo "$STUB_LANGFUSE"; exit 0; fi
         grep -q '^docker compose .* up ' "$CALL_LOG" || exit 1
         case "$*" in
             "inspect authentik "*) echo "${STUB_AUTHENTIK:-healthy}" ;;
@@ -294,7 +307,7 @@ run() {
     : > "$CURL_LOG"; : > "$CALL_LOG"
     (cd "$REPO" && env -i HOME="$WORK/home" PATH="$WORK/bin:/usr/bin:/bin" \
         CURL_HANG="$hang" CURL_LOG="$CURL_LOG" CALL_LOG="$CALL_LOG" \
-        LOADOUT_STATE_FILE="$WORK/no-state.json" "$@" \
+        LOADOUT_STATE_FILE="$WORK/no-state.json" CADDYFILE="$DATA/caddy/Caddyfile" "$@" \
         timeout -k 2 30 bash "scripts/$script" "${args[@]}") > "$WORK/out" 2>&1 < /dev/null
     RC=$?
     OUT=$(sed 's/\x1b\[[0-9;]*m//g' "$WORK/out")
@@ -349,27 +362,31 @@ limit_was 10 :8081/
 limit_was '10 5' :8888/jupyter/login    # the check, then the 404 question
 run . validate-phase08.sh
 expect "phase 08" fail '✗ n8n HTTP responding' 'Phase 08 NOT READY'
-run . validate-phase09.sh
+run . validate-phase09.sh STUB_LANGFUSE="running healthy"
 expect "phase 09" fail '✗ MinIO API not responding' '✗ Qdrant REST API not responding' \
-    '⊘ Langfuse not responding' 'Phase 09 has '
+    '✗ Langfuse not responding on :3002 (no answer' 'Phase 09 has '
+limit_was 10 :3002
 run . validate-phase10.sh PHASE10_TIMEOUT=1
 expect "phase 10" fail '✗ Prometheus not responding' '✗ Alertmanager not responding' \
     '✗ Node Exporter not responding' '✗ Prometheus targets could not be read' '⊘ No alert rules loaded' 'Phase 10 has '
 run . validate-phase11.sh STUB_PS="openhands"
 expect "phase 11" fail '✗ vllm-4gpu not serving' '✗ vllm-embed not serving' '✗ OpenHands not responding' \
-    '⊘ FIM completion test failed' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
+    'vllm-4gpu completion not tried' '⊘ Could not query vLLM models on :8003' 'Phase 11 has '
+run ':8002/v1/completions' validate-phase11.sh STUB_PS="openhands"
+expect "phase 11, only the completion hangs" fail '✓ vllm-4gpu serving qwen3.8-27b' \
+    '✗ vllm-4gpu fill-in-the-middle completion failed: no answer within 60 s' 'Phase 11 has '
 limit_was 60 :8002/v1/completions
 run . validate-phase12.sh STUB_PS="whisper piper piper-openai"
-expect "phase 12" fail '✗ Piper API not responding' '⊘ Whisper API not responding' \
-    '⊘ Whisper transcription test inconclusive' '⊘ Piper TTS test inconclusive' \
-    '⊘ Round trip skipped (TTS failed)' 'Phase 12 has '
+expect "phase 12" fail '✗ Piper API not responding' '✗ Whisper API not responding' \
+    '✗ Piper TTS request failed: no answer in 120 s' '✗ Round trip mismatch: no response' 'Phase 12 has '
 run ':9099/(v1|api)' validate-phase12.sh STUB_PS="whisper piper piper-openai"
-expect "phase 12, only transcription hangs" fail '⊘ Whisper transcription test inconclusive' \
-    '✗ Round trip mismatch: no response' 'loaded whisper model(s): no answer'
+expect "phase 12, only transcription hangs" fail '✓ Piper TTS API working' \
+    '✗ Whisper transcription failed: no answer in 600 s' '⊘ Round trip skipped (the first transcription'
 limit_was 600 :9099/v1/audio/transcriptions
 limit_was 120 :5000/v1/audio/speech
 run . validate-phase13.sh STUB_PS="authentik"
-expect "phase 13" fail '✗ Authentik API not responding on :9080' 'Phase 13 has '
+expect "phase 13" fail '✗ Authentik API not responding on :9080' \
+    "✓ $DATA/caddy/Caddyfile is the same as" 'Phase 13 has '
 
 echo "deploy scripts"
 run . deploy-phase05.sh

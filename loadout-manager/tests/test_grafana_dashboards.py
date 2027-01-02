@@ -156,3 +156,15 @@ def test_vllm_dashboard_uses_the_provisioned_datasource():
     doc = json.loads(VLLM.read_text(encoding="utf-8"))
     for item in doc["panels"] + doc["templating"]["list"]:
         assert item["datasource"] == {"type": "prometheus", "uid": uid}, item.get("title") or item["name"]
+
+
+def test_cpu_busy_gauge_is_the_query_promtool_runs_beside_a_gap():
+    """The Monitor page's CPU query for one host; promtool runs that one in CI."""
+    path = next(p for p in DASHBOARDS if p.name == "node-exporter-full.json")
+    [expr] = [e for title, e in _queries(path) if title == "CPU Busy"]
+    assert expr.count("node_cpu_seconds_total{") == 2
+    assert expr.count('instance="$node",job="$job"}[$__rate_interval]') == 2
+    plain = (expr.replace(',instance="$node",job="$job"}', "}").replace('{instance="$node",job="$job"}', "")
+             .replace("$__rate_interval", "60s"))
+    doc = yaml.safe_load((REPO / "configs/prometheus/tests/history_test.yml").read_text(encoding="utf-8"))
+    assert f"round({plain}, 0.01)" in {c["expr"] for t in doc["tests"] for c in t["promql_expr_test"]}

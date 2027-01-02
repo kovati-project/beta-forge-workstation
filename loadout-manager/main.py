@@ -6,7 +6,7 @@ Extends with Kovati OS backend API for all frontend operations.
 """
 
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 import subprocess
 import threading
@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 import config
 from api import create_router
 from api import access as api_access
+from api import live
 from api.ui_files import UIFiles
 from api import backup as backup_api
 from api.gpu import HEALTH_LIMIT, cached_gpu_telemetry, read_gpu_telemetry
@@ -46,7 +47,10 @@ from api import errors as api_errors
 from api import hostpath
 from api import whisper_watch
 from api import service_probe
+from api.caller_left import CallerLeft, unless_gone
 from api import container_watch
+from api import leftovers
+from api import job_watch
 from api import alert_ends
 from api import notify
 from api import llm_proxy
@@ -57,9 +61,10 @@ from api import schedule_missed
 from api import profiles_file
 from api import runtime
 from api import restart_busy
+from api.request_size import RequestSizeLimit
 from api.envfile import EnvPendingError, EnvUncheckedError
 from api.log_limit import warn_occasionally
-from api.activity import log_event
+from api.activity import activity_log, log_event
 
 # api/secrets.py reaches back for the switch/rotation slot and the active profile's
 # environment; hand it this module rather than let it import one by name.
@@ -76,6 +81,11 @@ app = FastAPI(title="Loadout Manager", version=version_api.get_version())
 api_errors.install(app)
 
 # ── Middleware ───────────────────────────────────────────────────────────────
+
+# Added first, so innermost: other refusals come before it, and CORS covers its 413.
+app.add_middleware(RequestSizeLimit)
+# Event streams follow changes to access settings and keys (api/live.py).
+app.add_middleware(live.EventStreams)
 
 # CORS: explicit origins only (WORKSTATION_HOST, ai.local, localhost, plus
 # LOADOUT_ALLOWED_ORIGINS), never "*" together with credentials (FR-03). The UI
@@ -378,6 +388,24 @@ def load_state() -> None:
         _state_unread = True
         warn_occasionally(logger, "Ignoring unreadable state file %s (%s)",
                           STATE_PATH, type(e).__name__)
+
+
+# When this process started, and how long after that a state file that could not be
+# read still counts as "not known yet" (what_runs_known). It is read again on every
+# scheduler pass; one that is still unreadable after this is not going to be.
+_STARTED = time.monotonic()
+STATE_UNREAD_WAIT_S = 120.0
+
+
+def what_runs_known() -> bool:
+    """False while what runs may still change without anyone acting: a switch that a
+    restart cut off (switch_recovery settles it), or a state file not read yet that
+    is still read again (no save tried since; STATE_UNREAD_WAIT_S after start at
+    most). The LLM endpoint then asks clients to retry instead of "no loadout"."""
+    if state.get("switch_in_progress"):
+        return False
+    return not (_state_unread and not _state_save_tried
+                and time.monotonic() - _STARTED < STATE_UNREAD_WAIT_S)
 
 
 def _retry_state_read() -> None:
@@ -753,12 +781,14 @@ def get_gpu_telemetry(cached: bool = False, limit: Optional[float] = None) -> Di
     up to `limit` seconds for the driver. The activation gates use the default, a
     fresh read."""
     telemetry = cached_gpu_telemetry(limit) if cached else read_gpu_telemetry()
-    _annotate_gpus(telemetry["gpus"])
+    _annotate_gpus(telemetry["gpus"] + telemetry["unreadable"])
     return telemetry
 
 
 def _telemetry_summary(telemetry: Dict) -> Dict:
-    return {"available": telemetry["available"], "error": telemetry["error"]}
+    return {"available": telemetry["available"], "error": telemetry["error"],
+            "unreadable": [{k: u[k] for k in ("index", "error", "nvlink_bridge")}
+                           for u in telemetry["unreadable"]]}
 
 
 def get_gpu_info() -> List[Dict]:
@@ -1126,6 +1156,7 @@ async def do_switch(profile_name: str):
         switch_steps._abort_if_env_pending(profile_name, profile)
         await _set_phase("stopping")
         switch_outcome.stop_watch()     # its containers go down now
+        job_watch.taken_down()
         switch_recovery.begin(profile_name)
         marked = True
         failures = await switch_steps.stop_all_services()
@@ -1253,6 +1284,7 @@ async def ws_events(websocket: WebSocket):
         return
     await websocket.accept()
     _ws_clients.add(websocket)
+    watch = live.watch_socket(websocket)
     try:
         await websocket.send_json(await _current_state_event())
         while True:
@@ -1264,6 +1296,7 @@ async def ws_events(websocket: WebSocket):
     except Exception as e:
         logger.debug(f"WebSocket closed: {e}")
     finally:
+        watch.cancel()
         _ws_clients.discard(websocket)
 
 
@@ -1286,6 +1319,8 @@ def list_loadouts():
             "nvlink_pairs": _profile_nvlink_pairs(p, pairs),
             "active": name == state["active_profile"],
             "custom": bool(p.get("custom")),
+            # For PUT /loadouts/{name}; custom loadouts only.
+            **({"version": p["version"]} if p.get("version") else {}),
             # Why its vLLM services would find no model (slot links); [] if none.
             "model_warnings": models_api.slot_warnings(p.get("services") or []),
         }
@@ -1298,14 +1333,16 @@ def get_status():
 
     `gpus` is always a list. `gpu_telemetry.available` is false (with `error`)
     when NVML could not be read; `gpus` is then [] because there is no data,
-    not because the hardware is idle. Each GPU's `vram_used_gb`,
+    not because the hardware is idle. `gpu_telemetry.unreadable` lists the GPUs
+    ({index, error, nvlink_bridge}) that could not be read while others were. Each GPU's `vram_used_gb`,
     `vram_total_gb` and `vram_free_gb` are GiB (2**30 bytes) despite the
     names, as is each profile's `vram_required_gb`.
 
     `health` is about the start of the active loadout (api/switch_outcome.py):
     null, or {state, services} with state "waiting" (started, not healthy yet),
     "not_healthy" (a service keeps restarting or has exited) or "unknown"
-    (Docker did not answer). null says that there is nothing to report: all were
+    (Docker did not answer). Later "job_finished", "job_stopped" or "job_failed"
+    say how its training job ended (api/job_watch.py). null says that there is nothing to report: all were
     healthy when last looked, or nothing is watched, as after a restart of
     loadout-manager. It is what the watch last saw; nothing is asked for here.
     """
@@ -1450,6 +1487,7 @@ async def do_stop() -> None:
     was_active = state["active_profile"]
     try:
         switch_outcome.stop_watch()
+        job_watch.taken_down()
         switch_recovery.begin(None)
         was_active = state["active_profile"]
         failures = await switch_steps.stop_all_services()
@@ -1502,8 +1540,17 @@ def _loadout_catalog() -> Dict[str, Dict]:
         raise HTTPException(503, "Cannot read the managed compose files; see the loadout-manager log")
 
 
-def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict:
+def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str,
+                   version: Optional[str] = None) -> Dict:
     """Create/update/delete a custom loadout. Raises HTTPException."""
+    # A delete and POST /schedule take turns, so that no entry is added for a
+    # loadout on its way out. Taken before any lock either of them takes.
+    with _schedule_loadout_lock if op == "delete" else contextlib.nullcontext():
+        return _apply_loadout_change(op, name, spec, actor, version)
+
+
+def _apply_loadout_change(op: str, name: str, spec: Optional[Dict], actor: str,
+                          version: Optional[str]) -> Dict:
     builtins = load_builtin_profiles()
     # An unusable entry keeps its name; deleting a custom loadout of that name is allowed.
     if name in builtins or (op != "delete" and name in builtins.unusable):
@@ -1523,13 +1570,16 @@ def _write_loadout(op: str, name: str, spec: Optional[Dict], actor: str) -> Dict
     try:
         profile, warnings = custom_loadouts.write(
             op, name, spec, builtins, secrets_api.COMPOSE_DIR,
-            switch_steps.MANAGED_COMPOSE_FILES)
+            switch_steps.MANAGED_COMPOSE_FILES, version=version)
     except custom_loadouts.LoadoutError as e:
         raise HTTPException(422, {"message": "Invalid loadout", "errors": e.errors})
     except FileExistsError:
         raise HTTPException(409, f"A loadout named '{name}' already exists")
     except KeyError:
         raise HTTPException(404, f"No custom loadout '{name}'")
+    except custom_loadouts.Changed:
+        raise HTTPException(409, {"message": f"'{name}' has been changed since it was opened, "
+                                             f"so nothing was saved", "code": "changed"})
     except custom_loadouts.Unreadable as e:
         logger.exception(f"Custom loadout {op} '{name}' failed")
         raise HTTPException(503, str(e))
@@ -1559,6 +1609,8 @@ def loadout_catalog():
         "skipped": {**custom_loadouts.skipped(),
                     **{f"service {n}": e["unusable"]
                        for n, e in catalog.items() if "unusable" in e}},
+        # About the custom loadouts file; nothing here is left out.
+        "notes": custom_loadouts.notes(),
     }
 
 
@@ -1573,8 +1625,10 @@ def create_loadout(body: Dict):
 
 @app.put("/loadouts/{name}")
 def update_loadout(name: str, body: Dict):
-    spec = {k: v for k, v in body.items() if k != "name"}
-    return _write_loadout("update", name, spec, actor="user")
+    """``version`` (optional): the one GET /loadouts gave. A loadout changed since
+    then is not saved over (409, code "changed"); without it, the last save wins."""
+    spec = {k: v for k, v in body.items() if k not in ("name", "version")}
+    return _write_loadout("update", name, spec, actor="user", version=body.get("version"))
 
 
 @app.delete("/loadouts/{name}")
@@ -1626,6 +1680,7 @@ class _AssistantOps:
             "gpus": [{"index": g["index"], "vram_free_gb": g.get("vram_free_gb"),
                       "vram_total_gb": g.get("vram_total_gb")} for g in telemetry["gpus"]],
             "gpu_telemetry_available": telemetry["available"],
+            "gpus_without_reading": [u["index"] for u in telemetry["unreadable"]],
         }
 
     def _outbound(self, text: Optional[str]) -> Optional[str]:
@@ -1818,17 +1873,19 @@ async def test_assistant_config(name: str, body: Optional[Dict] = None):
 
 
 @app.post("/api/assistant/chat")
-async def assistant_chat(body: Dict):
+async def assistant_chat(body: Dict, request: Request):
     """One user turn: body.messages is the [{role, content}] history, last one
     from the user. The assistant may call loadout tools; see api/assistant.py.
-    Activate/stop come back as `proposals` for the user to confirm."""
+    Activate/stop come back as `proposals` for the user to confirm. The turn stops
+    when the caller disconnects."""
     cfg = await asyncio.to_thread(assistant_api.load_config)   # the store lock: not on the loop
     catalog = _loadout_catalog()
     try:
-        return await assistant_api.chat(body.get("messages"), cfg,
-                                        _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
-                                        catalog, custom_loadouts.GPU_COUNT,
-                                        custom_loadouts.CARD_VRAM_GB)
+        return await unless_gone(request, assistant_api.chat(
+            body.get("messages"), cfg, _AssistantOps(hosted=assistant_api.is_hosted(cfg)),
+            catalog, custom_loadouts.GPU_COUNT, custom_loadouts.CARD_VRAM_GB))
+    except CallerLeft:
+        return Response(status_code=499)
     except ValueError as e:
         raise HTTPException(422, str(e))
     except assistant_api.AssistantUnavailable as e:
@@ -2001,6 +2058,11 @@ def render_metrics() -> str:
            [] if _scheduled_switch_last_failure is None
            else [({}, _scheduled_switch_last_failure)])
 
+    metric("loadout_schedule_file_usable",
+           "0 while the schedule file cannot be used, so no scheduled switch runs "
+           "(alert ScheduleFileUnusable), else 1.",
+           [({}, int(not _schedule_unreadable))])
+
     # The nightly backup (#578), from the runs' manifests (api/backup.py).
     backups = backup_api.health()
     metric("loadout_backup_data_available",
@@ -2046,6 +2108,8 @@ schedule: List[Dict] = []
 # is not what the file holds. Nothing runs from it and nothing is saved over it.
 _schedule_unreadable = False
 _schedule_lock = threading.Lock()
+# Held by a loadout delete (_write_loadout) and by POST /schedule.
+_schedule_loadout_lock = threading.Lock()
 _scheduler_task = None
 _last_fired: Dict[str, str] = {}
 # Strong references to in-flight switch tasks: the event loop only keeps weak
@@ -2220,22 +2284,61 @@ def _is_schedule_entry(entry) -> bool:
     return True
 
 
+_SCHEDULE_UNUSABLE = "the switch schedule file cannot be used"
+
+
+def _schedule_lines() -> list:
+    """The Activity feed's entries about the schedule file, newest first. The
+    feed outlives restarts, so what is compared with it is not repeated by one."""
+    return [e for e in list(activity_log) if e["type"] == "loadout"
+            and e["detail"].startswith("the switch schedule file ")]
+
+
+def _schedule_trouble_reported() -> bool:
+    """Has the feed been told the file is unusable, and not since that it is
+    usable again?"""
+    lines = _schedule_lines()
+    return _schedule_unreadable or bool(lines) and lines[0]["detail"].startswith(_SCHEDULE_UNUSABLE)
+
+
+def _report_schedule_trouble(why: str) -> None:
+    """Tell the feed, unless its last line about the file says the same. A read
+    that fails after another reason was given adds nothing: a failing disk can
+    alternate the two on every pass."""
+    text = (f"{_SCHEDULE_UNUSABLE} ({why}): no scheduled switch runs until it is "
+            "fixed, and it is not changed")
+    lines = _schedule_lines()
+    last = lines[0]["detail"] if lines else ""
+    if last == text or (why == "it cannot be read" and last.startswith(_SCHEDULE_UNUSABLE)):
+        return
+    log_event("loadout", text)
+
+
 def load_schedule() -> None:
     """Read the schedule file, all of it or nothing: with one entry unusable,
     running the others could leave the wrong loadout up."""
     global schedule, _schedule_unreadable
+    why = "it cannot be read"           # for the Activity feed: no path, no content
     try:
         raw = SCHEDULE_PATH.read_bytes()
+        why = "it is not a list of schedule entries"
         if not raw.strip():
             logger.warning("The schedule file %s is empty: no switch is scheduled", SCHEDULE_PATH)
         loaded = json.loads(raw) if raw.strip() else []
-        if not isinstance(loaded, list) or not all(map(_is_schedule_entry, loaded)):
+        if not isinstance(loaded, list):
             raise ValueError("not a list of schedule entries")
+        for number, entry in enumerate(loaded, 1):
+            why = f"entry number {number} cannot be used"
+            if not _is_schedule_entry(entry):
+                raise ValueError("not a schedule entry")
     except FileNotFoundError:
+        if _schedule_trouble_reported():
+            log_event("loadout", "the switch schedule file is gone: no switch is scheduled")
         _schedule_unreadable = False
         return
     except (OSError, ValueError, RecursionError) as e:
         schedule = []
+        _report_schedule_trouble(why)
         _schedule_unreadable = True
         warn_occasionally(logger, "The schedule file %s cannot be read (%s): no scheduled "
                           "switch runs, and it is not changed", SCHEDULE_PATH, type(e).__name__)
@@ -2271,6 +2374,13 @@ def load_schedule() -> None:
         except Exception as e:
             logger.warning(f"Could not persist schedule: {e}")
         _count_interrupted_runs(interrupted)
+    # The app writes "[]" for no entries: an empty file was emptied by something else.
+    if not raw.strip() and schedule_missed.entries_last_seen(SCHEDULE_PATH):
+        log_event("loadout", "the switch schedule file is empty, although switches were "
+                  "scheduled: none runs now; add them again or restore the file")
+    elif _schedule_trouble_reported():
+        log_event("loadout", "the switch schedule file can be used again: "
+                  f"{len(loaded)} scheduled switch(es) loaded")
     schedule = loaded
     _schedule_unreadable = False
     logger.info(f"Loaded {len(schedule)} schedule entries")
@@ -2424,10 +2534,56 @@ async def scheduler_loop() -> None:
         await asyncio.sleep(30)
 
 
+def _due_weekdays(days: Optional[list]) -> set:
+    """The weekdays _entry_due() lets an entry with `days` run on."""
+    return {day for day in range(7) if not days or day in days}
+
+
+def _missing_loadout(name: str, profiles: Dict) -> Optional[str]:
+    """What to say about an entry's loadout when `profiles` does not have it."""
+    if name in profiles:
+        return None
+    skipped = custom_loadouts.skipped()
+    # Left out, or in a file that cannot be read: not the same as never made.
+    why = (skipped.get(name) or skipped.get("(custom loadouts file)")
+           or skipped.get("(custom loadouts)"))
+    return f"loadout '{name}' cannot be used: {why}" if why else f"there is no loadout '{name}'"
+
+
+def _with_problems(entries: List[Dict]) -> List[Dict]:
+    """`entries` as GET /schedule lists them: a copy of one that cannot run as
+    written, or whose loadout is not there, says so in `problems`."""
+    try:
+        profiles = load_profiles()
+    except Exception as e:      # the list is still given; what is there is not known
+        warn_occasionally(logger, "GET /schedule: cannot read the loadouts (%s)",
+                          type(e).__name__)
+        profiles = None
+    listed, taken = [], {}      # taken: (id, time) -> weekdays of the enabled entries above
+    for entry in entries:
+        found = []
+        days = _due_weekdays(entry.get("days"))
+        if _normalize_time(entry["time"]) != entry["time"]:
+            found.append("time is not HH:MM (24h), so it never runs")
+        if not days:
+            found.append("days names no day (0 = Monday to 6 = Sunday), so it never runs")
+        if entry.get("enabled", True):
+            same = (entry["id"], entry["time"])     # _last_fired is by id
+            if days & taken.get(same, set()):
+                found.append("an entry above has the same id and time, so this one is not "
+                             "run when both are due")
+            taken[same] = days | taken.get(same, set())
+        missing = None if profiles is None else _missing_loadout(entry["profile"], profiles)
+        if missing:
+            found.append(missing)
+        listed.append({**entry, "problems": found} if found else entry)
+    return listed
+
+
 @app.get("/schedule")
 async def list_schedule():
     _require_schedule()         # an empty list would say there are none
-    return {"schedule": schedule, "timezone": _schedule_tz_label()}
+    return {"schedule": _with_problems(schedule), "timezone": _schedule_tz_label()}
 
 
 def _schedule_fields(entry: Dict) -> Dict:
@@ -2466,11 +2622,18 @@ def _schedule_fields(entry: Dict) -> Dict:
 
 @app.post("/schedule")
 async def add_schedule(entry: Dict):
-    fields = _schedule_fields(entry)
-    _require_schedule()
-    new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
-    _save_schedule_change(schedule + [new], "the entry was not added")
-    schedule.append(new)
+    # A loadout delete holds the lock in a worker thread while it writes: waited
+    # for without blocking the event loop. Nothing below awaits.
+    while not _schedule_loadout_lock.acquire(blocking=False):
+        await asyncio.sleep(0.05)
+    try:
+        fields = _schedule_fields(entry)
+        _require_schedule()
+        new = {"id": f"sch-{int(time.time() * 1000)}", **fields}
+        _save_schedule_change(schedule + [new], "the entry was not added")
+        schedule.append(new)
+    finally:
+        _schedule_loadout_lock.release()
     return new
 
 
@@ -2542,6 +2705,17 @@ async def _stop_service_probe():
 
 
 @app.on_event("startup")
+async def _start_leftover_cleanup():
+    """Clean up temporary files left by an interrupted save."""
+    leftovers.start()
+
+
+@app.on_event("shutdown")
+async def _stop_leftover_cleanup():
+    await leftovers.stop()
+
+
+@app.on_event("startup")
 async def _start_container_watch():
     """Restart counts and OOM events for /metrics; detection only."""
     container_watch.start()
@@ -2572,6 +2746,17 @@ async def _stop_alert_ends():
 @app.on_event("shutdown")
 async def _stop_alert_queue():
     await notify.stop()
+
+
+@app.on_event("startup")
+async def _start_job_watch():
+    """How a training job of the active loadout ends; it only reads from Docker."""
+    job_watch.start()
+
+
+@app.on_event("shutdown")
+async def _stop_job_watch():
+    await job_watch.stop()
 
 
 @app.on_event("shutdown")

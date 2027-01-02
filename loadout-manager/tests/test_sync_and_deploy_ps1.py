@@ -441,7 +441,7 @@ PRIVATE = (
     "docker/#.env#", "docker/.ENV", "docker/postgres-roles.bak-1.sql", "configs/postgres/init.sql",
     "configs/searxng/settings.yml", ".claude/settings.local.json", "plan/notes.md",
     "distro/x", "ui/node_modules/m.js", "lib/__pycache__/m.pyc", "loadout-manager/static/app.js",
-    "scripts/.last-applied-commit", "scripts/.resume-loadout", "debug.log",
+    "scripts/.last-applied-commit", "scripts/.resume-loadout", "scripts/.data-disk", "debug.log",
 )
 
 
@@ -489,8 +489,9 @@ def test_rsync_deletes_only_when_asked_and_never_the_hosts_own_files(world, dele
 
 # Named in an --exclude of its own, so kept whether or not the target has a .gitignore.
 HOST_RENDERED = ("docker/.env", "docker/.env.local", "configs/postgres/init.sql", "configs/searxng/settings.yml",
+                 "configs/sso-ca/caddy-root.crt",
                  "loadout-manager/static/app.js", "scripts/.last-applied-commit",
-                 "scripts/.resume-loadout")
+                 "scripts/.resume-loadout", "scripts/.data-disk")
 
 
 def test_delete_on_a_first_copy_spares_what_the_host_renders(world):

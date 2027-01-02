@@ -196,7 +196,8 @@ const ROUTES = [
   ['GET', '/loadouts/catalog', () => d.catalog()],
   ['POST', '/loadouts', (r) => (typeof r.body?.name === 'string' && no.refuseLoadoutWrite('create', r.body.name, r.state))
     || reply(201, { name: 'new-loadout', created: true })],
-  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state) ?? { name: r.params.name, updated: true }],
+  ['PUT', '/loadouts/:name', (r) => no.refuseLoadoutWrite('update', r.params.name, r.state, r.body?.version)
+    ?? { name: r.params.name, updated: true }],
   ['DELETE', '/loadouts/:name', (r) => no.refuseLoadoutWrite('delete', r.params.name, r.state) ?? { name: r.params.name, deleted: true }],
   ['POST', '/activate/:name', (r) => no.refuseActivation(r.params.name, r.state) ?? (() => {
     if (r.state.holdSwitch) r.state.switching = true;
@@ -241,11 +242,11 @@ const ROUTES = [
   ['GET', '/api/metrics/gpu', () => d.metricsGpu(), () => d.metricsGpuNvmlDown()],
   ['GET', '/api/metrics/system', () => d.metricsSystem()],
   ['GET', '/api/metrics/containers', () => d.metricsContainers(),
-    () => error(503, 'Prometheus could not be queried for container metrics (ConnectError)')],
+    () => error(503, 'Prometheus is unreachable; check that the prometheus container is running')],
   ['GET', '/api/metrics/gpu/history', (r) => d.gpuHistory(r.query.get('range') || '1h', r.now),
-    () => error(503, 'Prometheus is unreachable (ConnectError)')],
+    () => error(503, 'Prometheus is unreachable; check that the prometheus container is running')],
   ['GET', '/api/metrics/system/history', (r) => d.systemHistory(r.query.get('range') || '1h', r.now),
-    () => error(503, 'Prometheus is unreachable (ConnectError)')],
+    () => error(503, 'Prometheus is unreachable; check that the prometheus container is running')],
   ['GET', '/api/alerts', () => d.alerts(), () => []],
   ['GET', '/api/alerts/history', () => d.alertHistory(), () => ({ alerts: [] })],
   ['GET', '/api/alerts/channels', () => d.alertChannels(), () => d.alertChannelsNone()],

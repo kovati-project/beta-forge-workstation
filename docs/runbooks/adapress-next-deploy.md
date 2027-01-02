@@ -284,6 +284,9 @@ the assistants and the WireGuard key. Step 13 says when to delete it.
 
 Write that path down: a new shell, or one opened after midnight, needs exactly this `NBK`.
 
+**Write the old commit down somewhere off this server** (`cat "$NBK/git-head"`, 40 letters and
+digits). A backup run does not record it, and a restore onto a new machine needs it.
+
 **Do not prune images** until you are sure you will not roll back.
 
 `[IRREVERSIBLE]` **Old backups.** From step 2 on, `backup.sh` (also the nightly run) deletes
@@ -300,6 +303,10 @@ sudo cp -al "/data/backups/${RUN:?}" /data/backups-keep/    # hard links, takes 
 
 If `cp` says `Invalid cross-device link`, remove what it left of that run in
 `/data/backups-keep` and use `cp -a` instead.
+
+Set aside, before step 2, at least the newest run that has all its dumps: `sudo ls
+"/data/backups/RUN"` lists `postgres-dump.sql.gz`, `authentik-db-dump.sql.gz` and, with Dify,
+`dify-db-dump.sql.gz`.
 
 ### 2. Move the code
 
@@ -379,7 +386,33 @@ The new `backup.sh` handles Label Studio's stale volumes and covers the volumes 
 one missed. It stops nothing.
 
 `[IRREVERSIBLE]` It deletes runs older than 30 days: what you want to keep was set aside in
-step 1.
+step 1. Check both before you start it, the runs set aside and the databases:
+
+```bash
+sudo ls /data/backups-keep                     # the run(s) you set aside: not empty
+for c in postgres authentik-postgres dify-db; do
+  printf '%s: ' "$c"; docker inspect -f '{{.State.Status}}' "$c"
+done
+```
+
+Expect a run name from the first command and `running` three times (`dify-db` only if you use
+Dify). **STOP** otherwise. With no run listed, go back to step 1 and set one aside. Start a
+database that is not running before you go on, because a run without its dump may still remove
+older runs.
+
+See which backup fixes the version you just moved to contains (it is checked out since step 2):
+
+```bash
+for c in 0dae2f75 717d1baf ebae3c3b; do
+  git merge-base --is-ancestor "$c" HEAD && echo "has   $c" || echo "lacks $c"
+done
+```
+
+- `lacks 0dae2f75`: a stopped database is only listed as skipped, the run says `Backup Complete`
+  and older runs are removed. Check the nightly runs by hand (step 13).
+- `lacks 717d1baf`: the database load command in a run's `MANIFEST.txt` doubles rows over a
+  database that has data, without an error.
+- `lacks ebae3c3b`: the volume commands in a run's `MANIFEST.txt` unpack over what is there.
 
 ```bash
 sudo bash scripts/backup.sh 2>&1 | tee "$NBK/backup.log"; echo "exit=${PIPESTATUS[0]}"
@@ -393,6 +426,25 @@ the manifest. A missing database dump can still give `exit=0`, with a warning.
 `authentik-db-dump` is listed. A `prometheus` line is normal, and so is a `datasets` line
 unless you turned datasets on: then the console says `Datasets:   included
 (datasets.tar.gz)`.
+
+Then look at the run itself, not only at the exit code:
+
+```bash
+B=$(sed -n 's/^Manifest: *//p' "$NBK/backup.log"); B=${B%/MANIFEST.txt}
+for n in postgres-dump authentik-db-dump dify-db-dump; do
+  if sudo gunzip -c "${B:?}/$n.sql.gz" 2>/dev/null | tail -n 20 | grep -q 'database cluster dump complete'
+  then echo "ok $n"; else echo "MISSING or cut off: $n"; fi
+done
+sudo ls "${B:?}"
+```
+
+Expect three `ok` lines (`dify-db-dump` only if you use Dify). **STOP** on `MISSING or cut off`
+for a database you use: do not go on to step 4. Set `NBK` again if this is a new shell, start the
+database, run the backup again and repeat this check. The list also has, for each service
+you have used, `invokeai-db.tar.gz`, `comfyui-custom-nodes.tar.gz`, `alertmanager.tar.gz`,
+`notebooks.tar.gz` and Label Studio's `label-studio*.tar.gz`. Runs made by the old version have no
+InvokeAI, custom node, Alertmanager or notebook archive, so this is the first run with them.
+**STOP** if one that you need is missing.
 
 `minio-sync` under `## FAILED` in the manifest means the run on disk is complete but has no
 copy in MinIO (#824). If `docker ps -a --filter name=minio` shows `minio` stopped, run
@@ -436,6 +488,29 @@ docker compose -f docker/compose.auth.yml pull authentik authentik-worker
 bash scripts/predeploy-check.sh
 ```
 
+If `deploy-ui.sh` fails or is interrupted, run that line again until it prints `Deploy complete`
+before the Loadout Manager image is built; `--docker-only` would build from what is left.
+
+`predeploy-check.sh` of `2cb0420c` and `eb2a1411` differs in three ways from later `main` (which
+names `IMAGE` in its `--help`; these two do not):
+
+- `unknown` in a database line means the password was not tested, and the exit code ignores it.
+  For `postgres/langfuse` or `dify-db/dify` that is a **STOP**: do what the line says (a database
+  that is starting: run the check again once it is up; a password with other characters: it
+  cannot be tested here, so ask before you go on). Later `main` prints `NOT-CHECKED` for a
+  role that is used, and exits 1;
+- `unchanged` does not compare images: `up` also recreates a container whose image was rebuilt
+  or pulled anew. Later `main` prints these as `IMAGE`, expected here for what you just built;
+- a container made from another folder counts as `unchanged` although `up` from this checkout
+  may recreate it (later `main` says `RECREATE`). List those; nothing of this stack should show:
+
+  ```bash
+  docker ps -a --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}' | grep -vE ' (/home/kasemo/share/src/beta-workstation/docker)?$'
+  ```
+
+Those two commits also give Docker no time limit: if the check prints nothing for long, run
+`timeout 20 docker ps` in a second shell.
+
 **STOP** if a build or the pull fails. If it is the pull, look for an `AUTHENTIK_TAG` in
 `docker/.env`: the new name has no release after 2025.6, so a newer tag needs the old image name
 again (comment in `docker/compose.auth.yml`). The check exits 1 here, because it
@@ -451,7 +526,8 @@ them. Expect the other `RECREATE` lines to be:
 
 Its list of keys missing from `docker/.env` and its owner accounts section are for
 information. **STOP** on `MISMATCH`, `STALE`, `UNFINISHED WRITE`, `DOCKER TOO OLD` or `NOT-CHECKED`
-(a compose file does not render, or `docker ps` or Docker's version could not be read: the
+(a compose file does not render, a database password could not be tested (later `main`), or
+`docker ps` or Docker's version could not be read: the
 check prints the command that shows why, and the error of a compose file can quote secrets,
 so do not paste it). The expected exit 1 hides these, so look for
 the words. For `UNFINISHED WRITE`, follow
@@ -485,6 +561,10 @@ These warnings are expected:
 - **It finished with errors:** fix what it names and run the same command again. It
   repeats the whole range: the Loadout Manager, n8n, Langfuse and Grafana restart each
   time, and `piper-openai` and OpenHands if they run. That ends running OpenHands sessions.
+- **The UI or Loadout Manager rebuild failed:** the manager can be left stopped. Look with
+  `docker ps -a --filter name=loadout-manager`; the same `update.sh` line starts it again.
+  After a good run, open `https://ai.local/loadout/`: the API answers also without the page.
+- Run no other script from the checkout until this one ends: only `update.sh` takes a lock.
 - **No output for a long time:** builds and pulls can take minutes. `update.sh` has no time
   limit, so see from a second shell whether Docker still answers: `timeout 20 docker ps`.
 - **A database under "Manual update needed":** "it does not run the pulled image" only
@@ -592,7 +672,13 @@ new one into place and reloads Caddy. It also gives Authentik's empty media and 
 directories to uid 1000 (#627). If you ever copy the file by hand, use `cp`: `install` or
 `mv` replaces it, and the running container would keep reading the old one.
 
+Do not press Ctrl-C: during Caddy's start the script carries on and ends `Setup Complete`. If
+you did, run it again. After a `cp:` error, free the space and run it again, and do not restart
+Caddy or the host until
+`sudo cmp /data/caddy/Caddyfile configs/caddy/Caddyfile.security` prints nothing.
+
 ```bash
+df -h /data                                                      # a full disk cuts the Caddyfile short
 sudo diff /data/caddy/Caddyfile configs/caddy/Caddyfile.security    # any local edits to keep?
 sudo bash scripts/deploy-phase13.sh
 docker exec caddy cat /etc/caddy/Caddyfile | cmp - configs/caddy/Caddyfile.security && echo same
@@ -616,6 +702,14 @@ deploy; see "Authentik cannot save uploads or read custom templates" in the
 [troubleshooting runbook](../troubleshooting-runbook.md) later. **STOP** on `ERROR`, or if
 the script says Caddy was not started, failed to start or failed to reload.
 
+**Not part of this step**, only to go back to the old Caddyfile: use the copy from step 1. The
+newest `.bak` is the cut file after a `cp:` error and a second run.
+
+```bash
+sudo cp "$NBK/Caddyfile.live" /data/caddy/Caddyfile && sudo cmp "$NBK/Caddyfile.live" /data/caddy/Caddyfile \
+  && docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+```
+
 The new file also sends response headers (#760) and adds `overseer.ai.local`, which answers
 `502` after sign-in while there is no overseer. Open the apps you use in a browser; if one
 breaks, see [Response headers](caddy-subpaths.md#response-headers).
@@ -628,6 +722,7 @@ docker exec openhands printenv LLM_BASE_URL LLM_MODEL LLM_NATIVE_TOOL_CALLING \
   LLM_MAX_INPUT_TOKENS LLM_MAX_OUTPUT_TOKENS
 sudo grep -oE '"llm_(model|base_url)": *"[^"]*"' /data/openhands/state/settings.json
 docker port openhands
+docker ps -a --filter 'name=^openhands$' --format '{{.Names}} {{.Status}}'   # Up, not Restarting
 ```
 
 Expect `http://loadout-manager:8801/v1`, the coder model, `true`, `98304` and `32768` (or
@@ -849,7 +944,9 @@ sudo bash scripts/backup.sh; echo "exit=$?"
 systemctl list-timers 'ai-workstation-*' --no-pager
 ```
 
-Expect no failures and `exit=0` twice. The three PostgreSQL containers, `qdrant` and
+Expect no failures and `exit=0` twice; `unknown` for `postgres/langfuse` or `dify-db/dify` is
+no pass (step 3). On a later `main`, an `IMAGE` line changes the exit code only for a vLLM
+container. The three PostgreSQL containers, `qdrant` and
 `qdrant-init-permissions` stay `RECREATE` until step 14; no other line says `RECREATE`, apart
 from services step 4 listed as left stopped. The health check now also requires the MCP
 browser server, `mcp-relay`, `mcp-egress`, Alertmanager and the Authentik worker. The
@@ -874,6 +971,18 @@ Otherwise see
 A run you start by hand counts as a success too, so this does not prove the nightly one. After
 the next nightly run (it starts between 03:30 and about 03:40, step 1), read
 `journalctl -u ai-workstation-backup -n 50 --no-pager` and run the health check again.
+
+If the version lacks `0dae2f75` (step 3), also look each morning, until a later update, for a dump
+that was left out:
+
+```bash
+sudo sh -c 'ls /data/backups/*/MANIFEST.txt | tail -n 3 | while read -r m; do
+  echo "$m"; grep "^SKIPPED .*-dump" "$m" || echo "  no dump skipped"
+done'
+```
+
+Under each of the last three runs, expect `no dump skipped` (`dify-db-dump` may be listed if you
+do not use Dify). Otherwise start the stopped database and run the backup again.
 
 Then:
 
@@ -1274,8 +1383,23 @@ be no `warning: ... does not render` line, and the table must list the container
 - If step 4 restarted `piper-openai`, restart it again: it runs a file from the checkout.
 - Keep the new systemd units, the API key and the firewall. They work with the old code.
 - Do not run `update.sh` afterwards: the old one goes straight to the newest `main`.
-- Damaged data: restore that one archive from the step 3 run. For a Docker volume follow
-  [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption), not the
-  `docker volume` lines of its `MANIFEST.txt`, which unpack over what is there. For a
-  directory under `/data` or a database dump, use the manifest, and move the directory aside
-  first.
+- Damaged data: restore that one archive from the step 3 run. **Do not paste its `MANIFEST.txt`
+  volume or database commands over existing data.** For a Docker volume follow
+  [Docker Volume Corruption](../troubleshooting-runbook.md#docker-volume-corruption), for a
+  database [PostgreSQL volumes](../troubleshooting-runbook.md#postgresql-volumes) there (after the
+  rollback the checkout holds the old pages: read the current one with
+  `git show origin/main:docs/troubleshooting-runbook.md | less`). Before any load into a database,
+  every line this prints must end in `: 0` (for the other two servers use
+  `C=authentik-postgres; U=authentik` or `C=dify-db; U=dify`). Another number, `cannot be read`, an
+  error or no output at all: do not load.
+
+  ```bash
+  C=postgres; U=admin
+  for db in $(docker exec "$C" psql -U "$U" -d postgres -Atc "select datname from pg_database where datallowconn order by datname"); do
+    printf '%s: ' "$db"
+    docker exec -e PGDATABASE="$db" "$C" psql -U "$U" -Atc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')" || echo "cannot be read"
+  done
+  ```
+
+  For a directory under `/data`, use the manifest, and move the directory aside first. For
+  `openhands-state` that directory is `/data/openhands/state`.

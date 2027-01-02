@@ -23,6 +23,10 @@ def _fails(monkeypatch, code):
     monkeypatch.setattr(os, "fsync", fsync)
 
 
+# The key file has its own words: they can say that nothing was changed.
+NO_KEY = "The API key file could not be written, so no key was created and nothing was changed. "
+
+
 @pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
 @pytest.mark.parametrize("url, body", [
     ("/api/keys", {"name": "a"}),
@@ -33,12 +37,13 @@ def test_a_save_on_a_full_disk_says_so(client, monkeypatch, tmp_path, code, url,
     from api import errors
     _fails(monkeypatch, code)
     r = client.post(url, json=body)
-    assert (r.status_code, r.json()) == (500, {"detail": {"message": errors.DISK_FULL_MESSAGE}})
+    message = NO_KEY + errors.DISK_FULL_ADVICE if url == "/api/keys" else errors.DISK_FULL_MESSAGE
+    assert (r.status_code, r.json()) == (500, {"detail": {"message": message}})
     assert "disk is full" in r.text and "/data" not in r.text and str(tmp_path) not in r.text
 
 
 @pytest.mark.parametrize("url, body, message", [
-    ("/api/keys", {"name": "a"}, "Internal server error; see the loadout-manager log"),
+    ("/api/keys", {"name": "a"}, NO_KEY + "See the loadout-manager log."),
     ("/loadouts", SPEC, "Could not save custom loadouts; see the loadout-manager log"),
 ], ids=["API key", "loadout"])
 def test_another_write_error_is_not_called_a_full_disk(client, monkeypatch, url, body, message):

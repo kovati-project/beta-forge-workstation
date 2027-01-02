@@ -5,7 +5,12 @@
 # config hash with the hash the checkout's compose files would produce now:
 #
 #   unchanged   `up` leaves the container alone
-#   RECREATE    `up` replaces it (expected for services this deploy changes)
+#   RECREATE    `up` replaces it (expected for services this deploy changes).
+#               "made from another folder": the hash matches in the folder the
+#               container was made from, but not in this checkout's docker/
+#   IMAGE       the definition is the same, but the container's image differs:
+#               the one its reference names on this host now is another one, so
+#               `up` replaces it. Or "not compared": that could not be read
 #   MISMATCH    it belongs to another compose project than the file declares;
 #               `up` would fail on container_name or start a duplicate
 #   NOT-IN-REPO no compose file defines the service any more, or it is another
@@ -23,12 +28,16 @@
 # The hash depends on the project directory: the same file run from
 # /home/kasemo/share/... and from /srv/src/... resolves relative bind mounts to
 # different paths and recreates the container. Each container is checked with
-# its own project and working directory (its compose labels), which is also
-# what the deploy must pass (checkout paths: scripts/README.md, Deployment model).
+# its own project and working directory (its compose labels), and, when that is
+# another folder than this checkout's docker/, with this one too, which is what
+# update.sh applies (checkout paths: scripts/README.md, Deployment model).
 #
 # It also logs in to the running databases as each app role with the password in
 # the env file (#475): STALE means the role does not accept it (init.sql only runs
-# on an empty volume), and a recreated consumer would fail to connect.
+# on an empty volume), and a recreated consumer would fail to connect. NOT-CHECKED
+# means a role that a service uses could not be tested, for example while its
+# database is starting or restarting. A database that is stopped or not there is
+# skipped.
 #
 # It lists apps that still wait for their first user, and says so when the Loadout
 # Manager API answers without a key (#579), with the runbook section that fixes each.
@@ -41,10 +50,10 @@
 # It asks Docker once first. When a docker call gets no answer within
 # DOCKER_CALL_TIMEOUT seconds (default 30), it says NOT-CHECKED and stops there.
 #
-# Exit status: 0 if no vLLM container would be recreated, nothing is in MISMATCH
-# or NOT-CHECKED, no role a service logs in with is STALE, no write is unfinished
-# and Docker is new enough, 1 otherwise (also when Docker does not answer), 2 on
-# usage errors.
+# Exit status: 0 if no vLLM container would be recreated (also for its image),
+# nothing is in MISMATCH or NOT-CHECKED (a container, a file or a role), no role
+# a service logs in with is STALE, no write is unfinished and Docker is new
+# enough, 1 otherwise (also when Docker does not answer), 2 on usage errors.
 #
 # Usage: bash scripts/predeploy-check.sh [--env-file FILE] [--all]
 #   --env-file  env file for interpolation (default docker/.env; must be
@@ -64,7 +73,7 @@ while [[ $# -gt 0 ]]; do
             [[ -n "${2:-}" ]] || { echo "--env-file needs a file: --env-file FILE" >&2; exit 2; }
             ENV_FILE="$2"; shift 2 ;;
         --all)      SHOW_ALL=1; shift ;;
-        -h|--help)  sed -n '2,52p' "$0"; exit 0 ;;
+        -h|--help)  sed -n '2,62p' "$0"; exit 0 ;;
         *)          echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
@@ -101,6 +110,8 @@ DISABLED_SERVICES_ENV_FILE="$ENV_FILE"
 source "$REPO_ROOT/scripts/lib/optional-services.sh"   # service_disabled, OPTIONAL_SERVICES
 # shellcheck source=lib/phase13-networks.sh
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway
+# shellcheck source=lib/container-helpers.sh
+source "$REPO_ROOT/scripts/lib/container-helpers.sh"   # volumes_left_behind
 
 # (project, service) -> compose file, compose file -> declared project, and for a
 # container of another project: (service, container_name) -> compose file, service
@@ -108,7 +119,7 @@ source "$REPO_ROOT/scripts/lib/phase13-networks.sh"    # docker_isolates_gateway
 # repeat across files (both compose.auth.yml and compose.storage.yml have a
 # "postgres"), and other apps use them too, so a container is matched by its
 # project first and by its service only together with its name.
-declare -A FILE_OF FILE_OF_PS FILE_OF_NAMED PROJECT_OF OUR_PROJECT
+declare -A FILE_OF FILE_OF_PS FILE_OF_NAMED PROJECT_OF OUR_PROJECT IMAGE_OF
 not_rendered=""
 for f in "$COMPOSE_DIR"/compose.*.yml; do
     b="$(basename "$f")"
@@ -119,7 +130,7 @@ for f in "$COMPOSE_DIR"/compose.*.yml; do
 conf = json.load(sys.stdin)
 print(conf.get("name", ""))
 for service, spec in conf.get("services", {}).items():
-    print(service, spec.get("container_name") or "")' 2>/dev/null)"; then
+    print(service, spec.get("container_name") or "", spec.get("image") or "", sep="|")' 2>/dev/null)"; then
         printf 'NOT-CHECKED: docker/%s does not render, so its containers cannot be compared.\n' "$b"
         printf "  see why: docker compose --env-file %q -f %q --profile '*' config --quiet\n" "$ENV_FILE" "$f"
         printf '  (that error can quote values from the env file: do not paste it anywhere)\n\n'
@@ -130,8 +141,9 @@ for service, spec in conf.get("services", {}).items():
     declared="${rendered%%$'\n'*}"
     PROJECT_OF[$b]="$declared"
     [[ -z "$declared" ]] || OUR_PROJECT[$declared]=1
-    while read -r s cname; do   # the project's own line has no second field
+    while IFS='|' read -r s cname image; do   # the project's own line has one field
         [[ -z "$cname" ]] || FILE_OF_NAMED["$s/$cname"]="$b"
+        [[ -z "$image" ]] || IMAGE_OF["$b/$s"]="$image"
     done <<<"$rendered"
     while read -r s; do
         [[ -z "$s" ]] && continue
@@ -168,6 +180,28 @@ if [[ -n "$mcp_isolated" ]]; then
            bad=1 ;;
     esac
 fi
+
+# The hash compose would compute for $service in this directory; uses the loop's
+# $project, $file and $service.
+hash_in() {
+    dc -p "$project" --project-directory "$1" -f "$COMPOSE_DIR/$file" \
+        --profile '*' config --hash "$service" 2>/dev/null | awk '{print $2}'
+}
+# compare_image <container> <reference>: sets IMAGE_NOTE, empty when the container
+# runs the image the reference names on this host (or the file names none). As
+# report_database in lib/databases.sh. Not in a $(...): a hung Docker ends the run.
+compare_image() {
+    local running latest
+    IMAGE_NOTE=""
+    [[ -n "$2" ]] || return 0
+    running=$(docker inspect --format '{{.Image}}' "$1" 2>/dev/null) || running=""
+    latest=$(docker image inspect --format '{{.Id}}' "$2" 2>/dev/null) || latest=""
+    if [[ -z "$running" || -z "$latest" ]]; then
+        IMAGE_NOTE="image not compared: cannot read it for the container or for $2"
+    elif [[ "$running" != "$latest" ]]; then
+        IMAGE_NOTE="image differs: not the one $2 names on this host"
+    fi
+}
 
 printf '%-12s %-22s %-16s %s\n' STATUS CONTAINER PROJECT NOTE
 while IFS='|' read -r name project service wd hash cstate; do
@@ -209,6 +243,11 @@ while IFS='|' read -r name project service wd hash cstate; do
         if [[ -n "${FILE_OF_NAMED[$service/$name]:-}" ]]; then
             note="takes the name our '$service' needs ($file, project '$declared'); look before 'up': if it is our leftover remove it, if it is another app's rename it"
         fi
+        if ! volumes_left_behind "$name" "$declared" 2>/dev/null; then
+            note="$note (its volumes cannot be read: check them first)"
+        elif [[ -n "$LEFT_VOLUMES" ]]; then
+            note="$note (a new one would not use the data in $LEFT_VOLUMES: back up first: sudo bash scripts/backup.sh)"
+        fi
         printf '%-12s %-22s %-16s %s\n' MISMATCH "$name" "$project" "$note"
         bad=1
         continue
@@ -218,20 +257,39 @@ while IFS='|' read -r name project service wd hash cstate; do
         [[ "$name" == vllm-* ]] && bad=1
         continue
     fi
-    if ! new="$(dc -p "$project" --project-directory "$wd" -f "$COMPOSE_DIR/$file" \
-               --profile '*' config --hash "$service" 2>/dev/null | awk '{print $2}')"; then
+    if ! new="$(hash_in "$wd")"; then
         printf '%-12s %-22s %-16s %s\n' NOT-CHECKED "$name" "$project" "$file does not render with --project-directory $wd"
         bad=1
         continue
     fi
-    if [[ "$new" == "$hash" ]]; then
-        [[ $SHOW_ALL == 1 ]] && printf '%-12s %-22s %-16s %s\n' unchanged "$name" "$project" "$file"
-    else
+    status=RECREATE
+    if [[ "$new" != "$hash" ]]; then
         note="$file (--project-directory $wd)"
-        if [[ "$name" == vllm-* ]]; then note="$note  <-- vLLM would restart"; bad=1; fi
-        (( opted_out )) && note="$note  (in DISABLED_SERVICES but $cstate: update.sh still updates it)"
-        printf '%-12s %-22s %-16s %s\n' RECREATE "$name" "$project" "$note"
+    else
+        # update.sh passes no --project-directory, so from this checkout it is
+        # $COMPOSE_DIR, which gives relative mounts other paths.
+        here="$new"
+        if [[ "$wd" != "$COMPOSE_DIR" ]] && ! here="$(hash_in "$COMPOSE_DIR")"; then
+            printf '%-12s %-22s %-16s %s\n' NOT-CHECKED "$name" "$project" "$file does not render with --project-directory $COMPOSE_DIR"
+            bad=1
+            continue
+        fi
+        if [[ "$here" != "$hash" ]]; then
+            note="$file: made from another folder ($wd), would be recreated from $COMPOSE_DIR"
+        else
+            compare_image "$name" "${IMAGE_OF[$file/$service]:-}"
+            if [[ -z "$IMAGE_NOTE" ]]; then
+                [[ $SHOW_ALL == 1 ]] && printf '%-12s %-22s %-16s %s\n' unchanged "$name" "$project" "$file"
+                continue
+            fi
+            status=IMAGE
+            note="$file: $IMAGE_NOTE"
+        fi
     fi
+    # an image that was not compared is no sign of a restart
+    if [[ "$name" == vllm-* && "$note" != *"image not compared"* ]]; then note="$note  <-- vLLM would restart"; bad=1; fi
+    (( opted_out )) && note="$note  (in DISABLED_SERVICES but $cstate: update.sh still updates it)"
+    printf '%-12s %-22s %-16s %s\n' "$status" "$name" "$project" "$note"
 done <<<"$containers"
 
 echo
@@ -258,6 +316,7 @@ source "$REPO_ROOT/scripts/lib/db-roles.sh"
 echo
 echo "Database role passwords ($(basename "$ENV_FILE") against the running databases):"
 stale=0
+untested=0
 while read -r container _ role key consumer <&3; do
     state="$(db_role_state "$ENV_FILE" "$container" "$role" "$key")"
     case "$state" in
@@ -268,11 +327,21 @@ while read -r container _ role key consumer <&3; do
             note="$(db_role_reason "$state" "$key")"
             if db_role_is_used "$consumer"; then bad=1; else note="$note; no service uses it"; fi
             printf '  %-8s %s\n' STALE "$container/$role: $note" ;;
-        *)              printf '  %-8s %s\n' unknown "$container/$role: $(db_role_reason "$state" "$key")" ;;
+        *)
+            note="$(db_role_reason "$state" "$key")"
+            if db_role_is_used "$consumer"; then
+                untested=1; bad=1
+                printf '  %-8s %s\n' NOT-CHECKED "$container/$role: $note"
+            else
+                printf '  %-8s %s\n' unknown "$container/$role: $note; no service uses it"
+            fi ;;
     esac
 done 3<<<"$DB_ROLE_ROWS"
 if [[ $stale == 1 ]]; then
     echo "  fix: bash scripts/init-secrets.sh --sync-db-role-passwords (docs/troubleshooting-runbook.md)"
+fi
+if [[ $untested == 1 ]]; then
+    echo "  a role that was not tested is no pass: see the reason on its line. If its database is still starting, run this again once it is up."
 fi
 
 # shellcheck source=lib/first-owner.sh

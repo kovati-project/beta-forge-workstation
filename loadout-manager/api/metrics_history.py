@@ -9,10 +9,11 @@ caller input reaches PromQL) and returns one line per GPU / mount point.
 
 * The range is one of RANGES and the step is fixed per range, so a series is at
   most 289 points however Prometheus is configured.
-* Every upstream call has a timeout. When Prometheus cannot be reached, answers
-  with an error, or has no data, the response is 503 {"detail": {"message": ...}}
-  (until #289 it was 200 {"available": false, "reason": ...}). Nothing is filled
-  in or made up.
+* Every upstream call has a timeout. When no metric has data (Prometheus cannot be
+  reached, answers with errors, or has none), the response is 503
+  {"detail": {"message": ...}} (until #289 it was 200 {"available": false,
+  "reason": ...}). When only some queries fail, those metrics carry `error`.
+  Nothing is filled in or made up.
 * Because the data comes from Prometheus (dcgm-exporter every 5 s, 90 days of
   retention, docker/compose.monitoring.yml), history exists for times when the
   Monitor page was closed and survives a loadout-manager restart.
@@ -39,6 +40,7 @@ except ImportError:
 
 from .errors import unavailable
 from .gpu import cached_gpu_telemetry
+from .upstream import SSL_CONTEXT, PrometheusUnavailable, ask_prometheus, no_answer
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -53,7 +55,7 @@ RANGES: Dict[str, Tuple[int, int]] = {
 }
 RangeName = Literal["1h", "4h", "8h", "12h", "24h"]
 
-# Per-query timeout (connect + read), and a ceiling for one whole request.
+# Both per query: the connect and each read, and a ceiling for all of it.
 QUERY_TIMEOUT_S = 5.0
 REQUEST_TIMEOUT_S = 10.0
 # Never relay more series than this per metric. The chart has four line colours
@@ -106,7 +108,11 @@ GPU_METRICS: Dict[str, Dict[str, Any]] = {
 
 # node-exporter. `group=None`: one series for the whole host, keyed "host".
 SYSTEM_METRICS: Dict[str, Dict[str, Any]] = {
-    "cpu":     _spec('100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[{rate_window}s])))',
+    # Idle as a share of all CPU time counted in the same window, not of the window's
+    # length: beside a gap only part of the window has samples, and the rest would
+    # count as load (configs/prometheus/tests/history_test.yml).
+    "cpu":     _spec('100 * (1 - sum(rate(node_cpu_seconds_total{mode="idle"}[{rate_window}s]))'
+                     " / sum(rate(node_cpu_seconds_total[{rate_window}s])))",
                      "%", "avg", "CPU"),
     "ram":     _spec("100 * max(1 - min_over_time(node_memory_MemAvailable_bytes[{step}s])"
                      " / node_memory_MemTotal_bytes)",
@@ -117,10 +123,6 @@ SYSTEM_METRICS: Dict[str, Dict[str, Any]] = {
 }
 
 _GPU_INDEX = re.compile(r"^\d{1,2}$")
-
-
-class PrometheusUnavailable(Exception):
-    """Prometheus could not give a usable answer. str() is the reason shown to the user."""
 
 
 def _now() -> float:
@@ -151,17 +153,10 @@ def _points(values: Any, scale: float) -> List[List[float]]:
     return out
 
 
-def _parse_matrix(body: Any, spec: Dict[str, Any]) -> Dict[str, List[List[float]]]:
-    if not isinstance(body, dict):
-        raise PrometheusUnavailable("Prometheus returned an unexpected response")
-    if body.get("status") != "success":
-        raise PrometheusUnavailable(
-            f"Prometheus query failed ({body.get('errorType') or 'error'})")
-    data = body.get("data")
-    if not isinstance(data, dict) or data.get("resultType") != "matrix":
-        raise PrometheusUnavailable("Prometheus returned an unexpected response")
+def _lines(result: List[Any], spec: Dict[str, Any]) -> Tuple[Dict[str, List[List[float]]], List[str]]:
+    """(series, the keys left out because of MAX_SERIES) of a range query's result."""
     series: Dict[str, List[List[float]]] = {}
-    for item in data.get("result") or []:
+    for item in result:
         key = _series_key(item.get("metric") or {}, spec["group"])
         if key is None:
             continue
@@ -176,29 +171,36 @@ def _parse_matrix(body: Any, spec: Dict[str, Any]) -> Dict[str, List[List[float]
             points = [merged[t] for t in sorted(merged)]
         series[key] = points
     keys = sorted(series, key=lambda k: (not k.isdigit(), int(k) if k.isdigit() else 0, k))
-    return {k: series[k] for k in keys[:MAX_SERIES]}
+    return {k: series[k] for k in keys[:MAX_SERIES]}, keys[MAX_SERIES:]
 
 
 async def _query_range(client: httpx.AsyncClient, spec: Dict[str, Any],
-                       start: int, end: int, step: int) -> Dict[str, List[List[float]]]:
+                       start: int, end: int, step: int) -> Tuple[Dict[str, List[List[float]]], List[str]]:
     # str.replace, not format(): the queries contain PromQL braces
     query = (spec["query"].replace("{step}", str(step))
              .replace("{rate_window}", str(max(step, 60))))
+    result = await ask_prometheus(
+        client, f"{PROMETHEUS_URL}/api/v1/query_range",
+        {"query": query, "start": start, "end": end, "step": step}, "matrix", REQUEST_TIMEOUT_S)
     try:
-        r = await client.get(
-            f"{PROMETHEUS_URL}/api/v1/query_range",
-            params={"query": query, "start": start, "end": end, "step": step})
-    except httpx.TimeoutException:
-        raise PrometheusUnavailable("Prometheus timed out")
-    except httpx.HTTPError as e:
-        raise PrometheusUnavailable(f"Prometheus is unreachable ({type(e).__name__})")
+        return _lines(result, spec)
+    except (AttributeError, TypeError) as e:
+        raise PrometheusUnavailable("Prometheus returned an unexpected response") from e
+
+
+async def _answer(client: httpx.AsyncClient, spec: Dict[str, Any], start: int, end: int,
+                  step: int, what: str) -> Dict[str, Any]:
+    """{series, not_shown, error} of one metric. Never raises: a query that fails
+    must not take the other graphs with it."""
     try:
-        body = r.json()
-    except ValueError:
-        body = None
-    if r.status_code != 200 and not (isinstance(body, dict) and body.get("status") == "error"):
-        raise PrometheusUnavailable(f"Prometheus returned HTTP {r.status_code}")
-    return _parse_matrix(body, spec)
+        series, not_shown = await _query_range(client, spec, start, end, step)
+        return {"series": series, "not_shown": not_shown, "error": None}
+    except PrometheusUnavailable as e:
+        error = str(e)
+    except Exception as e:   # a failure here must degrade to "unavailable", not a 500
+        logger.warning("%s history query failed: %s", what, e)
+        error = no_answer("Prometheus", e)
+    return {"series": {}, "not_shown": [], "error": error}
 
 
 async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
@@ -207,27 +209,16 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
     end = int(_now())
     start = end - span
     try:
-        async with httpx.AsyncClient(timeout=QUERY_TIMEOUT_S) as client:
-            # return_exceptions: let every query finish (or be cancelled by the
-            # overall timeout) before the client closes, then report the first failure
-            outcomes = await asyncio.wait_for(
-                asyncio.gather(*(_query_range(client, spec, start, end, step)
-                                 for spec in metrics.values()), return_exceptions=True),
-                timeout=REQUEST_TIMEOUT_S)
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                raise outcome
-        results = outcomes
-    except PrometheusUnavailable as e:
-        raise unavailable(str(e))
-    except asyncio.TimeoutError:
-        raise unavailable("Prometheus timed out")
-    except Exception as e:   # a failure here must degrade to "unavailable", not a 500
-        logger.warning("%s history query failed: %s", what, e)
-        raise unavailable(f"Prometheus query failed ({type(e).__name__})")
-
-    if not any(results):
-        raise unavailable(f"Prometheus has no {what} data for the last {range_name}")
+        client = httpx.AsyncClient(timeout=QUERY_TIMEOUT_S, verify=SSL_CONTEXT)
+    except Exception as e:   # e.g. a malformed proxy variable
+        logger.warning("%s history: no HTTP client: %s", what, type(e).__name__)
+        raise unavailable(no_answer("Prometheus", e))
+    async with client:
+        answers = await asyncio.gather(*(_answer(client, spec, start, end, step, what)
+                                         for spec in metrics.values()))
+    if not any(a["series"] for a in answers):
+        failed = next((a["error"] for a in answers if a["error"]), None)
+        raise unavailable(failed or f"Prometheus has no {what} data for the last {range_name}")
 
     return {
         "available": True,
@@ -240,10 +231,10 @@ async def _history(range_name: str, metrics: Dict[str, Dict[str, Any]],
                 "label": spec["label"],
                 "unit": spec["unit"],
                 "agg": spec["agg"],
-                "series": series,
                 "thresholds": thresholds.get(name, []),
+                **answer,
             }
-            for (name, spec), series in zip(metrics.items(), results)
+            for (name, spec), answer in zip(metrics.items(), answers)
         },
     }
 
@@ -265,7 +256,9 @@ async def get_gpu_history(range: RangeName = Query("1h")) -> Dict[str, Any]:
 
     `metrics.<name>.series` maps a GPU index ("0".."3") to [[unix_seconds, value], ...].
     Points are missing where Prometheus has no sample (scrape gaps); the series
-    are not interpolated. The power reference line is the limit NVML reports now,
+    are not interpolated. A metric whose query failed has no series and its reason in
+    `error`; only when none has data is the answer a 503. `not_shown` lists the series
+    left out beyond MAX_SERIES. The power reference line is the limit NVML reports now,
     and is left out unless every GPU in that chart has the same one.
     """
     result = await _history(range, GPU_METRICS, GPU_THRESHOLDS, "GPU")
@@ -279,5 +272,6 @@ async def get_system_history(range: RangeName = Query("1h")) -> Dict[str, Any]:
     """CPU, RAM and storage (percent) over the last `range`, from node-exporter.
 
     CPU and RAM are one series keyed "host"; storage has one per mount point.
+    `error` and `not_shown` as in /metrics/gpu/history.
     """
     return await _history(range, SYSTEM_METRICS, SYSTEM_THRESHOLDS, "system")

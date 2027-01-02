@@ -75,6 +75,8 @@ const advance = (ms) => act(async () => { await vi.advanceTimersByTimeAsync(ms);
 const reads = (api, path) => api.callsTo(path, 'GET').length;
 const warnings = () => [...document.querySelectorAll('[data-kind="warning"] .notice-text')].map((n) => n.textContent);
 const KEY_TAKEN = (name) => `Key name '${name}' already exists`;
+// A refused create is said in its dialog.
+const refusal = () => dialog('Create New API Key')?.querySelector('[role="alert"]')?.textContent ?? null;
 const keyTakenText = (name) => `${KEY_TAKEN(name)}. The earlier request that got no answer may have created it, `
   + `and then its value cannot be shown again: if the key list has "${name}" with a Created time of that `
   + 'request, revoke it and create a new one.';
@@ -313,7 +315,8 @@ describe('API key dialog', () => {
     const api = createMockApi({ overrides: { 'POST /api/keys/generate': () => error(409, "Key name 'new-laptop' already exists") } });
     await creating(api);
     await settle(api);
-    expect(notices()).toEqual(["Failed to create key: Key name 'new-laptop' already exists"]);
+    expect(refusal()).toBe("Failed to create key: Key name 'new-laptop' already exists");
+    expect(notices()).toEqual([]);
     const before = reads(api, '/api/keys');
     await click(button('Cancel'));
     await settle(api);
@@ -354,12 +357,14 @@ describe('vector collection delete dialog', () => {
     await deleting(api);
     await reachLimit(api, 120, remove);
 
-    expect(warnings()).toEqual([`Not confirmed, deleting collection docs: ${UNKNOWN(120)}`]);
-    expect(notices()).toHaveLength(1);
+    // The list is read at once. The name confirmed that one attempt only.
+    expect(warnings()).toEqual([`Not confirmed, deleting collection docs: ${UNKNOWN(120)}`,
+      'Collection docs is still listed. The delete may still go through, or you can try it again.']);
+    expect(notices()).toHaveLength(2);
     expect(dialog()).toBeTruthy();
-    expect(field().value).toBe('docs');
+    expect(field().value).toBe('');
     expect(field().readOnly).toBe(false);
-    expect(buttonState(remove())).toBe('ready');
+    expect(buttonState(remove())).toBe('disabled');
     await advance(10 * 60 * 1000);
     expect(held).toHaveLength(1);
 
@@ -509,7 +514,7 @@ describe('Expose API keys after a save that got no answer', () => {
     const { api } = await pressedOnce({ overrides: { 'POST /api/keys/generate': () => error(409, KEY_TAKEN('ci')) } });
     await type(screen.getByLabelText('Key Name'), 'ci');
     await generate(api);
-    expect(notices()).toContain(`Failed to create key: ${KEY_TAKEN('ci')}`);
+    expect(refusal()).toBe(`Failed to create key: ${KEY_TAKEN('ci')}`);
   });
 
   it('forgets the unanswered create once a later one succeeds', async () => {
@@ -526,7 +531,7 @@ describe('Expose API keys after a save that got no answer', () => {
     await click(button('+ Create New Key'));
     await type(screen.getByLabelText('Key Name'), 'new-laptop');
     await generate(api);
-    expect(notices()).toContain(`Failed to create key: ${KEY_TAKEN('new-laptop')}`);
+    expect(refusal()).toBe(`Failed to create key: ${KEY_TAKEN('new-laptop')}`);
   });
 
   it('calls a list that fails after a good read unavailable again, not out of date', async () => {
@@ -605,8 +610,7 @@ describe('vector collections after a delete that got no answer', () => {
   };
 
   it('says the list may be out of date when reading it gets no answer, and Refresh works again', async () => {
-    const { api, hang, recover } = await unconfirmedDelete();
-    hang(LIST);
+    const { api, recover } = await unconfirmedDelete(undefined, { before: ({ hang }) => hang(LIST) });
     await click(button('Cancel'));
     await settle(api);
     await reachDeadline(api, 60);
@@ -656,6 +660,7 @@ describe('vector collections after a delete that got no answer', () => {
   it('forgets the unanswered delete once a later one succeeds', async () => {
     const { api, recover } = await unconfirmedDelete();
     recover(DELETE);
+    await type(screen.getByLabelText('Collection name'), 'docs');
     await confirmDelete(api);
     expect(dialog()).toBeNull();
     await askToDelete('code');

@@ -34,7 +34,8 @@ LOG="$WORK/log"
 ME=4242     # the user who runs the scripts
 SCRIPTS=(setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh)
 mkdir -p "$STUB" "$COPY/scripts/lib"
-cp "$REPO/scripts/lib/args.sh" "$REPO/scripts/lib/storage-owner.sh" "$COPY/scripts/lib/"
+cp "$REPO/scripts/lib/args.sh" "$REPO/scripts/lib/storage-owner.sh" "$REPO/scripts/lib/data-disk.sh" "$COPY/scripts/lib/"
+cp "$REPO/scripts/mark-data-disk.sh" "$COPY/scripts/"   # setup-storage.sh calls it; tested in test-data-disk.sh
 for s in "${SCRIPTS[@]}"; do
     sed "s#/data\([/ \"']\|\$\)#$DATA\1#g" "$REPO/scripts/$s" > "$COPY/scripts/$s"
 done
@@ -96,7 +97,7 @@ case "$1" in
                 -user) [ "$2" = root ] || exit 97; uid=0; shift 2 ;;
                 -print) shift ;;
                 -quit) quit=1; shift ;;
-                -exec) shift; while [ "$1" != '{}' ]; do run+=("$1"); shift; done; shift 2 ;;
+                -exec|-execdir) shift; while [ "$1" != '{}' ]; do run+=("$1"); shift; done; shift 2 ;;
                 *) echo "sudo stub: find $1" >&2; exit 97 ;;
             esac
         done
@@ -210,6 +211,21 @@ check "no recursive chown or chmod"                    no_recursive
 check "a private directory stays 700"                  test "$(mode_of /data/models/vllm)" = 700
 check "...and one inside it"                           test "$(mode_of /data/models/vllm/private)" = 700
 
+echo "sudo -u: SUDO_UID names the one who typed it, not the user of the run"
+for s in "${SCRIPTS[@]}"; do
+    fresh
+    run "$s" SUDO_UID=2000 SUDO_GID=2000
+    check "$s: exits 0"                                test "$RC" = 0
+    check "$s: the directories are the run's user's"   only_uids "0|1000|$ME"
+    fresh
+    run "$s" STUB_UID=0 SUDO_UID=2000 SUDO_GID=2000
+    check "$s: under sudo, they are the caller's"      only_uids "0|1000|2000"
+done
+# sudo -u typed by root: phase04 and phase07 take that for plain root
+fresh
+run setup-storage.sh SUDO_UID=0 SUDO_GID=0
+check "setup-storage.sh, after sudo -u by root: the user's"  owned_by "$ME" /data/models
+
 echo "docker and older runs were there first"
 fresh
 mkdir -p "$DATA"/{models/comfyui/loras,models/vllm/some-model,models/whisper/hub,models/piper} \
@@ -234,10 +250,10 @@ check "...also the whisper cache"                      owned_by 0 /data/models/w
 check "...and the file in n8n's directory"             owned_by 0 /data/n8n/config
 check "names the folders with something of root's"     said "NOTE: root owns files or folders in $DATA/models/vllm $DATA/models/whisper"
 check "names n8n's directory for root's file"          said "NOTE: root owns files or folders in $DATA/n8n"
-check "...with a command for uid 1000"                 said "  sudo find $DATA/n8n -user root -exec chown -h 1000:1000 {} +"
+check "...with a command for uid 1000"                 said "  sudo find $DATA/n8n -user root -execdir chown -h 1000:1000 {} +"
 cmd=$(grep -F "sudo find $DATA/models" <<<"$OUT" | sed 's/^ *//')
 check "prints the command"                             test "$cmd" = \
-    "sudo find $DATA/models/vllm $DATA/models/whisper -user root -exec chown -h $ME:$ME {} +"
+    "sudo find $DATA/models/vllm $DATA/models/whisper -user root -execdir chown -h $ME:$ME {} +"
 # shellcheck disable=SC2086  # the printed command, split into words as a shell would
 env PATH="$STUB:$PATH" WORK="$WORK" OWNERS="$OWNERS" LOG="$LOG" $cmd
 check "the command gives the user what root had there" owned_by "$ME" /data/models/whisper/hub
@@ -284,8 +300,8 @@ check "exits 0"                                        test "$RC" = 0
 named="$DATA/datasets/images/raw $DATA/checkpoints/axolotl $DATA/models/hf-cache $DATA/models/whisper"
 check "names the listed folders, at any depth"         said "NOTE: root owns files or folders in $named
 "
-check "...and one command for them"                    said "  sudo find $named -user root -exec chown -h $ME:$ME {} +"
-check "n8n's two directories, at any depth"            said "  sudo find $DATA/n8n $DATA/n8n-files -user root -exec chown -h 1000:1000 {} +"
+check "...and one command for them"                    said "  sudo find $named -user root -execdir chown -h $ME:$ME {} +"
+check "n8n's two directories, at any depth"            said "  sudo find $DATA/n8n $DATA/n8n-files -user root -execdir chown -h 1000:1000 {} +"
 cmds=$(grep -F 'sudo find ' <<<"$OUT" | sed 's/^ *//')
 before=$(listing)
 while IFS= read -r cmd; do
@@ -339,6 +355,24 @@ run setup-storage.sh STUB_SWAP="$DATA/models/hf-cache"
 check "exits 0"                                        test "$RC" = 0
 check "it was swapped"                                 test -L "$DATA/models/hf-cache"
 check "the link is not followed"                       test "$(awk -v p="$WORK/elsewhere" '$2 == p' "$OWNERS")" = ""
+
+echo "the printed command with the real find"
+# No root: the file is matched as this user's, and chown records where it runs and
+# what it gets.
+TREE="$WORK/tree"
+mkdir -p "$WORK/record" "$TREE/models/x"
+: > "$TREE/models/x/weights"
+# shellcheck disable=SC2016  # the stub's own expansion
+printf '#!/usr/bin/env bash\necho "$PWD ${*:3}" >> "$SEEN"\n' > "$WORK/record/chown"
+chmod +x "$WORK/record/chown"
+# shellcheck disable=SC1091,SC2329  # the copy made above, which calls this sudo
+cmd=$(sudo() { echo found; }; . "$COPY/scripts/lib/storage-owner.sh"; root_note 1:1 why "$TREE/models")
+cmd=$(sed -n 's/^  sudo //p' <<<"$cmd")
+cmd=${cmd/-user root/-name weights -uid $(/usr/bin/id -u)}
+# shellcheck disable=SC2086  # the printed command, split into words as a shell would
+env PATH="$WORK/record:/usr/bin:/bin" SEEN="$WORK/seen" $cmd
+check "chown is run in the file's folder, with its name" test "$(cat "$WORK/seen")" = \
+    "$(readlink -f "$TREE/models/x") ./weights"
 
 echo "cut off between two owners"
 for s in "${SCRIPTS[@]}"; do

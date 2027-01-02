@@ -313,6 +313,13 @@ describe('Text LoRA wizard: GPU facts come from this host', () => {
     expect(w.nextButton().disabled).toBe(false);
   });
 
+  it('does not block a model over a GPU that cannot be read', async () => {
+    const w = await toModel(statusWith({ gpus: status().gpus.slice(0, 2),
+      gpu_telemetry: { available: true, error: null, unreadable: [{ index: 2, error: 'lost' }, { index: 3, error: 'lost' }] } }));
+    expect(w.text()).toContain('GPU memory:unknown: GPU 2, 3 cannot be read');
+    expect(w.nextButton().disabled).toBe(false);
+  });
+
   it('names what is running now, not a fixed list of services', async () => {
     const w = await toGpu(statusWith({ active_profile: 'inference-pair-a', running_services: ['vllm-pair-a'] }));
     const warning = () => w.container.querySelector('.warning-box').textContent;

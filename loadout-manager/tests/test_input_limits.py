@@ -141,7 +141,7 @@ def voice(api, lm, monkeypatch):
     return SimpleNamespace(client=api.client, seen=seen)
 
 
-@pytest.mark.parametrize("body,field", [({"text": "a" * 100_001}, "text"),
+@pytest.mark.parametrize("body,field", [({"text": "a" * 4097}, "text"),
                                         ({"text": "hi", "voice": "v" * 257}, "voice")])
 def test_oversized_speech_is_not_sent_to_piper(voice, body, field):
     _refused(voice.client.post("/api/voice/synthesize", json=body), field)
@@ -149,9 +149,9 @@ def test_oversized_speech_is_not_sent_to_piper(voice, body, field):
 
 
 def test_speech_at_the_limit_is_sent_whole(voice):
-    r = voice.client.post("/api/voice/synthesize", json={"text": "a" * 100_000})
+    r = voice.client.post("/api/voice/synthesize", json={"text": "a" * 4096})
     assert r.status_code == 200, r.text
-    assert len(json.loads(voice.seen[0].content)["input"]) == 100_000
+    assert len(json.loads(voice.seen[0].content)["input"]) == 4096
 
 
 def test_a_long_upload_name_is_cut_and_keeps_its_extension(voice):

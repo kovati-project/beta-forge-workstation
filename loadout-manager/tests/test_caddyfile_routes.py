@@ -281,7 +281,7 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "authentik_forward_auth" not in BYPASS
     assert "reverse_proxy dify-api:5001" in BYPASS
     # a client must not be able to pass itself off as an Authentik user on this route
-    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email", "X-Authentik-Entitlements"):
         assert f"request_header -{h}" in BYPASS
     # every other handler in the site (the console/api split and the web app) is gated, and no
     # site-level forward auth sits above the handles (it would run before them and gate the
@@ -296,7 +296,7 @@ def test_dify_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert DIFY.index("handle @dify_files") < DIFY.index("handle @dify_api")
     files = _block(DIFY, "\thandle @dify_files")
     assert "authentik_forward_auth" not in files and "reverse_proxy dify-api:5001" in files
-    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email", "X-Authentik-Entitlements"):
         assert f"request_header -{h}" in files
     assert "reverse_proxy dify-plugin-daemon:5002" in DIFY
 
@@ -318,7 +318,7 @@ def test_overseer_bypass_is_bearer_only_and_everything_else_is_gated():
     bypass = _block(OVERSEER, "\thandle @overseer_api")
     assert "authentik_forward_auth" not in bypass
     assert "reverse_proxy openhands-overseer:8080" in bypass
-    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email", "X-Authentik-Entitlements"):
         assert f"request_header -{h}" in bypass
     assert "import authentik_forward_auth" in _block(OVERSEER, "\thandle")
     assert not re.search(r"^\timport authentik_forward_auth", OVERSEER, re.M)
@@ -430,7 +430,7 @@ def test_langfuse_bypass_is_the_only_unauthenticated_route_and_comes_first():
     assert "authentik_forward_auth" not in LANGFUSE_BYPASS
     assert "reverse_proxy langfuse:3000" in LANGFUSE_BYPASS
     # a client must not be able to pass itself off as an Authentik user on this route
-    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email"):
+    for h in ("X-Authentik-Username", "X-Authentik-Groups", "X-Authentik-Email", "X-Authentik-Entitlements"):
         assert f"request_header -{h}" in LANGFUSE_BYPASS
     # everything else in the site goes through forward auth, and no site-level forward auth sits
     # above the handles (it runs before them and would gate the exempt route too)

@@ -21,6 +21,8 @@ APP = REPO / "loadout-manager"
 
 # setting -> (expression that reads the parsed value, default, valid text, parsed, bad texts)
 IMPORT_TIME = {
+    "LOADOUT_MAX_REQUEST_MB": ("request_size.MAX_REQUEST_BYTES", 10 * 1024 * 1024, "25",
+                               25 * 1024 * 1024, ["10MB", "-1", "0", "inf", "nan", "1e300"]),
     "VOICE_MAX_UPLOAD_MB": ("voice.MAX_UPLOAD_BYTES", 25 * 1024 * 1024, "0.5", 512 * 1024,
                             ["25MB", "-1", "0", "inf", "nan", "1e300"]),
     "ALERT_FIRING_STALE_HOURS": ("alerts.FIRING_STALE_AFTER.total_seconds()", 8 * 3600, "1.5", 5400,
@@ -38,7 +40,7 @@ IMPORT_TIME = {
 READ = """
 import json, sys
 sys.path.insert(0, sys.argv[1])
-from api import alerts, custom_loadouts, setup, stack, voice
+from api import alerts, custom_loadouts, request_size, setup, stack, voice
 print(json.dumps([{}]))
 """.format(", ".join(expr for expr, *_ in IMPORT_TIME.values()))
 
@@ -79,7 +81,7 @@ def test_valid_values_are_used(main_module):
 ])
 def test_gpu_slots_without_telemetry(api, monkeypatch, text, slots):
     from api import metrics
-    monkeypatch.setattr(metrics, "_read_gpus", lambda: ({}, "no NVML"))
+    monkeypatch.setattr(metrics, "_read_gpus", lambda: ({}, "no NVML", {}))
     if text is None:
         monkeypatch.delenv("LOADOUT_GPU_SLOTS", raising=False)
     else:

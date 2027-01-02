@@ -36,6 +36,7 @@ NO_ACTION = {
     "ui/*.md": "docs",
     "ui/eslint.config.js": "lint settings",
     "ui/.gitignore": "git",
+    "configs/sso-ca/.gitignore": "git; the certificate beside it is written by setup-sso.sh",
     "configs/alertmanager/*.md": "docs",
     # mounted, but read again by the service whenever it needs them
     "configs/authentik/blueprints/*": "the Authentik worker watches the directory",

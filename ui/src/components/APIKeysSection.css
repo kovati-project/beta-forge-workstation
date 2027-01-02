@@ -77,6 +77,12 @@
   background-color: var(--surface);
 }
 
+/* Why a create or revoke was refused, in its dialog or under its row. */
+.error-banner.key-error {
+  margin: 0;
+  font-size: var(--fs-xs);
+}
+
 .revoke-btn {
   background: none;
   border: 1px solid var(--border);

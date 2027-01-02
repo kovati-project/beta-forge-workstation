@@ -76,16 +76,6 @@ def test_the_block_adds_nothing_but_its_own_names():
     assert set(_merged(plain)).isdisjoint(name for _, name, _ in _oidc_entries())
 
 
-def test_the_client_secret_is_never_generated_or_rotated_here():
-    """Authentik issues it: a value made up by the wizard, init-secrets.sh or the
-    Secrets page would only break the sign-in. Not being in GENERATED_KEYS is what
-    makes a re-run of init-secrets.sh keep it."""
-    from config import GENERATED_SECRETS, MANAGED_SECRETS
-    assert not [k for k in [*MANAGED_SECRETS, *GENERATED_SECRETS] if k.startswith("WEBUI_OIDC_")]
-    init = (REPO / "scripts" / "init-secrets.sh").read_text(encoding="utf-8")
-    assert "WEBUI_OIDC_" not in init
-
-
 def test_the_client_secret_is_redacted(main_module, tmp_path, monkeypatch):
     # main_module first: it installs the pynvml/docker stubs before api is imported
     from api import secrets

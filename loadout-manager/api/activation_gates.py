@@ -178,12 +178,26 @@ def _check_incompatibility(profile_name: str, profiles: Dict, state: Dict) -> Op
     return None
 
 
+def _unreadable_gpus(profile_name: str, profile: Dict, telemetry: Dict) -> Optional[str]:
+    """The refusal when a GPU the profile needs cannot be read. One that it does not
+    need is no reason. A profile without exclusive_gpus, or with a list that cannot be
+    read, needs every GPU."""
+    bad = {u["index"]: u["error"] for u in telemetry.get("unreadable") or []}
+    try:
+        needed = required_gpus(profile) if profile.get("exclusive_gpus") else set(bad)
+    except (TypeError, ValueError, AttributeError):
+        needed = set(bad)
+    hit = [f"GPU {i}: {bad[i]}" for i in sorted(needed & set(bad))]
+    return f"Cannot verify VRAM for '{profile_name}': {'; '.join(hit)}" if hit else None
+
+
 def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
                 outgoing_running: bool) -> Optional[str]:
     """Free VRAM on the profile's own GPUs must cover vram_required_gb.
 
     A requirement of 0 (idle) needs no telemetry. A missing requirement is
     "unknown": telemetry must still be readable, but no amount is enforced.
+    Only the profile's own GPUs count: another one that is lost does not matter.
 
     `outgoing_running`: a managed profile is still up and the switch will tear
     it (all three stacks) down before starting. Its VRAM is about to be freed,
@@ -224,6 +238,9 @@ def _check_vram(profile_name: str, profile: Dict, telemetry: Dict,
         # Fail closed, but say why: "0.0GiB free" would be a false reading.
         return (f"Cannot verify VRAM for '{profile_name}': GPU telemetry "
                 f"unavailable ({telemetry['error']})")
+    unreadable = _unreadable_gpus(profile_name, profile, telemetry)
+    if unreadable:
+        return unreadable
     if required is None:
         logger.warning(f"Profile {profile_name} declares no vram_required_gb; "
                        f"only GPU telemetry availability was checked")

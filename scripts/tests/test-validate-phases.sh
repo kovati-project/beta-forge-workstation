@@ -81,6 +81,8 @@ healthy() { # restore every answer and file to the healthy state
     # loadout-manager's /metrics with no active loadout
     echo 'loadout_switching 0' > "$WWW/metrics"
     rm -f "$WWW/targets.later"
+    # validate-phase09 asks for its state and health (test-validate-phase09.sh)
+    echo 'running healthy' > "$WWW/inspect.langfuse"
     printf '%s\n' '"Env": ["WEBUI_SECRET_KEY=not-a-real-secret",' '"ENABLE_SIGNUP=false"],' > "$WWW/inspect.open-webui"
     echo 0 > "$WWW/gpus.comfyui"
     rm -rf "$REPO/configs/searxng/settings.yml"
@@ -117,7 +119,7 @@ case "$1" in
     fi ;;
   exec) echo "${STUB_EXEC_OUT:-}"; exit "${STUB_EXEC_RC:-0}" ;;
   compose)
-    [[ -z "${STUB_COMPOSE_RC:-}" ]] || exit "$STUB_COMPOSE_RC"
+    [[ -z "${STUB_COMPOSE_RC:-}" || "${2:-}" == version ]] || exit "$STUB_COMPOSE_RC"
     [[ " $* " == *" config"* ]] || exit 0
     services="prometheus alertmanager grafana dcgm-exporter node-exporter cadvisor"
     [[ " $* " == *compose.storage.yml* ]] && services="minio qdrant postgres langfuse"
@@ -144,9 +146,32 @@ port=${url#*://*:}; port=${port%%/*}
 if [[ -n "${STUB_SLOW_CADVISOR:-}" && "$port" == 8989 ]]; then
   (( $(grep -c ':8989/' "$LOG") > STUB_SLOW_CADVISOR )) || exit 7
 fi
+# STUB_LOADOUTS_503: /loadouts alone answers 503, as with an unreadable profiles.yaml
+if [[ -n "${STUB_LOADOUTS_503:-}" && "$url" == *:8800/loadouts ]]; then
+  [[ "$*" != *'%{http_code}'* ]] || { printf '{"detail":{"message":"Cannot read profiles.yaml; see the loadout-manager log"}}\n503'; exit 0; }
+  exit 22
+fi
+# STUB_KEY: the manager wants this key on /status, /loadouts and its page (appliance
+# mode). The key is read as curl reads it, from the config on stdin (-K -).
+if [[ -n "${STUB_KEY:-}" ]]; then
+  echo "$*" >> "$LOG.argv"
+  case "$url" in
+    *:8800/status|*:8800/loadouts|*:8800/)
+      config=""
+      [[ " $* " != *" -K - "* ]] || config=$(cat)
+      if [[ "$config" != "header = \"Authorization: Bearer $STUB_KEY\"" ]]; then
+        # asked for the body too: a 503 of the access check is known by its text
+        [[ "$*" != *'-w \n%{http_code}'* ]] || { printf '{"detail":{"message":"%s"}}\n%s' \
+          "${STUB_REFUSAL_TEXT:-API keys cannot be checked right now: the key file cannot be read.}" "${STUB_REFUSAL:-401}"; exit 0; }
+        [[ "$*" != *'%{http_code}'* ]] || { printf '%s' "${STUB_REFUSAL:-401}"; exit 0; }
+        exit 22
+      fi
+      [[ "$*" != *'%{http_code}'* ]] || { printf 200; exit 0; } ;;
+  esac
+fi
 case "$url" in
   *:6333/health) exit 22 ;;
-  *:6333/healthz) exit "${STUB_QDRANT_HEALTH_RC:-0}" ;;
+  *:6333/healthz) [[ "${STUB_QDRANT_HEALTH_RC:-0}" == 0 ]] || exit "$STUB_QDRANT_HEALTH_RC"; echo "healthz check passed" ;;
   *:8800/metrics)  cat "$WWW/metrics" ;;
   *:8800/loadouts) cat "$WWW/loadouts" ;;
   *:8800/status)   cat "$WWW/status" ;;
@@ -157,7 +182,21 @@ case "$url" in
     cat "$WWW/targets"
     [[ ! -f "$WWW/targets.later" ]] || cp "$WWW/targets.later" "$WWW/targets" ;;
   *:9091/api/v1/rules)   cat "$WWW/rules" ;;
+  # what the other services of a healthy workstation send
+  *:8800/health) echo '{"status":"ok","gpus":[]}' ;;
+  *:3000/api/config) echo '{"status":true,"name":"Open WebUI"}' ;;
+  *'/search?'*) echo '{"query": "test", "results": [{"url": "https://example.org"}], "unresponsive_engines": []}' ;;
+  *:8002/v1/models) echo '{"object":"list","data":[{"id":"qwen3.8-27b"}]}' ;;
+  *:6333/collections) echo '{"result":{"collections":[]},"status":"ok"}' ;;
+  *:3002/api/public/health) echo '{"status":"OK","version":"2"}' ;;
+  *:3001/api/health) printf '{\n  "database": "ok"\n}\n' ;;
+  *:9091/metrics|*:9100/metrics) echo '# TYPE up gauge' ;;
+  # STUB_DCGM_EMPTY=n: the exporter has nothing for its first n answers
+  *:9400/metrics)
+    (( $(grep -c ':9400/metrics' "$LOG") <= ${STUB_DCGM_EMPTY:-0} )) || echo '# TYPE up gauge' ;;
+  *) echo '<html>page</html>' ;;
 esac
+[[ "$*" != *'-w \n%{http_code}'* ]] || printf '\n200'
 exit 0
 STUBEOF
 # the host need not have the PostgreSQL client: using it fails here
@@ -251,7 +290,7 @@ healthy; run_without "$NO_DOCKER" 04 STUB_PS="$UP04"
 check "no docker: fails, still prints the summary"        says 'Result:'
 check "no docker: exit status is not 0"                   rc_fails
 run_without "$NO_CURL" 04 STUB_PS="$UP04"
-check "no curl: both API checks fail"                     rc_is 2
+check "no curl: both API checks and the reason"           rc_is 3
 
 # ── phase 05 ──────────────────────────────────────────────────────────────────
 echo "validate-phase05.sh"
@@ -315,9 +354,9 @@ check "placeholder is found from any directory"           says '✗ SearXNG secr
 healthy; RUN_DIR="$WORK/elsewhere" run 05 STUB_PS="$UP05"
 check "healthy from another directory: exits 0"           rc_is 0
 healthy; run_without "$NO_DOCKER" 05 STUB_PS="$UP05"
-check "no docker: the four docker checks fail"            rc_is 4
+check "no docker: the four docker checks and the reason"    rc_is 5
 run_without "$NO_CURL" 05 STUB_PS="$UP05"
-check "no curl: the five HTTP checks fail"                rc_is 5
+check "no curl: the five HTTP checks and the reason"      rc_is 6
 
 metrics() { # metrics <loadout or ""> [service...]: /metrics, as the manager writes it
     local p=$1 s
@@ -456,10 +495,56 @@ run 06 STUB_PS="$UP06" STUB_DOWN=8800
 check "API down: the seven HTTP checks fail"              rc_is 7
 check "API down: NOT READY"                               says 'Phase 06 NOT READY'
 run_without "$NO_JQ" 06 STUB_PS="$UP06"
-check "no jq: the five jq checks fail"                    rc_is 5
-check "no jq: the summary still prints"                   says 'Result: 4 passed, 5 failed'
+check "no jq: the five jq checks and the reason"          rc_is 6
+check "no jq: the summary still prints"                   says 'Result: 4 passed, 6 failed'
 run_without "$NO_DOCKER" 06 STUB_PS="$UP06"
-check "no docker: both docker checks fail"                rc_is 2
+check "no docker: both docker checks and the reason"      rc_is 3
+
+# the manager asks for a key (appliance mode): sent, never shown, a 401 named
+KEY=nk_not-a-real-key
+keyed() { # keyed [VAR=value]...: phase 06 against a manager that wants KEY
+    : > "$LOG.argv"
+    run 06 STUB_PS="$UP06" STUB_KEY="$KEY" "$@"
+    check "...the key is not in the output"               lacks 'not-a-real'
+    check "...nor in any curl argument"                   eval '! grep -q "not-a-real" "$LOG.argv"'
+    check "...and no request goes through a proxy"        eval '[[ -s "$LOG.argv" ]] && ! grep -vqF -- "--noproxy *" "$LOG.argv"'
+}
+healthy
+keyed
+check "no key: says one is wanted, and that none was found" says 'The Loadout Manager wants an API key (HTTP 401): there is no LOADOUT_API_KEY'
+check "no key: with the next step"                        says 'set LOADOUT_API_KEY in docker/.env'
+check "no key: no profile is called missing"              lacks 'missing from GET /loadouts'
+check "no key: the profile is not checked"                says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
+check "no key: /status is not checked"                    says '✗ GET /status returns GPU info: not checked'
+check "no key: /health still is"                          says '✓ API responding at :8800'
+check "no key: NOT READY"                                 says 'Phase 06 NOT READY'
+keyed LOADOUT_API_KEY=nk_not-a-real-other-key
+check "a wrong key: says it is not accepted"              says 'it does not accept the LOADOUT_API_KEY'
+keyed STUB_REFUSAL=403 LOADOUT_API_KEY=nk_not-a-real-other-key
+check "403: named"                                        says '(HTTP 403)'
+keyed STUB_REFUSAL=503 LOADOUT_API_KEY=nk_not-a-real-other-key
+check "503: says access cannot be checked"                says 'The Loadout Manager cannot check access right now (HTTP 503)'
+check "503: the key is not said to be wrong"              lacks 'does not accept'
+check "503: the profile is not checked"                   says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
+check "503: no profile is called missing"                 lacks 'missing from GET /loadouts'
+keyed STUB_REFUSAL=503 STUB_REFUSAL_TEXT='Access settings are unavailable: docker/.env cannot be read'
+check "503 for docker/.env: says access cannot be checked" says 'The Loadout Manager cannot check access right now (HTTP 503)'
+check "503 for docker/.env: the profile is not checked"   says '✗ inference-4gpu profile exists: not checked, the Loadout Manager refuses'
+keyed LOADOUT_API_KEY="$KEY"
+check "the key from the environment: all 9 pass"          says 'Result: 9 passed, 0 failed'
+echo "LOADOUT_API_KEY=$KEY" > "$REPO/docker/.env"
+keyed
+check "the key from docker/.env: all 9 pass"              says 'Result: 9 passed, 0 failed'
+rm "$REPO/docker/.env"
+# a 503 of one route's own is that route's failure, not a manager that refuses
+healthy; run 06 STUB_PS="$UP06" STUB_LOADOUTS_503=1
+check "/loadouts 503: its four checks fail"               says 'Result: 5 passed, 4 failed'
+check "/loadouts 503: the list is reported failed"        says '✗ GET /loadouts lists all profiles'
+check "/loadouts 503: with the reason"                    says 'the profile list could not be read from GET /loadouts'
+check "/loadouts 503: nothing is left unchecked"          lacks 'not checked'
+check "/loadouts 503: access is not blamed"               lacks 'cannot check access'
+check "/loadouts 503: /status passes"                     says '✓ GET /status returns GPU info'
+check "/loadouts 503: NOT READY"                          says 'Phase 06 NOT READY'
 
 # ── phase 09 ──────────────────────────────────────────────────────────────────
 echo "validate-phase09.sh"
@@ -551,13 +636,13 @@ check "a config file missing: named"                      says '✗ File missing
 check "a config file missing: exits 1"                    rc_is 1
 cp "$ROOT/configs/prometheus/alerts.yml" "$REPO/configs/prometheus/"
 RUN_DIR="$WORK/elsewhere" run 10
-check "from another directory: fails, does not pass"      rc_is 1
+check "from another directory: exits 0"                   rc_is 0
 echo '{"data":{"groups":[]}}' > "$WWW/rules"
 run 10
 check "no alert rules: a warning"                         says '⊘ No alert rules loaded'
 check "no alert rules: exits 0"                           rc_is 0
 healthy; run_without "$NO_JQ" 10
-check "no jq: names it"                                   says 'jq: command not found'
+check "no jq: names it"                                   says '✗ Not installed: jq.'
 check "no jq: does not report READY"                      lacks 'Phase 10 READY'
 check "no jq: exit status is not 0"                       rc_fails
 run_without "$NO_DOCKER" 10
@@ -707,6 +792,13 @@ check "a target not scraped yet: exits 0"                 rc_is 0
 targets
 run 10
 check "no targets at all: fails"                          says '✗ Prometheus has no active targets'
+healthy
+run 10 STUB_DCGM_EMPTY=3
+check "DCGM with no metrics yet: waited for"              says '✓ DCGM Exporter metrics on :9400'
+check "...and exits 0"                                    rc_is 0
+run 10 STUB_DCGM_EMPTY=1000
+check "DCGM that stays empty: fails"                      says '✗ http://localhost:9400/metrics answers HTTP 200 with an empty body'
+check "...after 60 s of looks, not the whole timeout"     test "$(grep -c ':9400/metrics' "$LOG")" -eq 13
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

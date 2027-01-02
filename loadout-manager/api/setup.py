@@ -25,8 +25,8 @@ except ImportError:
     from ..config import DATA_DIR, GENERATED_SECRETS, OPTIONAL_SECRETS, SECRET_HEX_BYTES, VLLM_URLS
 from . import activation_gates, limits, nvml_thread, operations, optional_services, runtime, state_files
 from .env_number import env_number
-from .envfile import (EnvFileError, EnvPendingError, compose_value, read_env,
-                      set_env_values)
+from .envfile import (EnvFileError, EnvPendingError, compose_value, control_character,
+                      read_env, set_env_values)
 from .errors import DISK_FULL_ADVICE, disk_full, read_env_or_503, unavailable
 from .gpu import GATE_LIMIT, NOT_ANSWERING
 from .jobs import MAX_DESCRIBE_LINES, Job, launch
@@ -509,9 +509,14 @@ def _wireguard_keypair() -> tuple:
 
 def _ip_or_400(field: str, value: str) -> str:
     try:
-        return str(ipaddress.ip_address(value.strip()))
+        address = str(ipaddress.ip_address(value.strip()))
     except ValueError:
         raise HTTPException(status_code=400, detail=f"{field} is not an IP address")
+    kind = control_character(address)       # a zone id may be any text
+    if kind:
+        raise HTTPException(status_code=400,
+                            detail=f"{field}: the value has {kind}. Nothing was saved.")
+    return address
 
 
 class NetworkSettings(BaseModel):
@@ -586,8 +591,13 @@ async def setup_network(request: Request) -> Dict:
         why = f". {DISK_FULL_ADVICE}" if disk_full(e) else "; see the loadout-manager log"
         raise HTTPException(status_code=500, detail=f"Network setup failed{why}")
     result = {"wireguard_pubkey": pubkey, "caddy_enabled": enable_caddy}
+    notes = []
+    if lan_ip and settings.lan_ip != settings.lan_ip.strip():
+        notes.append("lan_ip was saved without the spaces around it.")
     if "jumpbox_ip" in params:
-        result["note"] = "jumpbox_ip is no longer a setting: it was ignored and not saved."
+        notes.append("jumpbox_ip is no longer a setting: it was ignored and not saved.")
+    if notes:
+        result["note"] = " ".join(notes)
     return result
 
 

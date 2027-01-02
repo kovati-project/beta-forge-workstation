@@ -139,6 +139,7 @@ def test_on_invalid_key_401(lm, enforce):
 
 def test_on_deleted_key_401(lm, enforce):
     raw = _make_key(enforce)
+    _make_key(enforce, "other")      # the last admin key is kept (test_keep_admin_key.py)
     c = _client(lm, LAN_IP)
     h = {"X-API-Key": raw}
     assert c.delete("/api/keys/ci", headers=h).status_code == 200

@@ -12,7 +12,7 @@ Usage: bash scripts/sync-checkpoints.sh [--keep N] [--dry-run] [--prune-only]
 
 Uploads /data/checkpoints/{axolotl,unsloth,kohya} and /data/models/comfyui/loras
 with mc to new timestamped (UTC) folders in the MinIO bucket local/models. Sets
-up the mc alias `local` when it is missing.
+up the mc alias `local` when it is missing or has no keys (as in a new mc).
 
 Nothing is deleted unless you ask: retention is off until --keep N or
 SYNC_CHECKPOINTS_KEEP names a number of 1 or more.
@@ -55,9 +55,14 @@ kohya-outputs):
   mc rm local/models/<source>/<timestamp>.complete
   mc rm --recursive --force local/models/<source>/<timestamp>/
 
+A MinIO that gives no answer stops the run before anything is sent. The upload
+itself (mc mirror) has no time limit: a long one is not cut off. A run that
+uploads nothing and cannot list the bucket exits 1.
+
 Environment:
   SYNC_CHECKPOINTS_KEEP  as --keep; wins over the line in docker/.env
   MINIO_ROOT_PASSWORD    used when docker/.env has none
+  MC_CALL_TIMEOUT        seconds to wait for a login or a listing (default 120)
 USAGE
 }
 # shellcheck source=lib/args.sh
@@ -108,9 +113,9 @@ echo "Timestamp: $TIMESTAMP (UTC)"
 
 # Check if mc (MinIO client) is installed
 if ! command -v mc &> /dev/null; then
-    echo "ERROR: mc (MinIO client) not found. Install with:"
-    echo "  wget https://dl.min.io/client/mc/release/linux-amd64/mc"
-    echo "  chmod +x mc && sudo mv mc /usr/local/bin/"
+    echo "ERROR: mc (MinIO client) not found. The MinIO image this repo builds has it:"
+    echo "  sudo docker cp minio:/usr/bin/mc /usr/local/bin/mc"
+    echo "  (no minio container yet: bash scripts/deploy-phase09.sh)"
     exit 1
 fi
 if ! command -v python3 &> /dev/null; then
@@ -122,6 +127,10 @@ fi
 # The file is read, not sourced: it is not shell (values may hold unquoted spaces).
 # shellcheck source=lib/env-file.sh
 source "$REPO_ROOT/scripts/lib/env-file.sh"   # env_file_value
+# shellcheck source=lib/wait-helpers.sh
+source "$REPO_ROOT/scripts/lib/wait-helpers.sh"   # wait_seconds
+MC_LIMIT=$(wait_seconds "${MC_CALL_TIMEOUT:-120}" 120 MC_CALL_TIMEOUT)
+(( MC_LIMIT > 0 )) || MC_LIMIT=120
 env_password=$(env_file_value "$ENV_FILE" MINIO_ROOT_PASSWORD)
 MINIO_ROOT_PASSWORD="${env_password:-${MINIO_ROOT_PASSWORD:-}}"
 
@@ -171,8 +180,28 @@ alias_ready() {
     if [ "$DRY_RUN" = true ] && [ -z "${MC_HOST_local:-}" ] && [ ! -f "${HOME:-}/.mc/config.json" ]; then
         return 1
     fi
-    mc alias ls local &> /dev/null
+    local shown with_key='"accessKey": *"[^"]'
+    shown=$(mc alias ls local --json 2> /dev/null) || return 1
+    # A new mc lists a `local` of its own, without keys: that one still needs the
+    # login. MC_HOST_local is left as the caller set it.
+    [ -n "${MC_HOST_local:-}" ] || [[ $shown =~ $with_key ]]
 }
+
+# mc with a time limit, for the login and the listings. Not for the upload, which may
+# rightly take hours. --foreground: Ctrl-C reaches mc.
+mc_timed() {
+    local rc=0
+    timeout --foreground -k 5 "$MC_LIMIT" mc "$@" || rc=$?
+    if (( rc == 124 || rc == 137 )); then
+        echo "MinIO gave no answer in ${MC_LIMIT}s (mc $1). Look at: docker logs minio" >&2
+    fi
+    return "$rc"
+}
+
+# mc takes Ctrl-C and exits like any failure: without this the run would go on.
+# HUP (a closed terminal): without its trap the temporary file can stay behind.
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 # Verify MinIO is configured, auto-configuring the alias from docker/.env if needed
 if ! alias_ready; then
@@ -189,7 +218,25 @@ if ! alias_ready; then
     fi
     echo "Configuring MinIO alias 'local' from docker/.env..."
     # Keys on stdin, not as arguments: those show in `ps` (#407)
-    printf '%s\n' admin "$MINIO_ROOT_PASSWORD" | mc alias set local http://localhost:9000
+    if ! said=$(printf '%s\n' admin "$MINIO_ROOT_PASSWORD" | mc_timed alias set local http://localhost:9000 2>&1); then
+        # own message instead of mc's
+        case $said in
+            *"Invalid secret key"*) said="mc refuses MINIO_ROOT_PASSWORD as too short" ;;
+        esac
+        echo "ERROR: cannot set up the mc alias 'local': $said" >&2
+        exit 1
+    fi
+    echo "$said"
+fi
+
+# A MinIO that takes connections and answers nothing would hold the upload, and with it
+# the lock, for a very long time: ask once before anything is sent. Any other failure is
+# left to the uploads, which say what mc says.
+answer_rc=0
+mc_timed ls local/ > /dev/null 2>&1 || answer_rc=$?
+if (( answer_rc == 124 || answer_rc == 137 )); then
+    echo "ERROR: MinIO gave no answer in ${MC_LIMIT}s. Nothing was uploaded or deleted. Look at: docker logs minio" >&2
+    exit 1
 fi
 
 # manifest.py DIR OUT: write {path: [size, mtime]} of the files mc mirror uploads and print
@@ -215,8 +262,12 @@ for base, dirs, names in os.walk(root, onerror=stop):
             continue
         if stat.S_ISREG(info.st_mode):
             files[os.path.relpath(path, root)] = info.st_size, info.st_mtime_ns
-with open(out, "w") as handle:
-    json.dump(files, handle)
+try:
+    with open(out, "w") as handle:
+        json.dump(files, handle)
+except OSError as e:   # exit 3: the list cannot be written, the files are fine
+    print("%s: %s" % (out, e.strerror), file=sys.stderr)
+    sys.exit(3)
 print(len(files), sum(size for size, _ in files.values()), len(links),
       repr(sorted(links)[0]) if links else "")
 PY
@@ -344,12 +395,15 @@ PY
 
 py() { python3 -I -X utf8 -c "$@"; }
 
-MANIFEST=$(mktemp)
+MANIFEST=$(mktemp) || {
+    echo "ERROR: cannot make a temporary file in ${TMPDIR:-/tmp} (disk full or not writable?). Nothing was uploaded or deleted." >&2
+    exit 1
+}
 trap 'rm -f "$MANIFEST"' EXIT
-# mc takes Ctrl-C and exits like any failure: without this the run would go on
-trap 'exit 130' INT
 
 FAILED=()   # sources that could not be uploaded and checked
+SENT=false          # true: files went up and passed the check
+LIST_FAILED=false   # true: a source's folder in the bucket could not be listed
 
 # source_failed PREFIX REASON
 source_failed() {
@@ -367,7 +421,7 @@ not_counted() {
 
 # sync_source NAME WHAT DIR PREFIX
 sync_source() {
-    local name=$1 what=$2 dir=$3 prefix=$4 inside="" found count bytes links link listing fuller other others size
+    local name=$1 what=$2 dir=$3 prefix=$4 inside="" found count bytes links link listing fuller other others size rc=0
     local base="$MINIO_BUCKET/$prefix"
     local dest="$base/$TIMESTAMP"
     if [ -d "$dir" ]; then
@@ -380,8 +434,14 @@ sync_source() {
         return 0
     fi
     # Listed before the upload: files a training run adds meanwhile do not count
-    found=$(py "$MANIFEST_PY" "$dir" "$MANIFEST") \
-        || { source_failed "$prefix" "cannot read everything under $dir"; return 0; }
+    found=$(py "$MANIFEST_PY" "$dir" "$MANIFEST") || rc=$?
+    # The other sources would fail the same way, so the run ends here
+    if [ "$rc" -eq 3 ]; then
+        echo "ERROR: cannot write the list of files to upload (see above): is ${TMPDIR:-/tmp} full?" >&2
+        echo "  The checkpoints are not at fault. Nothing was deleted; run again when there is room." >&2
+        exit 1
+    fi
+    [ "$rc" -eq 0 ] || { source_failed "$prefix" "cannot read everything under $dir"; return 0; }
     read -r count bytes links link <<<"$found"
     count=${count:-0}
     bytes=${bytes:-0}
@@ -393,17 +453,18 @@ sync_source() {
         mc mirror --overwrite "$dir/" "$dest/" \
             || { source_failed "$prefix" "the upload of $dir to $dest/ failed"; return 0; }
         if [ "$count" -gt 0 ]; then
-            listing=$(mc ls --recursive --json "$dest/") \
+            listing=$(mc_timed ls --recursive --json "$dest/") \
                 || { source_failed "$prefix" "cannot list $dest/ to check the upload"; return 0; }
             py "$VERIFY_PY" "$MANIFEST" "$dir" <<<"$listing" \
                 || { source_failed "$prefix" "the copy in $dest/ failed the check"; return 0; }
+            SENT=true
         fi
     fi
     if [ "$links" -gt 0 ]; then
         not_counted "$prefix" "$dir holds $links link(s) to directories (e.g. $link), whose contents are not checked"
     elif [ "$count" -gt 0 ]; then
         # (only empty directories: nothing reaches the bucket, so that is no copy)
-        if ! listing=$(mc ls --recursive --json "$base/") \
+        if ! listing=$(mc_timed ls --recursive --json "$base/") \
             || ! fuller=$(py "$COPIES_PY" fuller "$TIMESTAMP" "$count" "$bytes" "$DRY_RUN" <<<"$listing"); then
             warn "cannot compare with the older copies in $base/: this copy is not marked, nothing deleted there"
         elif [ -n "$fuller" ]; then
@@ -430,10 +491,13 @@ retain() {
         read -r files size <<<"${NEW_COPIES[$prefix]}"
         new=("$files" "$size")
     fi
-    listing=$(mc ls --recursive --json "$base/") \
-        || { warn "cannot list $base/: nothing deleted there, unmarked folders not named"; return 0; }
+    listing=$(mc_timed ls --recursive --json "$base/") || {
+        LIST_FAILED=true
+        warn "cannot list $base/: nothing deleted there, unmarked folders not named"
+        return 0
+    }
     plan=$(py "$COPIES_PY" plan "$keep" "$PRUNE_UNMARKED" "$DRY_RUN" "$TIMESTAMP" "${new[@]}" <<<"$listing") \
-        || { warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
+        || { LIST_FAILED=true; warn "cannot tell the copies in $base/ apart: nothing deleted there"; return 0; }
     while read -r action folder first second; do
         case "$action" in
             left)
@@ -495,6 +559,12 @@ echo ""
 if [ "$DRY_RUN" = true ]; then
     echo "Dry run complete: nothing was uploaded or deleted."
     exit 0
+fi
+# Nothing to upload and no listing: the run has not seen that MinIO works
+if [ "$LIST_FAILED" = true ] && [ "$SENT" = false ]; then
+    echo "ERROR: nothing was uploaded, and $MINIO_BUCKET could not be listed (see above)." >&2
+    echo "  Try: mc ls $MINIO_BUCKET/    Look at: docker logs minio" >&2
+    exit 1
 fi
 if [ "$PRUNE_ONLY" = true ]; then
     echo "Pruning complete. Verify with:"

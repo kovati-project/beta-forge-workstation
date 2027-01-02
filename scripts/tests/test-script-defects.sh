@@ -159,14 +159,22 @@ case "$1" in
     for o in ${STUB_ORPHANS:-}; do
       IFS=: read -r n pr ru <<< "$o"
       if [ "$n" = "$name" ]; then
+        # STUB_MOUNTS="volume ...": its volume mounts; STUB_MOUNTS_FAIL=1: unreadable
+        case "$*" in *Mounts*)
+          [ -z "${STUB_MOUNTS_FAIL:-}" ] || { echo "stub: inspect failed" >&2; exit 1; }
+          for v in ${STUB_MOUNTS:-}; do echo "$v /in/$n"; done; echo; exit 0 ;;
+        esac
         case "$fmt" in project) echo "$pr" ;; running) echo "$ru" ;; image) echo "stub/image:1" ;; esac
         exit 0
       fi
     done
+    # STUB_IMAGES="name ...": images, which `inspect` without --type finds too
+    [[ " $* " == *" --type container "* || " ${STUB_IMAGES:-} " != *" $name "* ]] || exit 0
     exit 1 ;;
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   exec) [[ -z "${STUB_FAIL_RELOAD:-}" || "$*" != "exec caddy caddy reload"* ]] || exit 1 ;;
   images) for i in ${STUB_DANGLING:-}; do echo "$i"; done ;;
+  rm) [ -z "${STUB_RM_FAIL:-}" ] || exit 1 ;;
   *) exit 0 ;;
 esac
 EOF
@@ -1893,20 +1901,21 @@ chmod +x "$ISTUB/id"
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     sed "s#/data\([/ \"']\|\$\)#$WORK/data\1#g" "$REAL_ROOT/scripts/$s" > "$REPO/scripts/$s"
 done
+cp "$REAL_ROOT/scripts/mark-data-disk.sh" "$REPO/scripts/"   # setup-storage.sh calls it
 for s in setup-storage.sh setup-storage-phase04.sh setup-storage-phase07.sh; do
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
     check "$s: exits 0"                                      rc_is 0
-    check "$s: chowns to the invoking user"                  log_has '^sudo find .* -uid 0 -exec chown -h 4242:4343 '
+    check "$s: chowns to the invoking user"                  log_has '^sudo find .* -uid 0 -execdir chown -h 4242:4343 '
     check "$s: no recursive chown"                           bash -c '! grep -Eq "chown -R" "$STUB_DOCKER_LOG"'
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID=1234 SUDO_GID=1235
-    check "$s: under sudo, chowns to the user behind it, not root" log_has ' -exec chown -h 1234:1235 '
+    check "$s: under sudo, chowns to the user behind it, not root" log_has ' -execdir chown -h 1234:1235 '
     run_in "$REPO" '' "$s" "PATH=$ISTUB:$STUB:$PATH" STUB_UID=0 STUB_GID=0 SUDO_UID= SUDO_GID=
     check "$s: as plain root, ownership is left alone"       bash -c '[ "$RC" = 0 ] && ! grep -E "^sudo (find .*-exec )?chown" "$STUB_DOCKER_LOG" | grep -qv " 1000:1000 .*/data/n8n "'
 done
 run_in "$REPO" '' setup-storage-phase07.sh "PATH=$ISTUB:$STUB:$PATH" SUDO_UID= SUDO_GID=
 check "phase07 storage: n8n belongs to uid 1000 only"        bash -c 'grep "chown.*/n8n" "$STUB_DOCKER_LOG" | grep -v "^sudo find " | grep -qv "^sudo chown -h 1000:1000 "; [ $? = 1 ]'
 check "phase07 storage: n8n does belong to uid 1000"         log_has "^sudo chown -h 1000:1000 $WORK/data/n8n $WORK/data/n8n-files\$"
-check "phase07 storage: the user gets every other folder"    log_has "^sudo find $WORK/data/datasets .* $WORK/data/audio -maxdepth 0 -type d -uid 0 -exec chown -h 4242:4343 "
+check "phase07 storage: the user gets every other folder"    log_has "^sudo find $WORK/data/datasets .* $WORK/data/audio -maxdepth 0 -type d -uid 0 -execdir chown -h 4242:4343 "
 check "phase07 storage: exits 0"                             rc_is 0
 check "phase07 storage: no recursive chmod"                  bash -c '! grep -q "^sudo chmod -R" "$STUB_DOCKER_LOG"'
 check "phase07 storage: the top directories are still 755"   log_has "^sudo chmod 755 .*$WORK/data/models( |\$)"
@@ -2065,6 +2074,112 @@ check "running container in the right project: left alone"   bash -c '! grep -q 
 check "running container in the right project: exits 0"      rc_is 0
 orphan vllm-4gpu ai-inference STUB_ORPHANS=""
 check "no such container: nothing to do"                     rc_is 0
+
+# A volume that the new container would not use stops it, running or not.
+no_rm() { ! grep -q "docker rm" "$STUB_DOCKER_LOG"; }
+for running in false true; do
+    orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:$running" STUB_MOUNTS="oldproj_postgres-data"
+    check "old project's volume, running=$running: stops"       rc_nonzero
+    check "old project's volume, running=$running: not removed" no_rm
+    check "old project's volume, running=$running: named"       err_has 'data stays in: oldproj_postgres-data +\(the new one gets: ai-storage_postgres-data\)$'
+    check "old project's volume, running=$running: short"      bash -c '[ "$(wc -l < "$0")" -le 12 ]' "$WORK/err"
+done
+check "volume: names the container and its project"          err_has 'new postgres \(project ai-storage, not oldproj\)'
+check "volume: says what to do"                              bash -c 'grep -q "sudo bash scripts/backup.sh" "$0" && grep -q "REMOVE_ORPHAN_NEW_VOLUMES=1" "$0"' "$WORK/err"
+check "volume: the run to keep and to restore"               bash -c 'grep -q "Copy that run.s folder out of /data/backups" "$0" && grep -q "into the NEW volume, from the run of step 1" "$0"' "$WORK/err"
+check "volume, running: FORCE is needed too"                 err_has 'as it runs, REMOVE_ORPHAN_FORCE=1'
+check "volume, running: not told to start it"                bash -c '! grep -q "docker start" "$0"' "$WORK/err"
+check "running postgres: what writes to it is stopped"       err_has '1\. docker stop langfuse; sudo bash scripts/backup.sh '
+check "running postgres: not stopped itself"                 bash -c '! grep -q "docker stop postgres" "$0"' "$WORK/err"
+check "Prometheus: the variable comes after sudo"            err_has 'Prometheus only as: sudo BACKUP_PROMETHEUS=1 bash scripts/backup.sh'
+check "both variables count in later phases too"             err_has 'REMOVE_ORPHAN_FORCE=1 \(both count for every container of the run, later phases too\)'
+orphan dify-db ai-agentic STUB_ORPHANS="dify-db:oldproj:true" STUB_MOUNTS="oldproj_dify-db-data"
+check "running dify-db: what writes to it is stopped"        err_has '1\. docker stop dify-api dify-worker dify-beat dify-plugin-daemon; sudo bash scripts/backup.sh$'
+check "running dify-db: FORCE is needed"                     err_has 'as it runs, REMOVE_ORPHAN_FORCE=1'
+orphan qdrant ai-storage STUB_ORPHANS="qdrant:oldproj:true" STUB_MOUNTS="oldproj_qdrant-data"
+check "running, no database: stopped before the backup"      err_has '1\. docker stop qdrant; sudo bash scripts/backup.sh +\(stopped first'
+check "running, no database: stopped by then, no FORCE"      bash -c '! grep -q REMOVE_ORPHAN_FORCE "$0"' "$WORK/err"
+orphan qdrant ai-storage STUB_ORPHANS="qdrant:oldproj:false" STUB_MOUNTS="oldproj_qdrant-data"
+check "stopped, no database: only the backup"                bash -c 'grep -qx "    1. sudo bash scripts/backup.sh" "$0" && ! grep -q "docker st" "$0"' "$WORK/err"
+check "volume, running: no bare docker rm advice"            bash -c '! grep -q "docker rm" "$0"' "$WORK/err"
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:false" STUB_MOUNTS="oldproj_postgres-data"
+check "stopped database: start it, back up, stop it"         err_has 'docker start postgres .*; sudo bash scripts/backup.sh; docker stop postgres'
+check "stopped database: and if it will not start"           err_has 'will not start.*exit 1 are then expected'
+orphan qdrant ai-storage STUB_ORPHANS="qdrant::false" STUB_MOUNTS="mydata"
+check "made by hand, own volume name: stops"                 rc_nonzero
+check "made by hand: project none, volume named"             err_has 'not none\).*'
+check "made by hand: the new name only as a pattern"         err_has 'data stays in: mydata +\(the new one gets: ai-storage_<name>\)$'
+check "not a database: no docker start"                      bash -c '! grep -q "docker start" "$0"' "$WORK/err"
+orphan qdrant ai-storage STUB_ORPHANS="qdrant::false" STUB_MOUNTS="ai-storage_qdrant-data"
+check "the volume the new one uses: removed"                 log_has 'docker rm -f qdrant'
+check "the volume the new one uses: exits 0"                 rc_is 0
+orphan dify-db ai-agentic STUB_ORPHANS="dify-db:ai-agentic-old:false" STUB_MOUNTS="ai-agentic-old_dify-db-data ai-agentic_dify-storage"
+check "one of two volumes left behind: only that one named"  err_has 'data stays in: ai-agentic-old_dify-db-data +\(the new one gets: ai-agentic_dify-db-data\)$'
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_FORCE=1
+check "REMOVE_ORPHAN_FORCE=1 alone: volumes still stop it"   no_rm
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "NEW_VOLUMES=1 alone, running: still refused"          bash -c '! grep -q "docker rm" "$0" && grep -q "REFUSING to remove running" "$1"' "$STUB_DOCKER_LOG" "$WORK/err"
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:false" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "NEW_VOLUMES=1, stopped: removed"                      log_has 'docker rm -f postgres'
+check "NEW_VOLUMES=1: says the volume is kept"               out_has 'Kept, not used by the new one: oldproj_postgres-data'
+check "NEW_VOLUMES=1: says it still has to be restored"      out_has 'restore it into the new volume from a backup made before'
+orphan postgres ai-storage STUB_ORPHANS="postgres:oldproj:true" STUB_MOUNTS="oldproj_postgres-data" REMOVE_ORPHAN_NEW_VOLUMES=1 REMOVE_ORPHAN_FORCE=1
+check "both variables, running: removed"                     log_has 'docker rm -f postgres'
+anon=$(printf 'a%.0s' {1..64})
+orphan searxng ai-webui STUB_ORPHANS="searxng:oldproj:false" STUB_MOUNTS="$anon"
+check "unnamed volume only: removed"                         log_has 'docker rm -f searxng'
+check "unnamed volume: named, with where it was"             out_has "kept, .*$anon\(/in/searxng\)"
+orphan minio ai-storage STUB_ORPHANS="minio:oldproj:false" STUB_MOUNTS_FAIL=1 REMOVE_ORPHAN_NEW_VOLUMES=1 REMOVE_ORPHAN_FORCE=1
+check "mounts unreadable: stops"                             rc_nonzero
+check "mounts unreadable: not removed"                       no_rm
+check "mounts unreadable: says so"                           err_has 'cannot read the volumes of container minio'
+# In an `if`, as deploy-phase13.sh calls it, `set -e` is off inside the function.
+# shellcheck disable=SC2031  # PATH is the parent's here
+for knob in STUB_MOUNTS=oldproj_grafana-data STUB_MOUNTS_FAIL=1; do
+    : > "$STUB_DOCKER_LOG"
+    env PATH="$STUB:$PATH" STUB_ORPHANS="caddy:oldproj:false" "$knob" \
+        bash -c 'set -e; source "$0/scripts/lib/container-helpers.sh"; if remove_orphan caddy ai-caddy; then exit 0; else exit 3; fi' "$REPO" \
+        > "$WORK/out" 2> "$WORK/err" && RC=0 || RC=$?
+    check "called in an if, $knob: returns failure"            rc_is 3
+    check "called in an if, $knob: not removed"                no_rm
+done
+RC=0
+# shellcheck disable=SC2031
+env PATH="$STUB:$PATH" STUB_ORPHANS="caddy:oldproj:false" STUB_RM_FAIL=1 \
+    bash -c 'set -e; source "$0/scripts/lib/container-helpers.sh"; if remove_orphan caddy ai-caddy; then exit 0; else exit 3; fi' "$REPO" \
+    > "$WORK/out" 2> "$WORK/err" || RC=$?
+check "called in an if, docker rm fails: returns failure"    rc_is 3
+# caddy-config holds only Caddy's autosave.
+orphan caddy ai-caddy STUB_ORPHANS="caddy:oldproj:false" STUB_MOUNTS="oldproj_caddy-config"
+check "caddy-config: removed"                                log_has 'docker rm -f caddy'
+check "caddy-config: not listed"                             bash -c '! grep -q caddy-config "$0" "$1"' "$WORK/out" "$WORK/err"
+# `docker inspect` also finds an image of the name; there is no container here.
+orphan postgres ai-storage STUB_IMAGES=postgres STUB_MOUNTS_FAIL=1
+check "an image of the name, no container: nothing to do"    rc_is 0
+check "an image of the name: nothing removed or said"        bash -c '! grep -q "docker rm" "$0" && [ ! -s "$1" ]' "$STUB_DOCKER_LOG" "$WORK/err"
+# remove_orphans looks at all of them first.
+orphans() { # orphans [VAR=value ...]: minio, qdrant, postgres of ai-storage
+    : > "$STUB_DOCKER_LOG"
+    RC=0
+    env PATH="$STUB:$PATH" "$@" bash -c 'set -e; source "$0/scripts/lib/container-helpers.sh"; remove_orphans ai-storage minio qdrant postgres' "$REPO" \
+        > "$WORK/out" 2> "$WORK/err" || RC=$?
+}
+orphans STUB_ORPHANS="minio:oldproj:false qdrant:oldproj:true postgres:oldproj:true"
+check "one of several stops it: non-zero"                    rc_nonzero
+check "one of several stops it: nothing removed"             no_rm
+check "...and each of those is reported"                     bash -c 'grep -q "running container qdrant" "$0" && grep -q "running container postgres" "$0"' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true postgres:oldproj:true" STUB_MOUNTS="oldproj_x-data"
+check "two with volumes: one backup after all stops, said first" bash -c 'head -1 "$0" | grep -q "back up ONCE"' "$WORK/err"
+check "...said once"                                         bash -c '[ "$(grep -c "back up ONCE" "$0")" = 1 ]' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true" STUB_MOUNTS="oldproj_x-data"
+check "one with volumes: not said"                           bash -c '! grep -q "back up ONCE" "$0"' "$WORK/err"
+orphans STUB_ORPHANS="qdrant:oldproj:true postgres:oldproj:true" STUB_MOUNTS="oldproj_x-data" REMOVE_ORPHAN_NEW_VOLUMES=1
+check "volumes accepted: not said"                           bash -c '! grep -q "back up ONCE" "$0"' "$WORK/err"
+orphans STUB_ORPHANS="minio:oldproj:false qdrant:oldproj:false"
+check "none stops it: each removed"                          bash -c 'grep -q "docker rm -f minio" "$0" && grep -q "docker rm -f qdrant" "$0"' "$STUB_DOCKER_LOG"
+check "none stops it: exits 0"                               rc_is 0
+# The "would not use" test relies on this.
+check "no compose file gives a volume a fixed name"          bash -c '! awk "/^[a-z]/ { v = /^volumes:/ } v && /^ +(name|external):|^  [^ ]+: *[{].*(name|external):/" "$@" | grep -q .' _ "$REAL_ROOT"/docker/compose.*.yml
 
 # ══ phases 03, 07 and 12 report a service that is down (#291) ═════════════════
 echo "deploy-phase03.sh / deploy-phase07.sh / deploy-phase12.sh"

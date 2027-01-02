@@ -16,7 +16,6 @@ import pytest
 def gpu(lm, monkeypatch):
     from api import gpu
     monkeypatch.setattr(gpu, "_gpu_last_error", None)
-    monkeypatch.setattr(gpu, "_gpu_last_error_logged", 0.0)
     lm.nvml.processes = {1: [(4242, 1.5)]}
     return gpu
 
@@ -69,6 +68,16 @@ def test_a_failure_that_returns_after_a_recovery_is_logged_again(gpu, lm, caplog
 
     assert [r.levelname for r in caplog.records] == ["ERROR", "INFO", "ERROR"]
     assert "recovered" in caplog.records[1].getMessage()
+
+
+def test_two_failures_that_take_turns_are_logged_once_each(gpu, lm, caplog):
+    with caplog.at_level(logging.INFO, logger="api.gpu"):
+        for _ in range(3):
+            lm.nvml.init_error = RuntimeError()
+            gpu.read_gpu_telemetry()
+            lm.nvml.init_error = ValueError()
+            gpu.read_gpu_telemetry()
+    assert ["RuntimeError" in r.getMessage() for r in caplog.records] == [True, False]
 
 
 def test_a_cache_lifetime_that_is_no_number_falls_back_to_the_default(gpu, monkeypatch):

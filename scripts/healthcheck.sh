@@ -17,6 +17,8 @@
 # a warning.
 #
 # It warns when not all of the checkout is applied (the records of update.sh).
+# It fails when Authentik has no owner account yet (lib/first-owner.sh).
+# After mark-data-disk.sh, a storage root without the data-disk marker is a failure.
 # A docker call that gets no answer in time ends the run with exit 1, so a hung
 # Docker does not hold the timer (lib/docker-limit.sh).
 #
@@ -39,6 +41,10 @@ run. A running container whose Docker healthcheck says "unhealthy" is a failure;
 one that is still "starting" is not. Warns when the last update.sh did not finish,
 or the checkout is not what it last applied, and when the Docker health states
 cannot be read.
+Warns when n8n, Open WebUI or Dify has no owner account yet, or the Loadout Manager
+API answers without a key; fails when Authentik has no owner account yet.
+After mark-data-disk.sh, fails when the data disk is not the marked one (not
+mounted, another disk), is mounted read-only or does not answer.
 
 Environment:
   LOADOUT_API_KEY    key for /status, when the Loadout Manager requires one
@@ -48,6 +54,8 @@ Environment:
                      in docker/.env, else a built-in one)
   DOCKER_CALL_TIMEOUT
                      seconds Docker has to answer one call (default 30)
+  STORAGE_ROOT       where the data disk is mounted (default /data)
+  DATA_DISK_TIMEOUT  seconds the data disk has to answer (default 10)
 
 DIFY_AT_BOOT=true in docker/.env makes Dify required.
 
@@ -79,6 +87,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/db-roles.sh"  # DB role passwords (#4
 source "$(dirname "${BASH_SOURCE[0]}")/lib/first-owner.sh"  # unclaimed apps, open API (#579)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/boot-services.sh"  # DIFY_AT_BOOT, overseer_configured
 source "$(dirname "${BASH_SOURCE[0]}")/lib/docker-limit.sh"  # a time limit on every docker call
+source "$(dirname "${BASH_SOURCE[0]}")/lib/data-disk.sh"  # data_disk_check
 REPO_DIR="$(dirname "$SCRIPT_DIR")"
 STAMP_FILE="$SCRIPT_DIR/.deployed-commit"
 
@@ -572,16 +581,43 @@ check_env_write() {
     echo ""
 }
 
+# Is the storage root on the data disk (lib/data-disk.sh)? A machine that has set no
+# marker gets one line, which counts as nothing.
+check_data_disk() {
+    local root=${STORAGE_ROOT:-/data}
+    data_disk_check "$root" rw || true
+    [ "$DATA_DISK_STATE" != unset ] || [ -n "$DATA_DISK_SAYS" ] || return 0
+    case "$DATA_DISK_STATE" in
+        ok)
+            echo -e "  ${GREEN}✓${NC} Data disk: $root holds this machine's marker"
+            HEALTHY=$(( HEALTHY + 1 )) ;;
+        bad)
+            echo -e "  ${RED}✗${NC} $DATA_DISK_SAYS"
+            UNHEALTHY=$(( UNHEALTHY + 1 )) ;;
+        unsure)
+            echo -e "  ${YELLOW}⚠${NC} $DATA_DISK_SAYS"
+            WARNINGS=$(( WARNINGS + 1 )) ;;
+        *) echo -e "  ${YELLOW}◇${NC} $DATA_DISK_SAYS" ;;
+    esac
+    echo ""
+}
+
 # Apps still waiting for their first user, and a Loadout API without a key (#579).
 # Warnings: the services work, but anyone who reaches them can take them over. An answer
 # that cannot be read is a warning too, never "fine".
+# Authentik without an owner is a failure.
 FIRST_OWNER_OPEN=""
+AUTHENTIK_NO_OWNER=""
 check_first_owners() {
     local state name note
     while IFS='|' read -r state name note <&3; do
-        case "$state" in
-            ok)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
-            skipped) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+        case "$state|$name" in
+            "ok|"*)      echo -e "  ${GREEN}✓${NC} $name $note" ;;
+            "skipped|"*) echo -e "  ${YELLOW}◇${NC} $name ($note)" ;;
+            "open|Authentik")
+                echo -e "  ${RED}✗${NC} $name: $note"
+                UNHEALTHY=$(( UNHEALTHY + 1 ))
+                AUTHENTIK_NO_OWNER=1 ;;
             *)
                 echo -e "  ${YELLOW}⚠${NC} $name: $note"
                 WARNINGS=$(( WARNINGS + 1 ))
@@ -589,7 +625,7 @@ check_first_owners() {
         esac
     done 3< <(first_owner_rows)
     FIRST_OWNER_OPEN=${FIRST_OWNER_OPEN#, }
-    [ -z "$FIRST_OWNER_OPEN" ] || echo "    fix: $FIRST_OWNER_DOC"
+    [ -z "$FIRST_OWNER_OPEN$AUTHENTIK_NO_OWNER" ] || echo "    fix: $FIRST_OWNER_DOC"
 }
 
 # The nightly backup (#578), without root: the run directories are readable by root only,
@@ -672,6 +708,7 @@ check_deploy_stamp
 check_update_state
 echo ""
 check_env_write
+check_data_disk
 
 # 1. Docker and basic infrastructure
 echo -e "${BLUE}Infrastructure:${NC}"
@@ -750,7 +787,7 @@ if [ -n "${LOADOUT_API_KEY:-}" ]; then
     auth_cfg=${auth_cfg//\"/\\\"}
     auth_cfg="header = \"X-API-Key: $auth_cfg\""
 fi
-if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 -K - http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
+if status_json=$(printf '%s\n' "$auth_cfg" | curl -sf --max-time 10 --noproxy '*' -K - http://localhost:8800/status 2>/dev/null) && [ -n "$status_json" ]; then
     LOADOUT_STATUS_OK=1
     ACTIVE_PROFILE=$(echo "$status_json" | sed -n 's/.*"active_profile":"\([^"]*\)".*/\1/p')
     # "last_error":null when the last switch/stop succeeded, else a JSON string.
@@ -1020,6 +1057,12 @@ if [ $WARNINGS -gt 0 ]; then
     echo -e "  ${YELLOW}⚠ $WARNINGS warning(s)${NC}"
 fi
 # repeated here: `systemctl status` shows only the end of the timer's output
+if [ "$DATA_DISK_STATE" = bad ]; then
+    echo -e "  ${RED}✗${NC} $DATA_DISK_SAYS"
+fi
+if [ -n "$AUTHENTIK_NO_OWNER" ]; then
+    echo -e "  ${RED}✗${NC} Authentik has no owner account yet (see Owner Accounts & API Access above)"
+fi
 if [ -n "$FIRST_OWNER_OPEN" ]; then
     echo -e "  ${YELLOW}⚠${NC} Open to anyone who reaches it: $FIRST_OWNER_OPEN (see Owner Accounts & API Access above)"
 fi

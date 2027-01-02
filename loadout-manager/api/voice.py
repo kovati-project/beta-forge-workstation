@@ -21,14 +21,17 @@ import time
 import wave
 from typing import Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, File, UploadFile
+from fastapi import APIRouter, HTTPException, File, Request, UploadFile
 from fastapi.responses import Response
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from pydantic import BaseModel, Field
 import httpx
 import os
 
 from . import limits
 from .env_number import env_number
+from .errors import DISK_FULL_ADVICE, disk_full
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,8 @@ DEFAULT_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-high")
 
 
 class SynthesizeRequest(BaseModel):
-    text: str = Field(max_length=limits.MAX_SPEECH_CHARS)
+    # Its length is checked by the route, which names the limit (_too_long).
+    text: str
     voice: Optional[str] = Field(None, max_length=limits.MAX_ID)
 
 
@@ -159,9 +163,31 @@ def _health_problem(name: str, resp: httpx.Response) -> Optional[str]:
     return f"error: /health answered 200 with an unexpected response ({what})"
 
 
+def _no_answer_reason(e: Exception) -> str:
+    """Why a request got no (whole) answer, in fixed words: it did not answer in
+    time (a busy service), it closed the connection, or it could not be reached
+    (not running). The seconds are the request's own time limit."""
+    if isinstance(e, httpx.TimeoutException) and not isinstance(e, httpx.ConnectTimeout):
+        kind = {"WriteTimeout": "write", "PoolTimeout": "pool"}.get(type(e).__name__, "read")
+        try:
+            seconds = e.request.extensions["timeout"][kind]
+        except (RuntimeError, KeyError, TypeError):
+            seconds = None
+        within = f"within {seconds:g} s" if isinstance(seconds, (int, float)) else "in time"
+        return f"did not answer {within}; it may be busy"
+    if isinstance(e, (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)):
+        return "closed the connection without a complete answer"
+    return "unreachable"
+
+
 def _unreachable(name: str, e: Exception) -> HTTPException:
-    logger.error("%s unreachable: %s", name, str(e) or type(e).__name__, exc_info=e)
-    return HTTPException(status_code=502, detail=f"{name} unreachable")
+    """The error for a request to `name` that got no answer: 504 when it did not
+    answer in time, else 502. Fixed text; the exception, which can name internal
+    hosts, goes to the log (#317)."""
+    why = _no_answer_reason(e)
+    logger.error("%s %s: %s", name, why, str(e) or type(e).__name__, exc_info=e)
+    return HTTPException(status_code=504 if why.startswith("did not answer") else 502,
+                         detail=f"{name} {why}")
 
 
 @router.get("/voice/status")
@@ -178,8 +204,10 @@ async def get_voice_status():
         results["whisper"] = "unavailable"
         results["whisper_reason"] = unavailable
 
-    # /health stays 200 after a failed model load, which the watch sees (#403)
-    broken = None if unavailable else fault("load") or fault("memory")
+    # /health stays 200 after a failed model load, which the watch sees (#403),
+    # and after a transcription that failed with a GPU or model fault: the same
+    # known failure, in the same words, that turns Tools' whisper-stt degraded.
+    broken = None if unavailable else known_fault()
     if broken:
         results["whisper"] = f"error: {broken}"
 
@@ -198,7 +226,7 @@ async def get_voice_status():
                     results[name] = _health_problem(name, resp) or "ready"
             except Exception as e:
                 logger.error("%s health check failed: %s", name, str(e) or type(e).__name__, exc_info=True)
-                results[name] = "error: unreachable"
+                results[name] = f"error: {_no_answer_reason(e)}"
 
     if results["whisper"] not in ("ready", "unavailable") or results["piper"] != "ready":
         raise HTTPException(status_code=503, detail={"message": "Voice services not ready", **results})
@@ -211,6 +239,14 @@ async def get_voice_status():
 MAX_UPLOAD_BYTES = int(env_number("VOICE_MAX_UPLOAD_MB", 25, minimum=0.001,
                                   maximum=1_000_000) * 1024 * 1024)
 _READ_CHUNK = 1024 * 1024
+# Room in the request body for the form around the audio: the boundaries, the
+# part headers and the file name.
+_FORM_OVERHEAD = 64 * 1024
+
+
+def _too_large(limit: int) -> HTTPException:
+    return HTTPException(status_code=413, detail=(
+        f"Audio file too large (limit {limit / (1024 * 1024):g} MB)"))
 
 
 async def _read_capped(file: UploadFile, limit: int) -> bytes:
@@ -223,11 +259,55 @@ async def _read_capped(file: UploadFile, limit: int) -> bytes:
             return bytes(buf)
         buf += chunk
         if len(buf) > limit:
-            raise HTTPException(status_code=413, detail=(
-                f"Audio file too large (limit {limit // (1024 * 1024)} MB)"))
+            raise _too_large(limit)
 
 
-@router.post("/voice/transcribe")
+class _UploadSizeRoute(APIRoute):
+    """Checks the upload size while receiving. The form is read, and its file
+    stored in a temp file, before the route runs, so the route's own check
+    (_read_capped) comes too late to keep an oversized upload from being
+    stored. Here a Content-Length over the limit is refused before the body is
+    read, and a body that passes the limit is cut off there: what came past it
+    is never handed to the form parser. The parser removes its partial temp
+    file when reading stops.
+
+    A temp disk that fills while the form is stored is reported as such, not
+    as the framework's "There was an error parsing the body" (400)."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def checked(request: Request) -> Response:
+            limit = MAX_UPLOAD_BYTES
+            body_limit = limit + _FORM_OVERHEAD
+            length = request.headers.get("content-length", "")
+            if length.isdigit() and int(length) > body_limit:
+                raise _too_large(limit)
+            received = 0
+            receive = request.receive
+
+            async def counted():
+                nonlocal received
+                message = await receive()
+                if message["type"] == "http.request":
+                    received += len(message.get("body", b""))
+                    if received > body_limit:
+                        raise _too_large(limit)
+                return message
+
+            try:
+                return await handler(Request(request.scope, counted))
+            except StarletteHTTPException as e:
+                # The framework's 400 for a form it could not store keeps the
+                # write error as its cause.
+                if e.status_code == 400 and disk_full(e.__cause__):
+                    raise HTTPException(status_code=507, detail=(
+                        f"The audio upload could not be stored. {DISK_FULL_ADVICE}")) from e
+                raise
+
+        return checked
+
+
 async def transcribe_audio(file: UploadFile = File(...)):
     """Transcribe audio file using Whisper."""
     _require_whisper_loadout()
@@ -253,6 +333,41 @@ async def transcribe_audio(file: UploadFile = File(...)):
     return result
 
 
+router.add_api_route("/voice/transcribe", transcribe_audio, methods=["POST"],
+                     route_class_override=_UploadSizeRoute)
+
+
+def _too_long(length: int, limit: int) -> HTTPException:
+    return HTTPException(status_code=422, detail=(
+        f"text is too long to speak: {length} characters, the limit is {limit}"))
+
+
+# The piper-openai adapter's 400s (docker/piper-openai/piper_openai.py), by its text.
+_PIPER_TOO_LONG_RE = re.compile(r"'input' is longer than (\d{1,9}) characters")
+_PIPER_VOICE_RE = re.compile(r"is not installed|invalid voice name|voice must be a string")
+
+
+def _piper_refusal(resp: httpx.Response) -> HTTPException:
+    """A fixed text for the adapter's 400: the text is longer than its limit
+    (set lower than this API's), or the voice is not one it has. Its own words
+    are logged, not returned (#317)."""
+    detail = _upstream_detail("Piper", resp)
+    try:
+        error = resp.json().get("error")
+        said = error.get("message") if isinstance(error, dict) else None
+    except (ValueError, RecursionError, AttributeError):
+        said = None
+    said = said if isinstance(said, str) else ""
+    longer = _PIPER_TOO_LONG_RE.search(said)
+    if longer:
+        return HTTPException(status_code=422, detail=(
+            f"text is too long to speak: Piper takes at most {int(longer.group(1))} characters"))
+    if _PIPER_VOICE_RE.search(said):
+        return HTTPException(status_code=422, detail=(
+            "Piper does not have this voice: it is not installed and not in PIPER_ALLOWED_VOICES"))
+    return HTTPException(status_code=502, detail=detail)
+
+
 @router.post("/voice/synthesize")
 async def synthesize_speech(req: SynthesizeRequest):
     """Synthesize speech (WAV) using Piper via the OpenAI-compatible adapter.
@@ -261,6 +376,8 @@ async def synthesize_speech(req: SynthesizeRequest):
     """
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="text must not be empty")
+    if len(req.text) > limits.MAX_SPEECH_CHARS:
+        raise _too_long(len(req.text), limits.MAX_SPEECH_CHARS)
     payload = {
         "model": "piper",
         "input": req.text,
@@ -273,6 +390,8 @@ async def synthesize_speech(req: SynthesizeRequest):
     except httpx.HTTPError as e:
         raise _unreachable("Piper", e)
 
+    if resp.status_code == 400:
+        raise _piper_refusal(resp)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=_upstream_detail("Piper", resp))
     if not _is_wav(resp):
@@ -438,6 +557,7 @@ def record_transcription(ok: bool, detail: str = "") -> None:
         logger.error("whisper transcription fault: %s", detail)
     _transcription.update(at=_now(), result=(ok, "" if ok else "transcription failed (GPU or model fault)"),
                           ttl=PROBE_TTL_SECONDS if ok else PROBE_RETRY_SECONDS)
+    _probe_cache["result"] = None  # the cached verdict is out of date
 
 
 def fault(kind: str) -> Optional[str]:
@@ -626,12 +746,19 @@ async def _transcribe_probe(client: httpx.AsyncClient) -> Tuple[Optional[bool], 
     return False, f"transcription probe failed: HTTP {resp.status_code}"
 
 
+def known_fault() -> Optional[str]:
+    """Why whisper is known to be broken (model_fault), else None. The one
+    source for both /voice/status and the services list's degraded detail."""
+    if not model_fault():
+        return None
+    return fault("load") or fault("memory") or _transcription["result"][1]
+
+
 def _known_failure() -> Optional[Tuple[bool, str]]:
     """What to report when a look at whisper says nothing while a failure is
     known (model_fault), else None."""
-    if not model_fault():
-        return None
-    return False, fault("load") or fault("memory") or _transcription["result"][1]
+    broken = known_fault()
+    return None if broken is None else (False, broken)
 
 
 async def _check() -> Tuple[Optional[bool], str]:

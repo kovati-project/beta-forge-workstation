@@ -26,6 +26,24 @@ def test_foreign_names_are_refused(access, host):
     assert not access.host_allowed(host)
 
 
+UNREADABLE_HOSTS = ["http://[x", "http://", ":8800", ".", "[]"]
+
+
+@pytest.mark.parametrize("host", UNREADABLE_HOSTS)
+def test_a_header_that_names_no_host_is_refused(lm, access, host):
+    assert not access.host_allowed(host)
+    client = _client(lm, LAN_IP)
+    for method, path in (("GET", "/status"), ("POST", "/stop")):
+        r = client.request(method, path, headers={"Host": host})
+        assert r.status_code == 400, (method, path, r.text)
+        assert "LOADOUT_ALLOWED_HOSTS" in r.json()["detail"]["message"]
+    assert lm.docker.calls == []
+
+
+def test_an_empty_host_header_is_accepted(lm, access):
+    assert _client(lm, LAN_IP).get("/status", headers={"Host": ""}).status_code == 200
+
+
 def test_configured_names_are_accepted(access, monkeypatch):
     monkeypatch.setenv("WORKSTATION_HOST", "kovati.example.org")
     monkeypatch.setenv("LOADOUT_ALLOWED_HOSTS",

@@ -54,6 +54,7 @@ source "$REPO_ROOT/scripts/lib/boot-services.sh"       # caddy_disabled; update.
 source "$REPO_ROOT/scripts/lib/optional-services.sh"    # DISABLED_SERVICES (#385)
 source "$REPO_ROOT/scripts/lib/wait-helpers.sh"         # wait_seconds
 source "$REPO_ROOT/scripts/lib/phase13-networks.sh"     # docker_isolates_gateway (#68)
+source "$REPO_ROOT/scripts/lib/data-disk.sh"           # data_disk_check
 
 unknown_disabled=$(unknown_disabled_services)
 [ -z "$unknown_disabled" ] || log_error "DISABLED_SERVICES names no optional service: $unknown_disabled (optional: $OPTIONAL_SERVICES)"
@@ -65,6 +66,11 @@ if ! docker info &>/dev/null; then
     log_error "Docker is not running"
     exit 1
 fi
+
+# ── Pre-flight: docker/.env is complete (check only) ─────────────────────────
+# First of all pre-flights: nothing is added to an incomplete settings file, and no
+# stack is touched with one (lib/databases.sh).
+require_db_settings "$REPO_ROOT/docker/.env" || exit 1
 
 # ── Pre-flight: MCP_AUTH_TOKEN ───────────────────────────────────────────────
 # The MCP servers refuse to start without it (#138) and restart-loop; open-webui
@@ -100,6 +106,9 @@ ensure_langfuse_salt || log_error "LANGFUSE_SALT is not set: Langfuse will refus
 # executable, and under systemd sudo failed silently). Now only a cheap check that
 # the bind-mounted directories exist; a missing one is reported and the start goes on.
 STORAGE_ROOT="${STORAGE_ROOT:-/data}"
+# A data disk that is not mounted leaves empty folders: start no stack on them.
+data_disk_check "$STORAGE_ROOT" rw || { log_error "$DATA_DISK_SAYS"; log_error "  No stack was started. Restart containers that Docker started by itself once the disk is back."; exit 1; }
+[ -z "$DATA_DISK_SAYS" ] || log_step "$DATA_DISK_SAYS"
 missing_dirs=""
 for d in datasets checkpoints unsloth/workspace unsloth/studio notebooks audio n8n n8n-files \
          models/vllm models/hf-cache models/whisper models/piper models/comfyui models/invokeai \

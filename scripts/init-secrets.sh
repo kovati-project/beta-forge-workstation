@@ -51,6 +51,17 @@
 #                                                      The overseer is opt-in: a full run does not
 #                                                      generate this token, and deploy-phase11.sh
 #                                                      starts the overseer only when it is set
+#   bash scripts/init-secrets.sh --ensure-sso-keys=APP only add the single sign-on keys of APP
+#                                                      (grafana, langfuse or open-webui) where
+#                                                      missing or empty: client ID and secret,
+#                                                      for open-webui its other WEBUI_OIDC_*
+#                                                      settings too. scripts/setup-sso.sh runs
+#                                                      it and gives Authentik the same values;
+#                                                      a full run does not make them
+#   bash scripts/init-secrets.sh --rotate-sso-secret=APP
+#                                                      only replace that app's client secret;
+#                                                      used by scripts/setup-sso.sh --rotate,
+#                                                      which also tells Authentik
 #   bash scripts/init-secrets.sh --sync-db-role-passwords
 #                                                      set the Postgres app roles (langfuse, n8n,
 #                                                      dify; dify-db's dify) that do not accept the
@@ -144,6 +155,9 @@ ENSURE_JUPYTER_TOKEN=0
 ENSURE_DIFY_KEYS=0
 ENSURE_WEBUI_ADMIN=0
 ENSURE_OVERSEER_TOKEN=0
+ENSURE_SSO=""
+ENSURE_VALUE=""
+ROTATE_SSO=""
 SYNC_DB_ROLES=0
 for arg in "$@"; do
     case "$arg" in
@@ -157,6 +171,10 @@ for arg in "$@"; do
         --ensure-dify-keys)     ENSURE_DIFY_KEYS=1 ;;
         --ensure-webui-admin)   ENSURE_WEBUI_ADMIN=1 ;;
         --ensure-overseer-token) ENSURE_OVERSEER_TOKEN=1 ;;
+        --ensure-sso-keys=grafana|--ensure-sso-keys=langfuse|--ensure-sso-keys=open-webui)
+                                ENSURE_SSO=${arg#*=} ;;
+        --rotate-sso-secret=grafana|--rotate-sso-secret=langfuse|--rotate-sso-secret=open-webui)
+                                ROTATE_SSO=${arg#*=} ;;
         --sync-db-role-passwords) SYNC_DB_ROLES=1 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -556,7 +574,7 @@ ensure_mcp_token() {
 }
 
 # Add each NAME that is missing or empty as a new 64-hex value (HEX_KEY_BYTES=n for
-# 2n hex characters instead). Same rules as
+# 2n hex characters instead; ENSURE_VALUE=v for the value v). Same rules as
 # ensure_mcp_token: rewritten in place, an existing value is NEVER replaced, values
 # are not printed. Sets ADDED_KEYS=1 if anything was written.
 ensure_hex_keys() {
@@ -574,7 +592,7 @@ ensure_hex_keys() {
         (( held )) || continue
         ! set_for_compose_only "$name" || continue
         how=$(write_mode "$name") || return $?
-        value=$(openssl rand -hex "${HEX_KEY_BYTES:-32}") || return 1
+        value=${ENSURE_VALUE:-$(openssl rand -hex "${HEX_KEY_BYTES:-32}")} || return 1
         [[ -n "$value" ]] || return 1
         if [[ "$how" == fill ]]; then
             env_fill "$name" "$value" || return 1
@@ -714,6 +732,58 @@ ensure_overseer_token() {
     warn "  (a running overseer only picks up a new token when it is recreated: the same command does that)"
     warn "Clients (scripts/overseer.py) need it as OVERSEER_TOKEN; read it on the host with:"
     warn "  grep '^OVERSEER_API_TOKEN=' $ENV_FILE | cut -d= -f2-"
+}
+
+# The single sign-on keys of one app (#1150), where missing or empty. The values are made
+# here and handed to Authentik by scripts/setup-sso.sh, so an existing one (also one made
+# in Authentik by hand) is kept. A full run keeps them too: they are not in GENERATED_KEYS.
+sso_prefix() { # APP
+    case "$1" in
+        grafana)    echo GRAFANA_OIDC ;;
+        langfuse)   echo LANGFUSE_OIDC ;;
+        open-webui) echo WEBUI_OIDC ;;
+    esac
+}
+
+ensure_sso_keys() { # APP
+    local prefix setting
+    prefix=$(sso_prefix "$1")
+    HEX_KEY_BYTES=20 ensure_hex_keys "${prefix}_CLIENT_ID" || return $?
+    ensure_hex_keys "${prefix}_CLIENT_SECRET" || return $?
+    [[ "$1" == open-webui ]] || return 0
+    # compose.webui.yml takes every setting from docker/.env. Not here: merging accounts
+    # by email, which the owner turns on for a while (docs/runbooks/authentik-https.md).
+    for setting in \
+        PROVIDER_URL=https://auth.ai.local/application/o/open-webui/.well-known/openid-configuration \
+        REDIRECT_URI=https://webui.ai.local/oauth/oidc/login/callback \
+        PROVIDER_NAME=Authentik \
+        ENABLE_SIGNUP=false \
+        HOST=auth.ai.local \
+        CA_BUNDLE=/app/backend/data/oidc-ca-bundle.pem; do
+        ENSURE_VALUE=${setting#*=} ensure_hex_keys "WEBUI_OIDC_${setting%%=*}" || return $?
+    done
+}
+
+# Replace the client secret of one app. The old one stays valid in the running app's
+# environment and in Authentik until scripts/setup-sso.sh has applied the new one and the
+# app is recreated.
+rotate_sso_secret() { # APP
+    local key how secret
+    key=$(sso_prefix "$1")_CLIENT_SECRET
+    if [[ ! -f "$ENV_FILE" ]]; then
+        err "$ENV_FILE not found - run: bash scripts/init-secrets.sh"
+        return 1
+    fi
+    env_searchable || return 1
+    how=$(write_mode "$key") || return $?
+    secret=$(openssl rand -hex 32) || return 1
+    [[ -n "$secret" ]] || return 1
+    if [[ "$how" == fill ]]; then
+        env_fill "$key" "$secret" || return 1
+    else
+        env_append "${key}=${secret}" || return 1
+    fi
+    log "$key replaced in $ENV_FILE"
 }
 
 # Set every app role that rejects its docker/.env password to that password (#475).
@@ -879,6 +949,16 @@ if (( ENSURE_OVERSEER_TOKEN )); then
     ensure_overseer_token
     exit $?
 fi
+if [[ -n "$ENSURE_SSO" ]]; then
+    ensure_sso_keys "$ENSURE_SSO" || exit $?
+    exit 0
+fi
+
+if [[ -n "$ROTATE_SSO" ]]; then
+    rotate_sso_secret "$ROTATE_SSO" || exit $?
+    exit 0
+fi
+
 if (( SYNC_DB_ROLES )); then
     sync_db_role_passwords
     exit $?

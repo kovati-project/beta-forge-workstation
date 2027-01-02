@@ -20,13 +20,23 @@ cat > "$WORK/bin/sudo" <<'STUB'
 exit 0
 STUB
 
-# `docker exec openhands printenv NAME` answers from CONTAINER_<NAME>
+# `docker exec openhands printenv NAME` answers from CONTAINER_<NAME>. The state of
+# the openhands container: OH_STATE at the first look, OH_STATE_LATER after it
+# (default: the same); neither set, Docker does not say. OH_HANG: no answer.
 cat > "$WORK/bin/docker" <<'STUB'
 #!/bin/bash
 if [ "$1 $2 $3" = "exec openhands printenv" ]; then
     var="CONTAINER_$4"
     [ -n "${!var:-}" ] || exit 1
     echo "${!var}"
+fi
+if [ "$1" = inspect ] && [[ "$*" == *RestartCount* && "${!#}" == openhands ]]; then
+    [ -z "${OH_HANG:-}" ] || exec /usr/bin/sleep 20
+    state=${OH_STATE:-}
+    [ ! -e "$OH_LOOKS" ] || state=${OH_STATE_LATER:-$state}
+    : > "$OH_LOOKS"
+    [ -n "$state" ] || exit 1
+    echo "$state"
 fi
 exit 0
 STUB
@@ -67,6 +77,7 @@ STUB
 printf '#!/bin/bash\nexit 0\n' > "$WORK/bin/sleep"
 chmod +x "$WORK/bin/"*
 export DEPLOY_WARNINGS_FILE="$WORK/warnings"
+export OH_LOOKS="$WORK/oh-looks"
 noted() { grep -qF -- "$1" "$DEPLOY_WARNINGS_FILE"; }
 nothing_noted() { [ ! -s "$DEPLOY_WARNINGS_FILE" ]; }
 expect() { # expect <description> <command...>
@@ -79,7 +90,7 @@ export POSTED="$WORK/posted.json"
 export SAVED_SETTINGS='{"llm_model":"openai/kovati-chat","llm_base_url":"http://loadout-manager:8801/v1","llm_api_key_set":true,"agent":"CodeActAgent"}'
 
 run_phase11() { # <container model> <container base url>
-    rm -f "$POSTED" "$POSTED.limit" "$DEPLOY_WARNINGS_FILE"
+    rm -f "$POSTED" "$POSTED.limit" "$DEPLOY_WARNINGS_FILE" "$OH_LOOKS"
     OUT=$(CONTAINER_LLM_MODEL="$1" CONTAINER_LLM_BASE_URL="$2" WORKSTATION_HOST=host.test \
         PATH="$WORK/bin:$PATH" bash "$REPO_ROOT/scripts/deploy-phase11.sh" 2>&1)
     RC=$?
@@ -181,6 +192,43 @@ expect "no embedding model: noted" noted "vllm-embed is not serving"
 expect "OpenHands not answering: noted" noted "OpenHands initializing"
 expect "...once each, not for every wait" test "$(wc -l < "$DEPLOY_WARNINGS_FILE")" = 3
 unset MODELS_DOWN UI_RC
+
+# OpenHands does not answer: still starting is a warning, a container that does not
+# stay up fails the phase.
+export UI_RC=7
+for case in "running 0|running 0|slow first start" "running 2|running 2|restarted before this run"; do
+    IFS='|' read -r OH_STATE OH_STATE_LATER what <<< "$case"
+    export OH_STATE OH_STATE_LATER
+    run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
+    if [ "$RC" = 0 ] && grep -q "Setup Complete" <<< "$OUT"; then
+        pass "$what: the phase goes on"
+    else
+        fail "$what (rc=$RC): $OUT"
+    fi
+    expect "...noted for deploy-all.sh" noted "OpenHands initializing"
+done
+for case in "restarting 4|restarting 4|restarting" "exited 0|exited 0|exited" "running 1|running 3|running between two crashes"; do
+    IFS='|' read -r OH_STATE OH_STATE_LATER what <<< "$case"
+    export OH_STATE OH_STATE_LATER
+    run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
+    if [ "$RC" = 1 ] && grep -q "ERROR: OpenHands does not answer on :3003" <<< "$OUT" \
+        && grep -q "docker logs --tail 50 openhands\$" <<< "$OUT" && ! grep -q "Setup Complete" <<< "$OUT"; then
+        pass "a container that is $what: the phase fails and names its log"
+    else
+        fail "$what (rc=$RC): $OUT"
+    fi
+done
+unset OH_STATE OH_STATE_LATER
+
+export OH_HANG=1 DOCKER_CALL_TIMEOUT=1
+started=$SECONDS
+run_phase11 openai/kovati-chat http://loadout-manager:8801/v1
+if [ "$RC" = 0 ] && grep -q "Setup Complete" <<< "$OUT" && (( SECONDS - started < 15 )); then
+    pass "Docker does not say the state in time: not waited for, a warning"
+else
+    fail "hung docker inspect (rc=$RC, $((SECONDS - started))s): $OUT"
+fi
+unset OH_HANG DOCKER_CALL_TIMEOUT UI_RC
 
 # set -u: every way through the settings step with nothing but PATH and what the stubs
 # read (no DEPLOY_WARNINGS_FILE, WORKSTATION_HOST, HOME or USER).

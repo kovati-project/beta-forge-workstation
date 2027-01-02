@@ -567,7 +567,7 @@ def test_broken_key_file_is_unreadable_not_a_500(keys, content):
     assert keys.mod.key_count() is None
     _refused_routes(keys, content)
     with pytest.raises(Exception) as e:
-        keys.mod.create_key("admin", only_if_empty=True)
+        keys.mod.create_key("admin", bootstrap=True)
     assert e.value.status_code == 409
     assert keys.path.read_text() == content
 
@@ -601,7 +601,7 @@ def test_one_bad_entry_is_refused_and_the_others_still_work(keys, caplog, bad):
     assert good not in caplog.text and "entry number 1" in caplog.text
     _refused_routes(keys, content)
     with pytest.raises(Exception) as e:
-        keys.mod.create_key("admin", only_if_empty=True)
+        keys.mod.create_key("admin", bootstrap=True)
     assert e.value.status_code == 409 and "already exist" in e.value.detail
 
 

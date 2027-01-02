@@ -93,7 +93,7 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
     from api import metrics, models, setup, storage, switch_steps, traces
     from api.envfile import EnvPendingError, PendingCopy
 
-    state = SimpleNamespace(alertmanager=True, qdrant_info=True)
+    state = SimpleNamespace(alertmanager=True, qdrant_info=True, trace_pages=None)
 
     def backends(request):
         path = request.url.path
@@ -101,7 +101,10 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
             return (httpx.Response(200, json=[ALERTMANAGER_ALERT]) if state.alertmanager
                     else httpx.Response(500))
         if path == "/api/public/traces":
-            return httpx.Response(200, json={"data": [LANGFUSE_TRACE], "meta": {"totalItems": 1}})
+            meta = {"totalItems": 1}
+            if state.trace_pages:
+                meta["totalPages"] = state.trace_pages
+            return httpx.Response(200, json={"data": [LANGFUSE_TRACE], "meta": meta})
         if path == "/collections":
             return httpx.Response(200, json={"result": {"collections": [{"name": "docs"}]}})
         if path == "/collections/docs" and state.qdrant_info:
@@ -191,6 +194,14 @@ def world(lm, api, svc, symlinks, monkeypatch, tmp_path):
 
 # ── the answers: each builder returns every variant worth a field ────────────
 
+def _with_a_lost_gpu(w, path):
+    import pynvml
+    real = pynvml.nvmlDeviceGetMemoryInfo
+    with w.monkeypatch.context() as m:
+        m.setattr(pynvml, "nvmlDeviceGetMemoryInfo", lambda h: real(h) if h else 1 / 0)
+        return _ok(w.client.get(path))
+
+
 def status(w):
     w.lm.make_active("inference-4gpu")
     w.lm.main.state.update(phase="pulling", last_stopped="idle", last_error="boom",
@@ -212,10 +223,11 @@ def status(w):
         m.setattr(w.lm.main, "_state_not_saved", "r")                      # state_not_saved
         m.setattr(w.lm.main, "_state_unread", True)                        # state_not_read
         annotated = _ok(w.client.get("/status"))
+    one_lost = _with_a_lost_gpu(w, "/status")                              # unreadable
     w.lm.telemetry_down()
     blind = _ok(w.client.get("/status"))
     w.lm.nvml.reset()
-    return [annotated, blind]
+    return [annotated, one_lost, blind]
 
 
 def loadouts(w):
@@ -224,7 +236,9 @@ def loadouts(w):
     with w.monkeypatch.context() as m:      # no shipped loadout has compatible_with
         m.setattr(w.lm.main.models_api, "slot_warnings", lambda services: ["no model"])
         m.setattr(w.lm.main, "load_profiles",
-                  lambda: {**profiles, name: dict(profiles[name], compatible_with=["idle"])})
+                  # a custom loadout has a version
+                  lambda: {**profiles, name: dict(profiles[name], compatible_with=["idle"],
+                                                  version="v")})
         return [_ok(w.client.get("/loadouts"))]
 
 
@@ -241,10 +255,11 @@ def services(w):
 
 def gpu_metrics(w):
     up = _ok(w.client.get("/api/metrics/gpu"))
+    one_lost = _with_a_lost_gpu(w, "/api/metrics/gpu")
     w.lm.telemetry_down()
     down = _ok(w.client.get("/api/metrics/gpu"))
     w.lm.nvml.reset()
-    return [up, down]
+    return [up, one_lost, down]
 
 
 def system_metrics(w):
@@ -286,7 +301,14 @@ def storage_summary(w):
 
 
 def traces(w):
-    return [_ok(w.client.get("/api/traces", params={"name": "chat"}))]
+    from api import traces as api
+    named = _ok(w.client.get("/api/traces", params={"name": "chat"}))
+    with w.monkeypatch.context() as m:      # a latency search stopped by its bound
+        m.setattr(api, "MAX_SCAN_PAGES", 1)
+        m.setattr(w.state, "trace_pages", 2)
+        bounded = _ok(w.client.get("/api/traces", params={"min_latency": 1e9}))
+    assert bounded["searched_only_newest"] == 1
+    return [named, bounded]
 
 
 def keys(w):

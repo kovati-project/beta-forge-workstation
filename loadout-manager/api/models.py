@@ -1139,9 +1139,11 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
 
     Before the start the repo is listed and the size still to fetch (files
     already there and partial files count as fetched) is compared with the free
-    space on the model disk: 507 when it lacks the size plus a margin. When the
-    size or the free space cannot be determined the download starts anyway and
-    ``warnings`` (in the answer and the status) says the check was skipped."""
+    space on the model disk: 507 when it lacks the size plus a margin. A listing
+    the Hub refuses or fails is refused with its reason: 404 (the Hub's 401,
+    403 or 404), 503 (its 429) or 502. When the Hub does not answer in time, or
+    the free space cannot be read, the download starts anyway and ``warnings``
+    (in the answer and the status) says the check was skipped."""
     global _download_cancel, _starting
     if _starting is not None or _download_state.get("status") in ("running", "cancelling"):
         raise HTTPException(status_code=409, detail="A download is already in progress")
@@ -1196,10 +1198,21 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             "warnings": list(warnings),
         })
 
+    def _end_cancelled():
+        left = _leave_cancelled(dest, repo_id, created, made)
+        with _download_lock:
+            _download_state.update(left)
+        _finish("cancelled")
+        log_event("model", f"download of {repo_id} cancelled"
+                  + (f"; the unfinished model is kept as {local_name}"
+                     if left["unfinished"] else "")
+                  + (f". {left['folder_note']}" if left["folder_note"] else ""))
+
+    made: List[Path] = []       # what this run created in dest
+
     def _run():
         listed = False
         files = prelisted
-        made: List[Path] = []       # what this run created in dest
         try:
             dest.mkdir(parents=True, exist_ok=True)
             # A new directory is marked at once. An existing one only once the
@@ -1210,8 +1223,10 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             token = _hf_token()
             if files is None:
                 # The list could not be had before the start: check the
-                # space now, before anything is written.
-                files = hf_download.list_files(repo_id, token)
+                # space now, before anything is written. A cancel ends the
+                # listing at once, and so does its time limit.
+                files = hf_download.list_files(repo_id, token, cancel=cancel,
+                                               timeout=WORKER_LIST_TIMEOUT)
                 refusal, _ = _space_verdict(repo_id, files, dest)
                 if refusal:
                     raise hf_download.DownloadError(refusal["message"])
@@ -1249,15 +1264,15 @@ async def download_vllm_model(req: DownloadRequest) -> Dict:
             _finish("done")
             log_event("model", " ".join([f"downloaded {repo_id} as {local_name}", *notes]))
         except hf_download.Cancelled:
-            left = _leave_cancelled(dest, repo_id, created, made)
-            with _download_lock:
-                _download_state.update(left)
-            _finish("cancelled")
-            log_event("model", f"download of {repo_id} cancelled"
-                      + (f"; the unfinished model is kept as {local_name}"
-                         if left["unfinished"] else "")
-                      + (f". {left['folder_note']}" if left["folder_note"] else ""))
+            _end_cancelled()
         except Exception as e:
+            if cancel.is_set():
+                # Failed as the cancel came, or cut off by it: the user asked
+                # for the end, and what is kept is as after any cancel.
+                logger.warning("Download of %s ended with %s after it was cancelled",
+                               repo_id, type(e).__name__)
+                _end_cancelled()
+                return
             logger.exception("Download of %s failed", repo_id)
             message = hf_download.describe_error(e)
             if not listed:
@@ -1285,8 +1300,13 @@ class NoFiles(hf_download.DownloadError):
 
 
 # How long the start waits for the Hub's file list before it starts without
-# the free space check (the download then lists the repo itself).
+# the free space check (the download then lists the repo itself, for up to
+# WORKER_LIST_TIMEOUT, and can be cancelled meanwhile).
 LIST_TIMEOUT = 30.0
+WORKER_LIST_TIMEOUT = 120.0
+# The listing ends itself at its time limit; the start does not wait for it
+# longer than this beyond.
+LIST_GRACE = 5.0
 SPACE_UNKNOWN = ("The download size or the free disk space could not be determined, so "
                  "free space was not checked before the start")
 
@@ -1315,19 +1335,35 @@ def _space_verdict(repo_id: str, files, dest: Path):
 
 async def _check_space_before_start(repo_id: str, dest: Path):
     """List the repo and refuse it when it has no model to download, or no file
-    at all (400), or its files do not fit on the disk (507).
+    at all (400), or its files do not fit on the disk (507). A definite error
+    from the Hub is refused too, with its reason: 404 when the Hub refused the
+    repo (401, 403, 404: it does not exist, or is gated or private), 503 for its
+    429, 502 for any other status or an answer that is not a file list.
     Returns (files, warnings); files is None when the list could not be had in
-    time, and the download then starts unchecked (it lists the repo itself and
-    reports any error with the status, as before). 503 while docker/.env,
-    which may hold the token, cannot be read."""
+    time or the network failed, and the download then starts unchecked (it
+    lists the repo itself and reports any error with the status). 503 while
+    docker/.env, which may hold the token, cannot be read."""
     token = _hf_token(strict=True)
     try:
         files = await asyncio.wait_for(
-            asyncio.to_thread(hf_download.list_files, repo_id, token), LIST_TIMEOUT)
+            asyncio.to_thread(hf_download.list_files, repo_id, token, timeout=LIST_TIMEOUT),
+            LIST_TIMEOUT + LIST_GRACE)
     except hf_download.OnlyGguf:
         log_event("model", f"download of {repo_id} refused: it has its model only as GGUF files")
         raise HTTPException(status_code=400, detail=hf_download.OnlyGguf.MESSAGE)
-    except Exception as e:      # the Hub, the network, a timeout: unknown, not a refusal
+    except hf_download.ListingFailed as e:
+        code = e.status_code
+        status = 404 if code in (401, 403, 404) else 503 if code == 429 else 502
+        log_event("model", f"download of {repo_id} refused: {e}")
+        raise HTTPException(status_code=status, detail=str(e))
+    except hf_download.HubUnreachable as e:
+        logger.warning("Cannot list %s before the download (%s); free space not checked",
+                       repo_id, e)
+        return None, [SPACE_UNKNOWN]
+    except hf_download.DownloadError as e:      # a file name not safe to write
+        log_event("model", f"download of {repo_id} refused: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:      # the network, a timeout: unknown, not a refusal
         logger.warning("Cannot list %s before the download (%s); free space not checked",
                        repo_id, type(e).__name__)
         return None, [SPACE_UNKNOWN]
@@ -1390,8 +1426,10 @@ def _finish(status: str, error: Optional[str] = None) -> None:
 
 @router.post("/models/vllm/download/cancel")
 async def cancel_vllm_download() -> Dict:
-    """Stop the running download. The worker stops at its next chunk and sets
-    the status to ``cancelled``; poll the status to see it finish.
+    """Stop the running download. The worker stops within a fraction of a
+    second, also while the Hub sends nothing or is still listing the files, and
+    sets the status to ``cancelled``; poll the status to see it finish. A
+    failure that comes with the cancel ends as ``cancelled`` too.
 
     What is downloaded stays, as after a failed download: the finished files,
     the partial one and the .downloading marker. The folder is listed in GET

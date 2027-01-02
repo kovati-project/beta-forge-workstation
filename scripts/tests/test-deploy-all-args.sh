@@ -103,8 +103,14 @@ mkdir -p "$REPO/scripts/lib" "$REPO/docker" "$WORK/data/models/vllm" "$WORK/run-
 sed "s#/data/models/vllm#$WORK/data/models/vllm#g" "$ROOT/scripts/deploy-all.sh" > "$REPO/scripts/deploy-all.sh"
 cp "$ROOT"/scripts/lib/{workstation-host,env-file,phase-warnings,optional-services}.sh "$REPO/scripts/lib/"
 : > "$REPO/docker/.env"
-# docker: the daemon answers, the network is there, nothing is on docker_default
-printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/run-bin/docker"
+# docker: the daemon answers, the network is there. STUB_STOPPED: a stopped container is on
+# docker_default (`ps -a` lists it, `network inspect` does not). STUB_NO_PS: `ps` fails.
+cat > "$WORK/run-bin/docker" <<'EOF'
+#!/usr/bin/env bash
+[ "$1" = ps ] || exit 0
+[ -z "${STUB_NO_PS:-}" ] || exit 1
+[ -z "${STUB_STOPPED:-}" ] || case "$*" in "ps -aq --filter network=docker_default") echo 0123456789ab ;; esac
+EOF
 printf '#!/usr/bin/env bash\n[ "$1" = -n ] && exit 0\nexec "$@"\n' > "$WORK/run-bin/sudo"
 chmod +x "$WORK/run-bin"/*
 
@@ -158,6 +164,20 @@ printf '#!/usr/bin/env bash\nexit 7\n' > "$(phase_script 5)"
 deploy --from 3 --to 6 --keep-going
 expect_run "a missing script and a failed phase: exit 1" 1 "3 6" 'Failed: Phase 5'
 expect_run "...and both are reported" 1 "3 6" 'Not deployed, deploy script missing: phase 4\.'
+
+# containers left on docker_default: deploy-all.sh runs migrate-network.sh (stand-in)
+printf '#!/usr/bin/env bash\necho m >> "%s/ran"\n' "$WORK" > "$REPO/scripts/migrate-network.sh"
+fresh
+deploy --phase 3
+expect_run "nothing on docker_default: no migration" 0 "3" 'All phases completed successfully'
+STUB_STOPPED=1 deploy --phase 3
+expect_run "a stopped container on docker_default: it is migrated" 0 "m 3" 'on docker_default detected'
+printf '#!/usr/bin/env bash\necho m >> "%s/ran"\nexit 1\n' "$WORK" > "$REPO/scripts/migrate-network.sh"
+STUB_STOPPED=1 deploy --phase 3
+expect_run "the migration fails: said, and the run goes on" 0 "m 3" 'did not finish everything: see above'
+if grep -q 'again later' <<<"$OUT"; then fail "...without advice to run it again"; else pass "...without advice to run it again"; fi
+STUB_NO_PS=1 deploy --phase 3
+expect_run "the containers cannot be listed: said, and the run goes on" 0 "3" 'Could not look for containers on docker_default'
 
 # --validate: each validate script records v<phase>
 fresh
@@ -258,6 +278,91 @@ if OUT=$(env -u DEPLOY_WARNINGS_FILE bash "$(phase_script 4)" 2>&1) && grep -q '
 else
     fail "a phase run directly: '$OUT'"
 fi
+
+# ── a run that ends early says what did not run and how to go on ─────────────
+echo "deploy-all.sh after a run that ended early"
+fresh
+for n in {3..13}; do
+    printf '#!/usr/bin/env bash\necho v%s >> "%s/ran"\n' "$n" "$WORK" > "$(validate_script "$n")"
+done
+failing() { printf '#!/usr/bin/env bash\necho %s >> "%s/ran"\nexit 7\n' "$1" "$WORK" > "$(phase_script "$1")"; }
+says_line()   { if grep -qxF -- "$2" <<<"$OUT"; then pass "$1"; else fail "$1: no line '$2'"; echo "$OUT" | sed 's/^/       /' | tail -12; fi; }
+go_on()       { says_line "$1" "  To go on: bash scripts/deploy-all.sh $2"; }
+
+failing 10
+deploy --from 8
+expect_run "phase 10 fails: exit 1, nothing after it runs" 1 "8 9 10" 'Failed: Phase 10'
+says_line "...names the phases that did not run" "  Not run: phase 11 12 13 14"
+go_on "...and the command to go on" "--from 10"
+expect_urls "...no service addresses" ""
+# the command does what it says
+run --from 10
+if [[ "$(phases_in_out)" == "10 11 12 13 14" ]]; then pass "...that command runs 10 and the rest"; else fail "...that command runs '$(phases_in_out)'"; fi
+deploy --validate --from 9 --to 12
+go_on "with --to and --validate: both are kept" "--from 10 --to 12 --validate"
+says_line "...and only the range is named" "  Not run: phase 11 12"
+deploy --phase 10
+go_on "the only phase fails: it is run again" "--phase 10"
+check_lacks "...and none is said to be left out" 'Not run:'
+deploy --from 8 --keep-going
+expect_run "--keep-going: all run, exit 1" 1 "8 9 10 11 12 13 14" 'Failed: Phase 10'
+check_lacks "...nothing to go on with" 'Not run:|To go on'
+expect_urls "...no service addresses either" ""
+
+# with a terminal: a failed phase that was passed over is run again too
+failing 5
+deploy_tty() { # deploy_tty <answers> <args...>: deploy, on a terminal
+    local answers=$1
+    shift
+    : > "$WORK/ran"
+    OUT=$(printf '%b' "$answers" | PATH="$WORK/run-bin:$PATH" timeout 60 script -qec "bash '$REPO/scripts/deploy-all.sh' $*" /dev/null 2>&1)
+    RC=$?
+    OUT=$(tr -d '\r' <<<"$OUT")
+    RAN=$(tr '\n' ' ' < "$WORK/ran" | sed 's/ $//')
+}
+deploy_tty 'y\nn\n' --from 4
+expect_run "asked: go on after 5, stop after 10" 1 "4 5 6 7 8 9 10" 'Failed: Phase 5'
+says_line "...the rest did not run" "  Not run: phase 11 12 13 14"
+go_on "...to go on: from the first failed phase" "--from 5"
+deploy_tty 'y\ny\n' --from 4
+expect_run "asked: go on both times" 1 "4 5 6 7 8 9 10 11 12 13 14" 'Failed: Phase 10'
+check_lacks "...nothing to go on with" 'Not run:|To go on'
+fresh
+
+# A signal to the whole run, as Ctrl-C or a closed terminal sends it. The stand-in
+# sends it to the group that deploy-all.sh leads (-$PPID), and to no other.
+interrupting() { # interrupting <script path> <signal> <mark>
+    # shellcheck disable=SC2016  # the stand-in expands these, not this suite
+    printf '#!/usr/bin/env bash\necho %s >> "%s/ran"\necho "${DEPLOY_WARNINGS_FILE:-}" > "%s/warnings-path"\nkill -s %s -- "-$PPID"\nsleep 5\n' \
+        "$3" "$WORK" "$WORK" "$2" > "$1"
+}
+deploy_alone() { # deploy, in a process group of its own
+    : > "$WORK/ran"
+    OUT=$(setsid -w env --default-signal=HUP,INT,TERM PATH="$WORK/run-bin:$PATH" \
+        bash "$REPO/scripts/deploy-all.sh" "$@" 2>&1 </dev/null)
+    RC=$?
+    RAN=$(tr '\n' ' ' < "$WORK/ran" | sed 's/ $//')
+}
+for case in INT=130 TERM=143 HUP=129; do
+    sig=${case%=*}
+    fresh
+    interrupting "$(phase_script 10)" "$sig" 10
+    deploy_alone --from 9
+    expect_run "$sig during phase 10: exit ${case#*=} as before" "${case#*=}" "9 10" 'Stopped during phase 10'
+    says_line "...names the phases that did not run" "  Not run: phase 11 12 13 14"
+    go_on "...and the command to go on" "--from 10"
+    path=$(cat "$WORK/warnings-path")
+    if [[ -n "$path" && ! -e "$path" ]]; then pass "...the temporary file is removed"; else fail "...the temporary file: '$path'"; fi
+done
+fresh
+interrupting "$(validate_script 10)" INT v10
+deploy_alone --validate --keep-going --from 10 --to 11
+expect_run "INT during a validation: exit 130" 130 "10 v10" 'Stopped during phase 10'
+go_on "...the options of this run are kept" "--from 10 --to 11 --validate --keep-going"
+fresh
+deploy_alone --from 13
+expect_run "no signal: exit 0" 0 "13 14" 'All phases completed successfully'
+check_lacks "...and no word of a stop" 'Stopped during|Not run:|To go on'
 
 echo ""
 echo "$PASSES passed, $FAILS failed"

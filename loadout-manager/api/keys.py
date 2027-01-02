@@ -13,11 +13,12 @@ A key carries a ``scope`` (the UI's API Keys page sends one) and the scope is
 enforced by api/access.py: ``admin`` (or no scope, which is what every key
 created before scopes existed has) is a full operator credential;
 ``read-only`` can only read the Loadout API.
-POST /keys/bootstrap creates the first key when none exist and the caller is on
+POST /keys/bootstrap makes an admin key while there is none, for a caller on
 loopback (FR-02), so turning enforcement on never requires an existing
-credential.
+credential. While sign-in is on the last admin key is not revoked.
 """
 
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -30,12 +31,12 @@ import secrets
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Dict, Optional, Tuple
+from typing import Callable, Dict, Iterator, Optional, Tuple
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from . import state_files
-from .errors import unavailable
+from .errors import DISK_FULL_ADVICE, disk_full, unavailable
 from .filecache import FileCache
 from .log_limit import warn_occasionally
 
@@ -80,6 +81,12 @@ def access_for_scope(scope: Optional[str]) -> str:
         return ACCESS_ADMIN
     return ACCESS_FOR_SCOPE.get(scope, ACCESS_READ_ONLY)
 
+
+def holds_admin_key(store: Dict) -> bool:
+    """Whether ``store`` has a key that is accepted with admin access."""
+    return any(meta.get("hash") and access_for_scope(meta.get("scope")) == ACCESS_ADMIN
+               for meta in store.values())
+
 # The store is one JSON file that every operation reads, changes and replaces
 # whole. Without mutual exclusion two overlapping operations (a generate and a
 # touch, or a delete and a touch) each start from the same snapshot and the
@@ -112,6 +119,15 @@ def _hash(key: str) -> str:
 
 
 _store_cache = FileCache()
+# The keys the store accepted when it was last read, {hash: (name, access)}: what
+# open connections are judged by while the file cannot be read.
+_accepted: Dict[str, Tuple[str, str]] = {}
+
+
+def _remember(store: Dict) -> None:
+    global _accepted
+    _accepted = {meta["hash"]: (name, access_for_scope(meta.get("scope")))
+                 for name, meta in store.items() if meta.get("hash")}
 
 
 def _read_store_file(path: str):
@@ -146,6 +162,18 @@ def _is_entry(name: str, meta) -> bool:
 
 
 def _open_store() -> Dict:
+    """_read_store, noting what it accepts (_accepted). The caller holds _STORE_LOCK."""
+    try:
+        store = _read_store()
+    except _StoreUnreadable as e:
+        if e.bad_entry:
+            _remember(e.usable)
+        raise
+    _remember(store)
+    return store
+
+
+def _read_store() -> Dict:
     """Read the store, upgrading legacy entries. The caller holds _STORE_LOCK.
 
     {} for a missing or empty file (a fresh install). _StoreUnreadable for one
@@ -209,10 +237,15 @@ def _warn_unreadable(error: _StoreUnreadable) -> None:
                           "accepted until it is repaired", KEYS_FILE, str(error))
 
 
+class KeysUnreadable(Exception):
+    """Nothing can be had from the key file, so a presented key can be neither
+    accepted nor said to be wrong."""
+
+
 def _load_keys() -> Optional[Dict]:
-    """For key_count: the keys that can be had from the file (the trouble is
-    logged), or None when it is there and none can. Not to be saved: it may not
-    be all of the file. The caller holds _STORE_LOCK."""
+    """For key_count and admin_key_check: the keys that can be had from the file
+    (the trouble is logged), or None when it is there and none can. Not to be
+    saved: it may not be all of the file. The caller holds _STORE_LOCK."""
     try:
         return _open_store()
     except _StoreUnreadable as e:
@@ -241,12 +274,26 @@ def _save_keys(store: Dict) -> None:
                                 before_replace=lambda tmp: os.chmod(tmp, 0o600))
 
 
+def _save_requested(store: Dict, outcome: str) -> None:
+    """_save_keys for a change a caller asked for: 500, with ``outcome``, when the
+    file cannot be written. It is then as it was (replace_durably), so that can be
+    said. The caller holds _STORE_LOCK."""
+    try:
+        _save_keys(store)
+    except OSError as e:
+        logger.error("Could not write the API key file %s: %s", KEYS_FILE, e)
+        why = DISK_FULL_ADVICE if disk_full(e) else "See the loadout-manager log."
+        raise HTTPException(status_code=500, detail=(
+            f"The API key file could not be written, so {outcome} and nothing was changed. {why}"))
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, str]]:
     """(name, access) of the key matching ``presented``, or None. Updates last_used.
+    KeysUnreadable when the key file is there and nothing can be had from it.
 
     ``access`` is "admin" or "read-only" (access_for_scope of the stored scope)."""
     if not presented or not presented.startswith(KEY_PREFIX):
@@ -257,6 +304,8 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
             store, whole = _open_store(), True
         except _StoreUnreadable as e:
             _warn_unreadable(e)
+            if not e.bad_entry:
+                raise KeysUnreadable() from None
             store, whole = e.usable, False      # saving these would drop the rest
         for name, meta in store.items():
             if hmac.compare_digest(meta.get("hash", ""), digest):
@@ -277,9 +326,25 @@ def lookup_api_key(presented: str, touch: bool = True) -> Optional[Tuple[str, st
     return None
 
 
+def lookup_for_open_connections() -> Callable[[str], Optional[Tuple[str, str]]]:
+    """lookup_api_key for looking again at connections that are already open. The
+    store is read here, once for however many keys are then asked for; no use is
+    recorded, and while the file cannot be read the answers are as last read."""
+    with _STORE_LOCK:
+        try:
+            _open_store()
+        except _StoreUnreadable as e:
+            _warn_unreadable(e)
+        accepted = _accepted
+    return lambda presented: accepted.get(_hash(presented))
+
+
 def verify_api_key(presented: str, touch: bool = True) -> Optional[str]:
     """Name of the key matching ``presented``, or None. Updates last_used."""
-    found = lookup_api_key(presented, touch)
+    try:
+        found = lookup_api_key(presented, touch)
+    except KeysUnreadable:
+        return None
     return found[0] if found else None
 
 
@@ -328,17 +393,18 @@ def _validate_scope(scope: Optional[str]) -> Optional[str]:
     return scope
 
 
-def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = False) -> Dict:
+def create_key(name: str, scope: Optional[str] = None, bootstrap: bool = False) -> Dict:
     """Generate and persist a key. The raw key is in the result and nowhere else.
 
-    only_if_empty makes the emptiness check and the write one atomic step, so
-    two racing bootstrap calls cannot both succeed."""
+    bootstrap: only while there is no admin key, and beside other keys only an
+    admin one. The check and the write are one atomic step, so two racing
+    bootstrap calls cannot both succeed."""
     _validate_name(name)
     scope = _validate_scope(scope)
     key = f"{KEY_PREFIX}{secrets.token_urlsafe(32)}"
     created = _now_iso()
     with _STORE_LOCK:
-        if only_if_empty:
+        if bootstrap:
             try:
                 store = _open_store()
             except _StoreUnreadable as e:
@@ -346,23 +412,30 @@ def create_key(name: str, scope: Optional[str] = None, only_if_empty: bool = Fal
                 # and would let bootstrap replace an existing credential store.
                 if e.usable:
                     _warn_unreadable(e)
-                    raise HTTPException(status_code=409, detail="API keys already exist; "
-                                        "bootstrap is only available while there are none")
+                    raise HTTPException(
+                        status_code=409, detail="API keys already exist, and part of the key file "
+                        "cannot be read, so bootstrap is refused. Repair the file on the host (its "
+                        "path is in the loadout-manager log), then retry.")
                 logger.warning("Bootstrap refused: %s exists but holds no readable keys", KEYS_FILE)
                 raise HTTPException(
                     status_code=409, detail="The API key file exists but holds no readable keys; "
                     "refusing to overwrite it. Inspect or remove the file on the host (its path is "
                     "in the loadout-manager log), then retry.")
-            if store:
-                raise HTTPException(status_code=409, detail="API keys already exist; "
-                                    "bootstrap is only available while there are none")
+            if holds_admin_key(store):
+                raise HTTPException(status_code=409, detail="An admin API key already exists; "
+                                    "bootstrap is only available while there is none. Make more "
+                                    "keys with an admin key, or signed in as an admin through "
+                                    "https://ai.local/loadout/.")
+            if store and access_for_scope(scope) != ACCESS_ADMIN:
+                raise HTTPException(status_code=409, detail="API keys exist but none is an admin "
+                                    "key: bootstrap makes an admin key then, so leave scope out")
         else:
             store = _readable_keys()
         if name in store:
             raise HTTPException(status_code=409, detail=f"Key name '{name}' already exists")
         store[name] = {"hash": _hash(key), "prefix": key[:DISPLAY_PREFIX_LEN],
                        "created": created, "last_used": None, "scope": scope}
-        _save_keys(store)
+        _save_requested(store, "no key was created")
     return {"name": name, "key": key, "created": created, "scope": scope,
             "access": access_for_scope(scope)}
 
@@ -373,6 +446,18 @@ def key_count() -> Optional[int]:
     with _STORE_LOCK:       # reading can write: legacy entries are upgraded
         store = _load_keys()
     return None if store is None else len(store)
+
+
+@contextlib.contextmanager
+def admin_key_check() -> Iterator[Optional[bool]]:
+    """holds_admin_key of the key file, or None when no key can be had from it:
+    not known, so not to be taken for one.
+
+    No key is created or revoked until the block ends, for a step that depends
+    on the answer. The block must not await."""
+    with _STORE_LOCK:       # reading can write: legacy entries are upgraded
+        store = _load_keys()
+        yield None if store is None else holds_admin_key(store)
 
 
 @router.post("/keys/generate")
@@ -408,19 +493,21 @@ def _is_loopback(request: Request) -> bool:
 @router.post("/keys/bootstrap")
 async def bootstrap_api_key(request: Request, name: str = "bootstrap",
                             scope: Optional[str] = None) -> Dict:
-    """Create the first API key, so enforcement can be enabled without a lockout.
+    """Create an admin API key while there is none, so enforcement can be enabled
+    without a lockout and undone without editing files.
 
-    Works only while NO keys exist, and only for a caller connecting from
+    Works only while NO admin key exists, and only for a caller connecting from
     loopback inside the container (`docker exec loadout-manager curl ...`) with
     no proxy relay headers. Anyone who can do that already controls the host
-    (docker.sock), so this grants nothing new; every other path (LAN, Caddy,
-    docker's bridge gateway) gets 403. Once one key exists it returns 409.
+    (docker.sock) and could remove the key file, so this grants nothing new;
+    every other path (LAN, Caddy, docker's bridge gateway) gets 403. While an
+    admin key exists it returns 409. The first key may be read-only.
     """
     if not _is_loopback(request) or any(h in request.headers for h in _RELAY_HEADERS):
         raise HTTPException(status_code=403, detail="Bootstrap is only available from loopback "
                             "inside the container, e.g.: docker exec loadout-manager curl -sX POST "
                             "'http://127.0.0.1:8800/api/keys/bootstrap?name=admin'")
-    return create_key(name, scope, only_if_empty=True)
+    return create_key(name, scope, bootstrap=True)
 
 
 @router.post("/keys/{name}/touch")
@@ -431,17 +518,34 @@ async def touch_api_key(name: str) -> Dict:
         if name not in store:
             raise HTTPException(status_code=404, detail="Key not found")
         last_used = store[name]["last_used"] = _now_iso()
-        _save_keys(store)
+        _save_requested(store, "the time was not recorded")
     return {"status": "ok", "name": name, "last_used": last_used}
 
 
+def _keep_a_way_in(request: Optional[Request]) -> None:
+    """409 for the removal of the last admin key while sign-in is on, unless
+    Authentik vouches for the caller as an admin, who can make a new one."""
+    from . import access      # here: access imports this module
+    if not access.auth_enforced() or (request is not None and access.signs_in_as_admin(request)):
+        return
+    raise HTTPException(status_code=409, detail=(
+        "Revoking the last admin API key is refused while sign-in is on: create another admin "
+        "key first (scope Full access), then revoke this one, or revoke it signed in through "
+        f"https://ai.local/loadout/ as a member of '{access.admin_group()}'."))
+
+
 @router.delete("/keys/{name}")
-async def delete_api_key(name: str) -> Dict:
-    """Delete an API key permanently."""
-    with _STORE_LOCK:
+async def delete_api_key(name: str, request: Request = None) -> Dict:
+    """Delete an API key permanently.
+
+    409, with nothing removed, for the last admin key while sign-in is on
+    (_keep_a_way_in)."""
+    with _STORE_LOCK:       # also keeps sign-in from being turned on meanwhile
         store = _readable_keys()
         if name not in store:
             raise HTTPException(status_code=404, detail="Key not found")
-        del store[name]
-        _save_keys(store)
+        revoked = {name: store.pop(name)}
+        if holds_admin_key(revoked) and not holds_admin_key(store):
+            _keep_a_way_in(request)
+        _save_requested(store, "the key was not revoked")
     return {"status": "deleted", "name": name}

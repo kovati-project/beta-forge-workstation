@@ -8,6 +8,8 @@ cAdvisor labels containers with `name` as the fake does, or that the live Docker
 reports RestartCount / State.OOMKilled in the shape assumed here.
 """
 
+import asyncio
+import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
@@ -24,6 +26,7 @@ class FakeProm:
         self.fail = None
         self.cpu_fails = False
         self.queries = []
+        self.answer = None      # answers instead of handler()
 
     def handler(self, request):
         if self.fail:
@@ -54,7 +57,8 @@ def cm(lm, monkeypatch):
     prom = FakeProm()
     real = httpx.AsyncClient
     monkeypatch.setattr(metrics.httpx, "AsyncClient",
-                        lambda **kw: real(transport=httpx.MockTransport(prom.handler), **kw))
+                        lambda **kw: real(transport=httpx.MockTransport(
+                            lambda request: (prom.answer or prom.handler)(request)), **kw))
     docker = SimpleNamespace(error=None, lists=[], gets=[], containers=[
         FakeContainer("vllm-4gpu", 3, True), FakeContainer("grafana", 0, False)])
 
@@ -72,6 +76,7 @@ def cm(lm, monkeypatch):
 
     monkeypatch.setattr(runtime, "docker", SimpleNamespace(from_env=from_env))
     prom.docker = docker
+    prom.module = metrics
     prom.client = lm.client
     return prom
 
@@ -128,7 +133,111 @@ def test_prometheus_down_is_unavailable_not_an_empty_list(cm):
     r = cm.client.get("/api/metrics/containers")
     assert r.status_code == 503             # #289: was 200 {"available": false}
     assert r.json() == {"detail": {
-        "message": "Prometheus could not be queried for container metrics (ConnectError)"}}
+        "message": "Prometheus is unreachable; check that the prometheus container is running"}}
+
+
+@pytest.mark.parametrize("status,reason", [
+    (502, "Prometheus returned HTTP 502; it may still be starting"),
+    (503, "Prometheus returned HTTP 503; it may still be starting"),
+    (504, "Prometheus returned HTTP 504; it may still be starting"),
+    (429, "Prometheus is busy (HTTP 429); try again in a moment"),
+    (404, "Prometheus returned HTTP 404; check its address (PROMETHEUS_URL)"),
+    (302, "Prometheus returned HTTP 302; check its address (PROMETHEUS_URL)"),
+    (500, "Prometheus returned HTTP 500"),
+])
+def test_a_status_is_named_with_what_to_do(cm, status, reason):
+    cm.answer = lambda request: httpx.Response(status, text="<html>secret</html>")
+    r = cm.client.get("/api/metrics/containers")
+    assert (r.status_code, r.json()["detail"]["message"]) == (503, reason)
+
+
+@pytest.mark.parametrize("body,reason", [
+    ({"status": "error", "errorType": "timeout", "error": "secret"}, "Prometheus timed out"),
+    ({"status": "error", "errorType": "unavailable"}, "Prometheus is not ready; it may still be starting"),
+    ({"status": "error", "errorType": "bad_data"}, "Prometheus query failed (bad_data)"),
+    ({"status": "error", "errorType": "http://secret <b>"}, "Prometheus query failed"),
+    ({"status": "error"}, "Prometheus query failed"),
+    ({"status": "success", "data": {"resultType": "vector", "result": "x"}},
+     "Prometheus returned an unexpected response"),
+    ({"status": "success", "data": {"resultType": "matrix", "result": []}},
+     "Prometheus returned an unexpected response"),
+    ({"status": "success", "data": {"resultType": "vector", "result": [{"metric": {}, "value": []}]}},
+     "Prometheus returned an unexpected response"),
+    (["x"], "Prometheus returned an unexpected response"),
+])
+def test_an_odd_answer_is_not_named_after_a_python_error(cm, body, reason):
+    cm.answer = lambda request: httpx.Response(200, json=body)
+    assert cm.client.get("/api/metrics/containers").json()["detail"]["message"] == reason
+
+
+class Trickle(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        for _ in range(200):
+            await asyncio.sleep(0.05)
+            yield b" "
+
+
+def test_an_answer_that_trickles_in_is_cut_off(cm, monkeypatch):
+    monkeypatch.setattr(cm.module, "_CONTAINERS_QUERY_SECONDS", 0.3)
+    cm.answer = lambda request: httpx.Response(200, stream=Trickle())
+    began = time.monotonic()
+    assert cm.client.get("/api/metrics/containers").json()["detail"]["message"] == "Prometheus timed out"
+    assert time.monotonic() - began < 5         # 10 s without the limit
+
+
+# ── one reading for all clients ──────────────────────────────────────────────
+
+def _together(cm, count, leave=0):
+    """`count` calls at the same time; the first `leave` are cancelled while they wait."""
+    async def run():
+        calls = [asyncio.ensure_future(cm.module._containers()) for _ in range(count)]
+        await asyncio.sleep(0.05)
+        for call in calls[:leave]:
+            call.cancel()
+        return await asyncio.gather(*calls[leave:])
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_calls_at_the_same_time_share_one_reading(cm, fails):
+    asked = []
+
+    async def slow(request):
+        asked.append(1)
+        await asyncio.sleep(0.2)
+        return httpx.Response(503) if fails else cm.handler(request)
+    cm.answer = slow
+    answers = _together(cm, 50, leave=1)        # the one that started it leaves
+    assert len(asked) == 2                      # memory and CPU, once each
+    assert len(answers) == 49 and all(a == answers[0] for a in answers)
+    assert bool(answers[0][1]) is fails
+
+
+def test_a_reading_that_broke_is_not_handed_out_again(cm, monkeypatch):
+    async def broken(names):
+        raise RuntimeError("bug")
+
+    async def run():
+        with monkeypatch.context() as m:
+            m.setattr(cm.module.runtime, "container_states", broken)
+            with pytest.raises(RuntimeError):
+                await cm.module._containers()
+        return await cm.module._containers()
+    assert asyncio.run(run())[1] is None
+
+
+def test_a_reading_is_handed_out_again_until_it_is_too_old(cm, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(cm.module.time, "monotonic", lambda: now[0])
+
+    async def run():
+        for step in (0, 4.9, 0.2):
+            now[0] += step
+            await cm.module._containers()
+            seen.append(len(cm.queries))
+    seen = []
+    asyncio.run(run())
+    assert seen == [2, 2, 4]
 
 
 def test_no_containers_reported_is_available_and_empty(cm):

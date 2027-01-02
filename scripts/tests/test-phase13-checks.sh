@@ -6,6 +6,7 @@
 # (scripts/lib/ssh-access.sh, scripts/lib/caddy-ca.sh), and compose files that do
 # not render are not reported as valid. Both also say "not checked" where docker,
 # sudo or a file cannot answer, and the audit looks at the real privileged mode.
+# Both check Authentik and Caddy with scripts/lib/caddy-checks.sh.
 # docs/configuration.md lists the scripts' waiting times.
 #
 # The scripts run in a throwaway repo, with /data and /var/log rewritten into it,
@@ -48,7 +49,7 @@ for s in deploy-phase13 validate-phase13 security-hardening-audit; do
     sed "s#/data/#$WORK/data/#g; s#/var/log/#$WORK/log/#g" "$ROOT/scripts/$s.sh" > "$REPO/scripts/$s.sh"
 done
 cp "$ROOT"/scripts/lib/*.sh "$REPO/scripts/lib/"
-[[ ! -f "$REPO/scripts/lib/caddy-ca.sh" ]] || sed -i "s#/data/#$WORK/data/#g" "$REPO/scripts/lib/caddy-ca.sh"
+sed -i "s#/data/#$WORK/data/#g" "$REPO/scripts/lib/caddy-ca.sh" "$REPO/scripts/lib/caddy-checks.sh"
 cp "$ROOT"/docker/compose.*.yml "$REPO/docker/"
 cp "$ROOT/configs/caddy/Caddyfile.security" "$REPO/configs/caddy/"
 cp "$ROOT/.gitignore" "$REPO/"
@@ -68,6 +69,8 @@ chmod 600 "$REPO/docker/.env"
 # STUB_USER: the user the authentik container was started with (default 1000);
 # STUB_GONE: listed, but inspect fails. STUB_DOCKER_DOWN=1: the daemon does not
 # answer (compose still renders files). STUB_NO_COMPOSE=1: no compose plugin.
+# STUB_STATES: "<container>=<state>_<health>" (default running_healthy), or =gone.
+# STUB_AK: what `ak shell` in authentik-worker prints.
 cat > "$STUB/docker" <<'STUBEOF'
 #!/usr/bin/env bash
 echo "docker $*" >> "$LOG"
@@ -84,6 +87,7 @@ case "$1" in
         echo "Error: adapting config: /etc/caddy/Caddyfile:7: unrecognized directive: bogus" >&2
         exit 1 ;;
     exec)
+        [[ "$*" != *" ak shell "* ]] || { printf '%b' "${STUB_AK:-}"; exit 0; }
         [[ "$*" == "exec caddy caddy reload"* && -n "${STUB_RELOAD_FAILS:-}" ]] || exit 0
         echo "Error: sending configuration to instance: listen tcp :443: address already in use" >&2
         exit 1 ;;
@@ -99,6 +103,11 @@ case "$1" in
                 [[ -z "${STUB_CADDY_CRASHES:-}" ]] || started="t$(grep -c 'State.Status}} {{' "$LOG")"
                 echo "${STUB_CADDY_STATE:-running} $started" ;;
             *State.Restarting*) echo "healthy true false t0" ;;
+            *'{{.State.Status}} {{if .State.Health}}'*)
+                n=${!#} state="running healthy"
+                for x in ${STUB_STATES:-}; do [[ "${x%%=*}" != "$n" ]] || state=${x#*=}; done
+                [[ "$state" != gone ]] || exit 1
+                echo "${state/_/ }" ;;
             *HostConfig.Privileged*)
                 t=${!#} priv=false user=1000
                 [[ " ${STUB_GONE:-} " != *" $t "* ]] || exit 1
@@ -158,7 +167,15 @@ if [[ -n "${STUB_TRUST_FAIL:-}" ]]; then
 fi
 echo "root certificate is already trusted by system"
 STUBEOF
-for s in curl sleep; do printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/$s"; done
+printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB/sleep"
+# curl. STUB_SITE: what Caddy answers a request without a session, "<code> <redirect>".
+# STUB_CURL_FAIL: an address that does not answer.
+cat > "$STUB/curl" <<'STUBEOF'
+#!/usr/bin/env bash
+echo "curl $*" >> "$LOG"
+[[ -z "${STUB_CURL_FAIL:-}" || "$*" != *"$STUB_CURL_FAIL"* ]] || exit 7
+[[ "$*" != *--resolve* ]] || printf '%s' "${STUB_SITE-302 https://auth.ai.local/application/o/authorize/?client_id=x}"
+STUBEOF
 chmod +x "$STUB"/*
 export LOG
 
@@ -185,6 +202,32 @@ check "succeeds and copies the Caddyfile"          cmp -s "$SRC" "$DEPLOYED"
 check "...exit 0"                                  rc_is 0
 check "Caddy was not running: no reload"           log_lacks "$RELOAD"
 check "...and it is said to have started"          says '✓ Caddy started'
+check "Authentik is waited for until it is ready"  log_has ':9080/-/health/ready/'
+
+echo "deploy: the Authentik tiles (#1149)"
+printf '#!/usr/bin/env bash\necho "tiles script" >> "$LOG"\nexit "${STUB_TILES_RC:-0}"\n' > "$REPO/scripts/authentik-tiles.sh"
+rm -f "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "authentik-tiles.sh is run"                  log_has 'tiles script'
+check "...and nothing is noted"                    bash -c '! grep -qs "tiles" "$0"' "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" STUB_TILES_RC=1 DEPLOY_WARNINGS_FILE="$WORK/warnings"
+check "a failure does not stop the phase"          rc_is 0
+check "...Caddy is still reloaded"                 log_has "$RELOAD"
+check "...and it is noted with the command"        grep -q 'run: bash scripts/authentik-tiles.sh' "$WORK/warnings"
+check "...and with what it means for the apps"     grep -q 'access rules were not set: only authentik Admins can open the apps until' "$WORK/warnings"
+# no forward auth application yet (access.py says so and succeeds): the real script, and
+# what authentik-worker answers
+cp "$ROOT/scripts/authentik-tiles.sh" "$REPO/scripts/"
+mkdir -p "$REPO/configs/authentik"
+cp "$ROOT/configs/authentik/tiles.py" "$ROOT/configs/authentik/access.py" "$REPO/configs/authentik/"
+NOTICE='access: no access rules were set: only authentik Admins can open the apps'
+rm -f "$WORK/warnings"
+run deploy-phase13.sh STUB_PS="$AUTH caddy" DEPLOY_WARNINGS_FILE="$WORK/warnings" \
+    STUB_AK="tiles: up to date\n$NOTICE\n"
+check "without the application the phase succeeds" rc_is 0
+check "...its notice is shown"                     says "$NOTICE"
+check "...and it is not noted as a failure"        bash -c '! grep -qs "tiles" "$0"' "$WORK/warnings"
+rm "$REPO/scripts/authentik-tiles.sh"
 
 echo "deploy: a failed reload, then a second run"
 echo "# changed" >> "$SRC"
@@ -483,13 +526,13 @@ run security-hardening-audit.sh STUB_PS="$AUTH" STUB_DOCKER_DOWN=1
 check "fails"                                  rc_is 1
 check "users not checked"                      says '⊘ Container users not checked: cannot query docker'
 check "privileged mode not checked"            says '⊘ Privileged containers not checked: cannot query docker'
-for name in "Authentik service" "Authentik PostgreSQL" "Authentik Redis"; do
+for name in "Authentik service" "Authentik worker" "Authentik PostgreSQL" "Authentik Redis" Caddy; do
     check "$name: not checked"                 says "✗ $name not checked: cannot query docker"
     check "...not: not running"                lacks "$name not running"
 done
 for pass_line in '✓ No containers running as root' '✓ No running container is privileged' \
     '✓ No OpenHands sandbox' '✓ OpenHands sandbox' "✓ Network '" '✓ Docker can keep' \
-    '✓ Authentik service' '✓ Authentik PostgreSQL' '✓ Authentik Redis' '✓ Every container'; do
+    '✓ Authentik service' '✓ Authentik worker' '✓ Caddy running' '✓ Authentik PostgreSQL' '✓ Authentik Redis' '✓ Every container'; do
     check "no pass: $pass_line"                lacks "$pass_line"
 done
 echo "validate-phase13.sh: docker does not answer"
@@ -733,25 +776,185 @@ rm -f "$FAKE"
 
 # ── files that cannot be read, and a Caddyfile without routes ─────────────────
 CADDYFILE="$REPO/configs/caddy/Caddyfile.security"
+LIVE="$WORK/data/caddy/Caddyfile"      # what the running Caddy reads
+UP_ALL="$AUTH caddy"
 cp "$CADDYFILE" "$WORK/Caddyfile.kept"
+
+echo "validate-phase13.sh: Caddy as deployed"
+cp "$CADDYFILE" "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "its container is looked for"            says '✓ Caddy running'
+check "the worker's too"                       says '✓ Authentik worker running'
+check "the deployed file is compared"          says "✓ $LIVE is the same as configs/caddy/Caddyfile.security"
+check "forward auth is counted in it"          says '✓ Caddy Authentik forward auth configured ('
+check "TLS too"                                says '✓ TLS configured ('
+check "Caddy asks for a sign-in: webui"        says '✓ https://webui.ai.local/ asks for a sign-in'
+check "...and a path of ai.local"              says '✓ https://ai.local/prometheus/ asks for a sign-in'
+check "...asked on this host"                  log_has '--resolve webui.ai.local:443:127.0.0.1'
+check "Authentik is asked whether it is ready" log_has ':9080/-/health/ready/'
+BASE=$(sed -n 's/^Automated checks: .* passed, \([0-9]*\) failed$/\1/p' <<<"$OUT")
+fails_more() { # fails_more <n>: n failed checks more than with everything in order
+    grep -qE "^Automated checks: [0-9]+ passed, $((BASE + $1)) failed\$" <<<"$OUT"
+}
+
+for c in caddy:Caddy authentik-worker:"Authentik worker"; do
+    run validate-phase13.sh STUB_PS="${UP_ALL/ ${c%%:*}/}"
+    check "without ${c%%:*}: one failure"      fails_more 1
+    check "...that names it"                   says "✗ ${c#*:} not running"
+done
+state() { # state <what is said> <failures> <state> <line>
+    run validate-phase13.sh STUB_PS="$UP_ALL" STUB_STATES="authentik-redis=$3"
+    check "$1" says "$4"
+    check "...$2 failure(s)" fails_more "$2"
+}
+state "unhealthy fails"                 1 running_unhealthy '✗ Authentik Redis is running but unhealthy'
+state "restarting fails"                1 restarting_       '✗ Authentik Redis keeps restarting'
+state "starting is a warning"           0 running_starting  '⊘ Authentik Redis is starting'
+state "no healthcheck: running is enough" 0 running_        '✓ Authentik Redis running'
+state "no answer about its state"       1 gone              '✗ Authentik Redis not checked'
+
+site() { # site <description> <answer> <failures> <line>
+    run validate-phase13.sh STUB_PS="$UP_ALL" STUB_SITE="$2"
+    check "$1" says "$4"
+    check "...$3 failure(s)" fails_more "$3"
+}
+site "a page without a sign-in fails"          "200 " 2 '✗ https://webui.ai.local/ answers without asking for a sign-in'
+site "another redirect is not a sign-in"       "302 https://ai.local/prometheus/graph" 2 '✗ https://ai.local/prometheus/ redirects, but not to the Authentik sign-in'
+site "the outpost's own start page is one"      "302 https://ai.local/outpost.goauthentik.io/start?rd=x" 0 '✓ https://webui.ai.local/ asks for a sign-in'
+site "...and Authentik's login page"            "302 https://auth.ai.local/if/flow/login/" 0 '✓ https://webui.ai.local/ asks for a sign-in'
+site "401 is a sign-in"                        "401 " 0 '✓ https://webui.ai.local/ asks for a sign-in'
+site "404 is not confirmed, not a pass"        "404 " 0 '⊘ https://webui.ai.local/: sign-in not confirmed (HTTP 404)'
+site "Authentik ready, but not for Caddy: fails" "502 " 2 '✗ https://webui.ai.local/: Caddy gets no answer from Authentik (HTTP 502'
+site "no answer fails"                         "000 " 2 '✗ https://webui.ai.local/ does not answer'
+run validate-phase13.sh STUB_PS="$UP_ALL" STUB_CURL_FAIL=:9080/
+check "Authentik not ready: one failure"       fails_more 1
+run validate-phase13.sh STUB_PS="$UP_ALL" STUB_CURL_FAIL=:9080/ STUB_SITE="504 "
+check "...which explains a 504"                says '⊘ https://webui.ai.local/: sign-in not confirmed (HTTP 504: Authentik is not ready'
+check "...so it is not counted twice"          fails_more 1
+check "a proxy is not used for this host"      log_has "--noproxy * "
+
+echo "...a deployed file that is not the one in the checkout"
+sed '0,/import authentik_forward_auth/s//# &/' "$CADDYFILE" > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "the difference is a warning"            says "⊘ $LIVE differs from configs/caddy/Caddyfile.security"
+check "a site with one place less fails"       says "✗ Caddy Authentik forward auth incomplete in $LIVE: ai.local, localhost ("
+check "...and nothing else"                    fails_more 1
+printf '# import authentik_forward_auth\n# tls internal\n' > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "comments do not count: forward auth"    says '✗ Caddy Authentik forward auth not configured'
+check "...TLS"                                 says '✗ TLS not configured'
+sed 's/tls internal/tls \/certs\/own.pem \/certs\/own.key/' "$CADDYFILE" > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "a certificate of your own is fine"      fails_more 0
+awk '/^kohya\.ai\.local/ {skip=1} !skip {print} /^}/ {skip=0}' "$CADDYFILE" > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "so is a site that was removed"          fails_more 0
+check "...the difference is still said"        says "⊘ $LIVE differs"
+{ awk '/^kohya\.ai\.local/ {skip=1} !skip {print} /^}/ {skip=0}' "$CADDYFILE"
+  printf 'kohya.ai.local {\n\ttls internal\n}\nother.ai.local {\n\timport authentik_forward_auth\n}\n'; } > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "another site's does not make up for it" says 'kohya.ai.local (0 of 1)'
+# the kohya site with another address line, and with or without its sign-in
+kohya() { # kohya <address line> [without]
+    awk -v head="$1" -v without="${2:-}" '
+        /^kohya\.ai\.local/ { print head; site = 1; next }
+        /^}/ { site = 0 }
+        site && without != "" && /import authentik_forward_auth/ { next }
+        { print }' "$CADDYFILE" > "$LIVE"
+    run validate-phase13.sh STUB_PS="$UP_ALL"
+}
+for head in 'kohya.ai.local, train.ai.local {' 'train.ai.local,kohya.ai.local {' \
+    'kohya.ai.local { # training' 'kohya.ai.local {   ' \
+    'kohya.ai.local { # GPU training,' 'https://kohya.ai.local {' 'kohya.ai.local:443 {' 'HTTPS://Kohya.AI.local:443 {' \
+    $'kohya.ai.local,\ntrain.ai.local {' $'train.ai.local, # training\n\n    kohya.ai.local {'; do
+    kohya "$head" without
+    check "'$head' is still that site"         says 'kohya.ai.local (0 of 1)'
+    check "...one failure"                     fails_more 1
+    kohya "$head"
+    check "...none when it is complete"        fails_more 0
+done
+{ cat "$CADDYFILE"; printf 'train.ai.local, kohya.ai.local {\n\ttls internal\n}\n'; } > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "a second block of a site needs it too"  says 'kohya.ai.local (0 of 1)'
+kohya 'train.ai.local {' without
+check "another address is another site"        fails_more 0
+for head in 'kohya.ai.local:8443 {' 'http://kohya.ai.local {'; do
+    kohya "$head" without
+    check "'$head' is another site"            fails_more 0
+done
+{ cat "$CADDYFILE"; echo '# a local note'; } > "$LIVE"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "a local edit alone does not fail"       fails_more 0
+rm "$LIVE"
+cp "$CADDYFILE" "$WORK/as-root/Caddyfile"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "a file only root can read: read with sudo -n" fails_more 0
+rm "$WORK/as-root/Caddyfile"
+run validate-phase13.sh STUB_PS="$UP_ALL"
+check "no deployed file: one failure"          fails_more 1
+check "...that says how to deploy it"          says 'if it does not exist: sudo bash scripts/deploy-phase13.sh)'
+cp "$CADDYFILE" "$LIVE"
+
+echo "...Caddy switched off"
+echo 'CADDY_ENABLED=false' >> "$REPO/docker/.env"
+run validate-phase13.sh STUB_PS="$AUTH" STUB_SITE="000 "
+check "said, not failed"                       says '⊘ Caddy is switched off in docker/.env: not checked'
+check "...no failure"                          fails_more 0
+run validate-phase13.sh STUB_PS="$UP_ALL" STUB_SITE="200 "
+check "one that runs all the same is checked"  fails_more 2
+sed -i '/^CADDY_ENABLED/d' "$REPO/docker/.env"
+run validate-phase13.sh STUB_PS="$AUTH" DISABLED_SERVICES=caddy
+check "DISABLED_SERVICES does not switch it off, as at boot" says '✗ Caddy not running'
+
+echo "security-hardening-audit.sh: Authentik and Caddy as they run"
+audit() { run security-hardening-audit.sh "$@"; }
+audit STUB_PS="$UP_ALL"
+BASE=$(sed -n 's/^Automated checks: .* passed, \([0-9]*\) failed$/\1/p' <<<"$OUT")
+check "the worker is looked for"               says '✓ Authentik worker running'
+check "Caddy too"                              says '✓ Caddy running'
+check "the deployed file is compared"          says "✓ $LIVE is the same as configs/caddy/Caddyfile.security"
+check "forward auth is counted in it"          says '✓ Caddy Authentik forward auth configured ('
+check "TLS too"                                says '✓ TLS configured ('
+check "Caddy asks for a sign-in"               says '✓ https://webui.ai.local/ asks for a sign-in'
+check "Authentik is asked whether it is ready" log_has ':9080/-/health/ready/'
+audit STUB_PS="${UP_ALL/ authentik-worker/}"
+check "without the worker: one failure"        eval "fails_more 1 && says '✗ Authentik worker not running'"
+audit STUB_PS="$UP_ALL" STUB_STATES="authentik=running_unhealthy"
+check "unhealthy fails"                        eval "fails_more 1 && says '✗ Authentik service is running but unhealthy'"
+audit STUB_PS="$UP_ALL" STUB_CURL_FAIL=:9080/
+check "Authentik not ready fails"              eval "fails_more 1 && says '✗ Authentik API not responding on :9080'"
+audit STUB_PS="$UP_ALL" STUB_SITE="200 "
+check "a page without a sign-in fails"         eval "fails_more 2 && says '✗ https://webui.ai.local/ answers without'"
+sed '0,/import authentik_forward_auth/s//# &/' "$CADDYFILE" > "$LIVE"
+audit STUB_PS="$UP_ALL"
+check "one place less in the deployed file fails" eval "fails_more 1 && says '✗ Caddy Authentik forward auth incomplete'"
+printf '# forward_auth authentik\n# tls internal\n' > "$LIVE"
+audit STUB_PS="$UP_ALL"
+check "comments do not count"                  eval "says '✗ Caddy Authentik forward auth not configured' && says '✗ TLS not configured'"
+cp "$CADDYFILE" "$LIVE"
+echo 'CADDY_ENABLED=false' >> "$REPO/docker/.env"
+audit STUB_PS="$AUTH"
+check "Caddy switched off: said, not failed"   eval "fails_more 0 && says '⊘ Caddy is switched off in docker/.env'"
+sed -i '/^CADDY_ENABLED/d' "$REPO/docker/.env"
+
 printf '{\n}\n' > "$CADDYFILE"
+cp "$CADDYFILE" "$LIVE"
 run validate-phase13.sh STUB_PS="$AUTH"
 echo "validate-phase13.sh: a Caddyfile without routes"
 check "one line that says none"                grep -qx '⊘ Only 0 Caddy routes found' <<<"$OUT"
 check "...and no error from the comparison"    lacks 'integer expression'
-check "...forward auth is not configured"      says '✗ Caddy forward auth not configured'
+check "...forward auth is not configured"      says '✗ Caddy Authentik forward auth not configured'
 cp "$WORK/Caddyfile.kept" "$CADDYFILE"
+cp "$CADDYFILE" "$LIVE"
 if [[ $EUID -ne 0 ]]; then
     chmod 000 "$CADDYFILE"
     echo "a Caddyfile that cannot be read"
     run validate-phase13.sh STUB_PS="$AUTH"
-    check "validate: routes not counted"       says '⊘ Caddy routes not counted'
-    check "...forward auth not checked"        says '✗ Caddy forward auth not checked'
-    check "...TLS not checked"                 says '✗ Internal TLS not checked'
+    check "validate: the configuration is not checked" says '✗ Caddy configuration not checked: cannot read configs/caddy/Caddyfile.security'
     check "...nothing called missing"          eval "lacks 'not configured' && lacks 'Caddy routes found'"
     run security-hardening-audit.sh STUB_PS="$AUTH"
-    check "audit: forward auth not checked"    says '⊘ Caddy forward auth not checked'
-    check "...TLS not checked"                 says '⊘ Internal TLS not checked'
+    check "audit: neither is it here"          says '✗ Caddy configuration not checked: cannot read configs/caddy/Caddyfile.security'
+    check "...nothing called missing"          lacks 'not configured'
     chmod 644 "$CADDYFILE"
 
     echo "a docker/.env that cannot be read"

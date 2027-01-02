@@ -101,6 +101,12 @@ services:
       - grafana-data:/var/lib/grafana
       # Read-only: Grafana only reads it, and the files belong to the git checkout.
       - ../configs/grafana/provisioning:/etc/grafana/provisioning:ro
+      # Caddy's root certificate, put there by scripts/setup-sso.sh (single sign-on).
+      - ../configs/sso-ca:/etc/sso-ca:ro
+    # Single sign-on: Grafana asks Authentik under the name the browser uses, through
+    # Caddy on this host. Authentik builds its URLs from the requested host.
+    extra_hosts:
+      - "auth.ai.local:host-gateway"
     environment:
       - GF_SECURITY_ADMIN_USER=admin
       # Grafana ignores an empty GF_* override and falls back to admin/admin
@@ -117,6 +123,31 @@ services:
       # No GF_INSTALL_PLUGINS (#290): the piechart and worldmap plugins it installed
       # are deprecated Angular plugins that Grafana 12+ no longer loads, and no
       # provisioned dashboard uses them (the built-in pie chart and geomap replace them).
+
+      # Single sign-on through Authentik (generic OAuth, #1150). OFF unless
+      # GRAFANA_OIDC_CLIENT_ID is set in docker/.env (scripts/setup-sso.sh;
+      # docs/runbooks/authentik-https.md): every line below is empty without it, and
+      # Grafana ignores an empty GF_* value. The password login stays either way.
+      - GF_AUTH_GENERIC_OAUTH_ENABLED=${GRAFANA_OIDC_CLIENT_ID:+true}
+      - GF_AUTH_GENERIC_OAUTH_NAME=${GRAFANA_OIDC_CLIENT_ID:+Authentik}
+      - GF_AUTH_GENERIC_OAUTH_CLIENT_ID=${GRAFANA_OIDC_CLIENT_ID:-}
+      - GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET=${GRAFANA_OIDC_CLIENT_SECRET:-}
+      - GF_AUTH_GENERIC_OAUTH_SCOPES=${GRAFANA_OIDC_CLIENT_ID:+openid profile email}
+      - GF_AUTH_GENERIC_OAUTH_AUTH_URL=${GRAFANA_OIDC_CLIENT_ID:+https://auth.ai.local/application/o/authorize/}
+      - GF_AUTH_GENERIC_OAUTH_TOKEN_URL=${GRAFANA_OIDC_CLIENT_ID:+https://auth.ai.local/application/o/token/}
+      - GF_AUTH_GENERIC_OAUTH_API_URL=${GRAFANA_OIDC_CLIENT_ID:+https://auth.ai.local/application/o/userinfo/}
+      - GF_AUTH_GENERIC_OAUTH_TLS_CLIENT_CA=${GRAFANA_OIDC_CLIENT_ID:+/etc/sso-ca/caddy-root.crt}
+      # Admin: members of these two Authentik groups, and the account named by
+      # GRAFANA_OIDC_ADMIN_EMAIL (in upper or lower case). Everyone else: Viewer.
+      # The address is a JSON literal between backticks, so an apostrophe in it is fine.
+      # "no address set" is no address: compared with '', a user without one would match.
+      - "GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH=${GRAFANA_OIDC_CLIENT_ID:+(lower(email || '') == lower(`\"${GRAFANA_OIDC_ADMIN_EMAIL:-no address set}\"`) || contains(groups[*], 'authentik Admins') || contains(groups[*], 'Administrator')) && 'Admin' || 'Viewer'}"
+      # Grafana sets the login name at every SSO sign-in. This keeps the local
+      # account with that address named `admin`; others get their Authentik name.
+      - "GF_AUTH_GENERIC_OAUTH_LOGIN_ATTRIBUTE_PATH=${GRAFANA_OIDC_CLIENT_ID:+lower(email || '') == lower(`\"${GRAFANA_OIDC_ADMIN_EMAIL:-no address set}\"`) && 'admin' || preferred_username}"
+      # true: a first SSO sign-in takes over the local account with the same email
+      # address. Only until the existing accounts have signed in once.
+      - GF_AUTH_OAUTH_ALLOW_INSECURE_EMAIL_LOOKUP=${GRAFANA_OIDC_EMAIL_LOOKUP:-}
     # Then the image's own entrypoint (/run.sh; the image has no CMD).
     entrypoint:
       - /bin/sh

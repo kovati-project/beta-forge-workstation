@@ -15,6 +15,12 @@ export function mergeGpuIndices(known = [], reported = []) {
   return [...new Set([...known, ...reported])].filter(Number.isInteger).sort((a, b) => a - b);
 }
 
+// { [index]: reason } of the GPUs that could not be read while others were, from
+// /status `gpu_telemetry`.
+export function unreadableGpus(telemetry) {
+  return Object.fromEntries((telemetry?.unreadable || []).map((gpu) => [gpu.index, gpu.error]));
+}
+
 // The NVLink bridges the host really has, in label order: two of its GPUs that
 // carry the same label. The labels come from the profiles file, so one may name a
 // bridge whose other GPU the host does not have: that is no bridge. `known` are

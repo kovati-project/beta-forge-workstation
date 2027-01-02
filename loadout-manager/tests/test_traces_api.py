@@ -8,6 +8,7 @@ loadout-manager reaches http://langfuse:3000 over the ai-workstation network
 """
 
 import base64
+import json
 from pathlib import Path
 
 import httpx
@@ -74,12 +75,58 @@ def test_langfuse_401_is_unavailable_not_a_bare_401(api, lf):
     assert "rejected" in r.json()["detail"]["message"]
 
 
-def test_other_langfuse_error_is_502(api, lf):
-    lf.state["handler"] = lambda request: httpx.Response(500)
+@pytest.mark.parametrize("status,reason", [
+    (503, "Langfuse returned HTTP 503; it may still be starting"),
+    (429, "Langfuse is busy (HTTP 429); try again in a moment"),
+    (404, "Langfuse returned HTTP 404; check its address (LOADOUT_LANGFUSE_URL)"),
+    (302, "Langfuse returned HTTP 302; check its address (LOADOUT_LANGFUSE_URL)"),
+    (500, "Langfuse returned HTTP 500"),
+])
+def test_another_status_is_named_with_what_to_do(api, lf, status, reason):
+    lf.state["handler"] = lambda request: httpx.Response(status, text="secret")
 
     r = api.client.get("/api/traces")
 
-    assert r.status_code == 502
+    assert (r.status_code, r.json()) == (503, {"detail": {"message": reason}})
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_a_langfuse_that_is_not_there_is_not_said_to_time_out(api, lf, error):
+    def gone(request):
+        raise error("no route")
+    lf.state["handler"] = gone
+    assert (api.client.get("/api/traces").json()["detail"]["message"]
+            == "Langfuse is unreachable; check that the langfuse container is running")
+
+
+def _timed_out(api):
+    r = api.client.get("/api/traces")
+    assert r.status_code == 503, r.text
+    message = r.json()["detail"]["message"]
+    assert message.startswith("Langfuse timed out") and "unreachable" not in message
+
+
+def test_a_langfuse_that_hangs_is_not_called_unreachable(api, lf):
+    def hang(request):
+        raise httpx.ReadTimeout("slow")
+    lf.state["handler"] = hang
+    _timed_out(api)
+
+
+def test_an_answer_that_trickles_in_is_cut_off(api, lf):
+    import asyncio
+    import time
+
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                yield b" "
+    lf.monkeypatch.setattr(lf.traces, "_ANSWER_SECONDS", 0.3)
+    lf.state["handler"] = lambda request: httpx.Response(200, stream=Trickle())
+    began = time.monotonic()
+    _timed_out(api)
+    assert time.monotonic() - began < 5         # 10 s without the limit
 
 
 def test_success_sends_basic_auth_and_filters(api, lf):
@@ -413,7 +460,7 @@ def test_an_error_on_a_later_page_is_not_a_partial_answer(api, lf):
     lf.state["handler"] = lambda request: (
         first(request) if request.url.params["page"] == "1" else httpx.Response(500))
 
-    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 502
+    assert api.client.get("/api/traces", params={"min_latency": 5}).status_code == 503
 
 
 @pytest.mark.parametrize("params", [{}, {"min_latency": 0, "name": ""}], ids=["none", "UI default"])
@@ -449,3 +496,179 @@ def test_the_latency_bounds_include_the_value_itself(api, lf):
     _pages(lf, [{"id": str(n), "latency": n} for n in (1, 2, 3)])
     body = api.client.get("/api/traces?min_latency=2&max_latency=2").json()
     assert [t["id"] for t in body["traces"]] == ["2"]
+
+
+# ── a scan that stopped at its bound says how far it searched (T1) ──────────
+
+@pytest.mark.parametrize("slow,total", [({3000}, 0), ({5, 1500, 2500}, 2)],
+                         ids=["no match", "a few matches"])
+def test_a_scan_stopped_by_its_bound_says_how_many_traces_it_searched(api, lf, slow, total):
+    lf.state["handler"] = _paged(_rows(5000, slow=slow))
+
+    body = _get(api, min_latency=5, limit=50)
+
+    assert body["total"] == total and body["count"] == total
+    assert body["total_is_lower_bound"] is True
+    searched = lf.traces.SCAN_PAGE_SIZE * lf.traces.MAX_SCAN_PAGES
+    assert body["searched_only_newest"] == searched
+
+
+@pytest.mark.parametrize("rows,params", [
+    (_rows(500, slow=set(range(500))), {"min_latency": 5}),    # stopped: page full
+    (_rows(250, slow={120}), {"min_latency": 5}),               # Langfuse had no more
+    (_rows(5000), {}),                                          # no latency filter
+], ids=["page full", "all searched", "no scan"])
+def test_a_scan_that_did_not_reach_its_bound_names_no_limit(api, lf, rows, params):
+    lf.state["handler"] = _paged(rows)
+
+    body = _get(api, limit=50, **params)
+
+    assert body["searched_only_newest"] is None
+
+
+def test_a_trace_read_twice_is_not_counted_twice_as_searched(api, lf):
+    size, pages = lf.traces.SCAN_PAGE_SIZE, lf.traces.MAX_SCAN_PAGES
+    rows = _rows(size * pages * 2)
+
+    def handler(request):       # one new trace arrives between two pages
+        start = (int(request.url.params["page"]) - 1) * (size - 1)
+        return httpx.Response(200, json={"data": rows[start:start + size],
+                                         "meta": {"totalPages": 2 * pages}})
+    lf.state["handler"] = handler
+
+    body = _get(api, min_latency=5)
+
+    assert len(lf.seen) == pages
+    assert body["searched_only_newest"] == size * pages - (pages - 1)
+
+
+# ── the search stops when the caller has gone (T2) ──────────────────────────
+
+def test_the_scan_stops_when_the_caller_disconnects(api, lf):
+    import asyncio
+
+    HANG = 30
+    asked = asyncio.Event()
+    disconnect = asyncio.Event()
+    cancelled = []
+
+    async def handler(request):       # lf's handler counts it in lf.seen
+        asked.set()
+        try:
+            await asyncio.sleep(0.2)            # a slow Langfuse
+        except asyncio.CancelledError:
+            cancelled.append(request.url.params["page"])
+            raise
+        page = int(request.url.params["page"])
+        rows = _rows(5000)[(page - 1) * 100:page * 100]
+        return httpx.Response(200, json={"data": rows, "meta": {"totalPages": 50}})
+
+    lf.state["handler"] = handler
+
+    query = b"min_latency=5"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/traces",
+             "raw_path": b"/api/traces", "query_string": query,
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = False
+
+    async def receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await disconnect.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async def run():
+        task = asyncio.ensure_future(api.client.app(scope, receive, send))
+        await asyncio.wait_for(asked.wait(), HANG)
+        disconnect.set()                        # the caller leaves during page 1
+        await asyncio.wait_for(task, HANG)
+
+    asyncio.run(run())
+
+    # Without the stop: all 20 pages, read one after the other.
+    assert len(lf.seen) == 1
+    assert cancelled == ["1"]                   # the read it was waiting for ends too
+
+
+def test_a_caller_who_is_still_there_is_not_cancelled(api, lf):
+    import asyncio
+
+    HANG = 30
+    heard = asyncio.Event()     # the watch has had a message and asks again
+    calls = 0
+
+    async def handler(request):       # a slow Langfuse
+        await asyncio.wait_for(heard.wait(), HANG)
+        return httpx.Response(200, json={"data": _rows(3, slow={1}), "meta": {"totalPages": 1}})
+
+    lf.state["handler"] = handler
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "GET", "scheme": "http", "path": "/api/traces",
+             "raw_path": b"/api/traces", "query_string": b"min_latency=5",
+             "headers": [(b"host", b"t")], "client": ("c", 1), "server": ("t", 80)}
+    sent = []
+
+    async def receive():
+        nonlocal calls
+        calls += 1
+        if calls == 1:          # the GET's empty body: a message, but no goodbye
+            return {"type": "http.request", "body": b"", "more_body": False}
+        heard.set()
+        await asyncio.get_running_loop().create_future()
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(asyncio.wait_for(api.client.app(scope, receive, send), HANG))
+
+    assert sent[0]["status"] == 200
+    body = json.loads(b"".join(m.get("body", b"") for m in sent[1:]))
+    assert [t["id"] for t in body["traces"]] == ["t1"]
+
+
+# ── one trace nested too deeply does not take the others down (T5) ──────────
+
+def _nested(depth):
+    value = "deep"
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize("depth", [98, 1000, 100_000])
+def test_a_deeply_nested_field_is_replaced_and_the_other_traces_are_answered(api, lf, depth):
+    from api.json_depth import MAX_DEPTH
+    rows = [{"id": f"t{i}", "latency": 1.0, "input": f"question {i}"} for i in range(50)]
+    rows[9]["input"] = _nested(MAX_DEPTH)          # deep, but not too deep
+    rows[7].update(input="DEEP", output="answer 7")
+    # Written by hand: json.dumps of 100000 levels fails like the parse does.
+    text = json.dumps({"data": rows}).replace(
+        '"DEEP"', "[" * depth + '"deep"' + "]" * depth)
+    lf.state["handler"] = lambda request: httpx.Response(
+        200, content=text.encode(), headers={"content-type": "application/json"})
+
+    body = _get(api)
+
+    assert [t["id"] for t in body["traces"]] == [f"t{i}" for i in range(50)]
+    deep = body["traces"][7]
+    assert deep["input"] == lf.traces.DEEP_FIELD
+    assert "nested more than" in deep["input"]
+    assert deep["output"] == "answer 7"             # the rest of that trace stays
+    assert body["traces"][8]["input"] == "question 8"
+    assert body["traces"][9]["input"] == _nested(MAX_DEPTH)
+
+
+def test_brackets_in_strings_do_not_count_as_nesting():
+    from api import traces
+    text = json.dumps({"data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [[1]]}]})
+
+    assert json.loads(traces._cut_deep(text, 4)) == {
+        "data": [{"id": "a", "input": "[[[{{ \\\" ]]", "x": [None]}]}
+    # Cut off inside a string: what follows the quote is still text.
+    assert traces._cut_deep('["[[[[[[', 4) == '["[[[[[['

@@ -121,7 +121,7 @@ def _authentik(handler):
     if not handler.path.startswith("/outpost.goauthentik.io/auth/caddy"):
         return _app(handler)
     if "session=ok" in (handler.headers.get("Cookie") or ""):
-        _send(handler, 200, [("X-Authentik-Username", "alice")])
+        _send(handler, 200, [("X-Authentik-Username", "alice"), ("X-Authentik-Groups", "authentik Admins")])
     else:
         _send(handler, 302, [("Location", LOGIN), *_own_headers(handler)])
     return True

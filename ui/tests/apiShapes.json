@@ -49,6 +49,7 @@
  "GET /api/metrics/gpu": {
   "GPU*": {
    "active": "value",
+   "error": "value",
    "power_limit_w": "value",
    "power_w": "value",
    "temp": "value",
@@ -222,6 +223,7 @@
    "*": "value"
   },
   "page": "value",
+  "searched_only_newest": "value",
   "total": "value",
   "total_is_lower_bound": "value",
   "traces": [
@@ -285,6 +287,7 @@
    "services": [
     "value"
    ],
+   "version": "value",
    "vram_required_gb": "value"
   }
  },
@@ -305,7 +308,14 @@
   },
   "gpu_telemetry": {
    "available": "value",
-   "error": "value"
+   "error": "value",
+   "unreadable": [
+    {
+     "error": "value",
+     "index": "value",
+     "nvlink_bridge": "value"
+    }
+   ]
   },
   "gpus": [
    {

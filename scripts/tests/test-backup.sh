@@ -2081,36 +2081,107 @@ done
 delete_step none 0 none
 check "a volume that does not exist needs no copy" \
     bash -c '! grep -q "volume rm" <<<"$1" && grep -q "^restored$" <<<"$1"' _ "$DELETE_LOG"
-# The command that loads a dump, run as printed: $1 = the number of tables that are there, or
-# nothing when the database cannot be read
+# The commands that load a dump: the manifest's, and the ones of the two restore pages, each
+# taken as it stands there, and the check before a load in the rollback of the deploy page.
+# $1 = manifest, guide, runbook or rollback; $3 = cut: the dump is cut off; $2 = the databases,
+# each as name=number of tables (no number: it cannot be read), or "down": it cannot be asked.
+# Sets LOADS (was the dump sent to psql: yes or no) and LOAD_OUT.
+NEW_MACHINE="$HERE/../../docs/runbooks/restore-new-machine.md"
+TROUBLE="$HERE/../../docs/troubleshooting-runbook.md"
+DEPLOY="$HERE/../../docs/runbooks/adapress-next-deploy.md"
 load_step() {
     local dir="$WORK/load-step"
-    rm -rf "$dir"; mkdir -p "$dir"
-    echo "stub dump" | gzip > "$dir/postgres-dump.sql.gz"
-    sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; s/<database>/langfuse/g; /pg_tables/p' \
-        "$SNAP/run/MANIFEST.txt" > "$dir/step.sh"
+    rm -rf "$dir"; mkdir -p "$dir/test-run"
+    {
+        echo '-- stub dump'
+        [ "${3:-}" = cut ] || echo '-- PostgreSQL database cluster dump complete'
+    } | gzip > "$dir/test-run/postgres-dump.sql.gz"
+    case "$1" in
+        manifest)
+            sed -n 's/<file>/postgres-dump/g; s/<container>/postgres/g; s/<user>/admin/g; /pg_tables/p' \
+                "$SNAP/run/MANIFEST.txt" > "$dir/step.sh" ;;
+        guide)
+            { awk '/^load_dump\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$NEW_MACHINE"
+              grep '^load_dump postgres-dump ' "$NEW_MACHINE"; } |
+                sed "s,/root/restore-,$dir/restore-,g" > "$dir/step.sh" ;;
+        runbook)    # the variables of step 1 for the shared postgres, then step 6
+            { echo "RUN=test-run"
+              grep '^V=ai-storage_postgres-data;' "$TROUBLE"
+              awk '/^\*\*6\. Load the dump\./{s=1} s && /^```bash/{b=1; next} b && /^```/{exit} b' "$TROUBLE"
+            } | sed "s,/data/backups/,$dir/,g" > "$dir/step.sh" ;;
+        rollback)    # the block after "Before any load", without the indentation of its list
+            awk '/Before any load into a database,/{s=1} s && /^ *```bash/{b=1; next} b && /^ *```/{exit} b' \
+                "$DEPLOY" | sed 's/^  //' > "$dir/step.sh" ;;
+    esac
     (
-        cd "$dir" || exit 1
+        cd "$dir/test-run" || exit 1
         docker() {
+            local d
             case "$*" in
-                "exec postgres psql -U admin -d langfuse -Atc select count(*) from pg_tables "*)
-                    [ -n "$TABLES" ] && echo "$TABLES" ;;
-                "exec -i postgres psql -U admin -d postgres") echo "loaded: $(cat)" ;;
+                "exec postgres psql -U admin -d postgres -Atc select datname from pg_database where datallowconn order by datname")
+                    [ "$SERVER" != down ] || return 2
+                    for d in $SERVER; do echo "${d%=*}"; done ;;
+                "exec -e PGDATABASE="*" postgres psql -U admin -Atc select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema')")
+                    for d in $SERVER; do
+                        if [ "PGDATABASE=${d%=*}" = "$3" ]; then
+                            if [ -n "${d#*=}" ]; then echo "${d#*=}"; else return 2; fi
+                        fi
+                    done ;;
+                "exec -i postgres psql -U admin -d postgres") cat > "$dir/loaded" ;;
                 *) echo "unexpected: $*" ;;
             esac
         }
-        TABLES=$1
+        # shellcheck disable=SC2329  # used by the sourced step
+        sudo() { "$@"; }
+        SERVER=$2 HOME=$dir SRC="$dir/test-run"
+        # shellcheck disable=SC1091
         . "$dir/step.sh"
     ) > "$dir/out" 2>&1
     LOAD_OUT=$(cat "$dir/out")
+    LOADS=no
+    if grep -qx -- '-- stub dump' "$dir/loaded" 2>/dev/null; then LOADS=yes; fi
 }
-load_step 0
-check "the command that loads a dump does it when the database has no tables" [ "$LOAD_OUT" = "loaded: stub dump" ]
-for tables in 1 60 ""; do
-    load_step "$tables"
-    check "and loads nothing with ${tables:-an unknown number of} tables in it" \
-        [ "$LOAD_OUT" = "STOP: langfuse in postgres has tables already, or cannot be read. Nothing was loaded" ]
+# loads <which> <server> <description>
+loads() {
+    load_step "$1" "$2"
+    check "$1: loads $3" [ "$LOADS" = yes ]
+    check "$1: and prints nothing unexpected" bash -c '! grep -qE "STOP|unexpected|rror:" <<<"$1"' _ "$LOAD_OUT"
+}
+# stops <which> <server> <what is named> <description>
+stops() {
+    load_step "$1" "$2"
+    check "$1: loads nothing $4" [ "$LOADS" = no ]
+    check "$1: and says so" [ "$LOAD_OUT" = "STOP: nothing was loaded. postgres cannot be asked, or has databases with tables, or that cannot be read$3" ]
+}
+for which in manifest guide runbook; do
+    loads "$which" "langfuse=0 n8n=0 postgres=0 template1=0" "when no database has tables"
+    loads "$which" "postgres=0 template1=0" "when the database of the service is not there yet"
+    stops "$which" "langfuse=1 postgres=0" ": langfuse" "over the service's database with tables"
+    stops "$which" "n8n=60 postgres=0" ": n8n" "over another database with tables, the service's absent"
+    stops "$which" "langfuse=0 n8n=3 postgres=2" ": n8n postgres" "while other databases have tables, naming them"
+    stops "$which" "langfuse= postgres=0" ": langfuse" "while a database cannot be read"
+    stops "$which" down "" "when the server cannot be asked"
+    stops "$which" "" "" "when the server names no database"
 done
+# a cut-off dump is not loaded, also into a server without any table
+load_step guide "langfuse=0 postgres=0" cut
+check "guide: loads nothing from a cut-off dump" [ "$LOADS" = no ]
+check "guide: and says so" [ "$LOAD_OUT" = "STOP: postgres-dump.sql.gz is cut off. Do not load it" ]
+load_step runbook "langfuse=0 postgres=0" cut
+check "runbook: loads nothing from a cut-off dump" [ "$LOADS" = no ]
+check "runbook: and says so" [ "$LOAD_OUT" = "STOP: no complete dump for this RUN. Nothing was loaded" ]
+# rollback_shows <server> <output> <description>
+rollback_shows() {
+    load_step rollback "$1"
+    check "rollback check: $3" [ "$LOAD_OUT" = "$2" ]
+}
+rollback_shows "admin=0 langfuse=0 postgres=0" $'admin: 0\nlangfuse: 0\npostgres: 0' "a 0 for each empty database"
+rollback_shows "langfuse=0 n8n=3" $'langfuse: 0\nn8n: 3' "the tables of a second database"
+rollback_shows "langfuse= postgres=0" $'langfuse: cannot be read\npostgres: 0' \
+    "a database that cannot be read, and the next one"
+rollback_shows down "" "nothing when the server cannot be asked"
+check "every call of load_dump names a dump, a container and a user, no more" \
+    [ "$(grep -E '^load_dump [a-z]' "$NEW_MACHINE" | awk '{print NF}' | tr '\n' ' ')" = "4 4 4 " ]
 check "there is no other command that loads a dump" \
     [ "$(grep -v '^#' "$SNAP/run/MANIFEST.txt" | grep -c 'docker exec -i')" -eq 1 ]
 check "and name no path that is only in the repo" \
@@ -2384,6 +2455,7 @@ check "writes the manifest" grep -q "## Restore Instructions" "$RUN/MANIFEST.txt
 #   silent2  archive for real, print nothing, exit 2 (messages lost: full TMPDIR)
 #   vanish   remove $STUB_CKPT_VANISH (one or more paths) first, then the real tar
 #            (Cannot stat, exit 2)
+#   vanish-tree  the same for the folder $STUB_CKPT_VANISH with what is in it
 #   after    the real tar, then remove $STUB_CKPT_VANISH (archived, then rotated)
 # STUB_CKPT_FIND picks what find does:
 #   silent1  list for real, print nothing, exit 1
@@ -2405,6 +2477,7 @@ case "\${STUB_CKPT_TAR:-}" in
            echo "tar: Exiting with failure status due to previous errors" >&2; exit 2 ;;
   silent2) "$REAL_TAR" "\$@" 2>/dev/null; exit 2 ;;
   vanish)  for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done ;;
+  vanish-tree) rm -r -- "\$STUB_CKPT_VANISH" ;;
   after)   "$REAL_TAR" "\$@" || exit \$?
            for f in \$STUB_CKPT_VANISH; do rm -f "\$f"; done; exit 0 ;;
 esac
@@ -2552,7 +2625,96 @@ make_ckpt_tar
 make_old "$ROOT/20200101-000000"
 ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100 $CKPT_200"
 expect_ckpt_failed
-check "says none was archived" grep -q "none of the 2 listed files was archived" <<<"$OUT"
+check "says none was archived" grep -q "no recent file is in the archive" <<<"$OUT"
+
+echo "backup.sh: every recent checkpoint gone, a link and an empty folder left -> FAILED"
+new_env
+make_repo
+make_ckpt_tar
+make_old "$ROOT/20200101-000000"
+mkdir -p "$DATA/checkpoints/empty"
+ln -s run1 "$DATA/checkpoints/latest"
+ckpt_run STUB_CKPT_TAR=vanish STUB_CKPT_VANISH="$CKPT_100 $CKPT_200"
+expect_ckpt_failed
+check "says none was archived" grep -q "no recent file is in the archive" <<<"$OUT"
+
+echo "backup.sh: a checkpoint folder is rotated away with its file -> warning, not a failure"
+new_env
+make_repo
+make_ckpt_tar
+mkdir -p "$DATA/checkpoints/run2"
+echo "step 300" > "$DATA/checkpoints/run2/step-300.pt"
+rm "$CKPT_200"
+# the folder goes too: as many entries are missing as there are files left to list
+ckpt_run STUB_CKPT_TAR=vanish-tree STUB_CKPT_VANISH="$DATA/checkpoints/run1"
+check "exits 0" [ "$RC" -eq 0 ]
+check "warns about the folder and the file" \
+    [ "$(manifest_warnings)" = "WARNING recent-checkpoints: 2 file(s) removed or renamed after they were listed, not in the archive" ]
+check "archives the other checkpoint" bash -c 'tar tzf "$1" | grep -q "run2/step-300\.pt$"' _ "$RUN/recent-checkpoints.tar.gz"
+
+echo "backup.sh: the checkpoint archive keeps folders, links and their modes"
+new_env
+make_repo
+CK="$DATA/checkpoints"
+mkdir -p "$CK/run 1/checkpoint-10" "$CK/run 1/empty dir" "$CK/old only/step-1" "$CK/old linked" "$DATA/other"
+NL="$CK/run 1/new"$'\n'"line"
+mkdir "$NL"
+echo weights > "$CK/run 1/checkpoint-10/adapter.bin"
+echo x > "$NL/a ] \$(false) .bin"
+echo x > "$CK/-first.bin"
+for f in "$CK/old only/step-1/stale.bin" "$CK/old linked/stale.bin" "$DATA/other/data.bin"; do
+    echo old > "$f"
+    touch -d '2020-01-01 00:00:00' "$f"
+done
+ln -s checkpoint-10 "$CK/run 1/latest"
+ln -s "../../old only/step-1/stale.bin" "$CK/run 1/checkpoint-10/best"
+ln -s "$DATA/other" "$CK/run 1/shared"
+ln -s stale.bin "$CK/old linked/link"
+ln -s nowhere "$CK/dangling"
+chmod 700 "$CK/run 1"
+chmod 750 "$CK/run 1/empty dir"
+tree() { (cd "$CK" && find . -mindepth 1 -printf '%P|%y|%m|%l\0' | LC_ALL=C sort -z | tr '\0' '\036'); }
+# what a restore into an empty folder has to give: everything but the old files and the
+# folders that hold nothing else
+WANT=$( (cd "$CK" && find . -mindepth 1 ! -name stale.bin ! -path './old only*' -printf '%P|%y|%m|%l\0' |
+         LC_ALL=C sort -z | tr '\0' '\036') )
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "exits 0" [ "$RC" -eq 0 ]
+check "without warnings" bash -c '! grep -q "^## Warnings" "$1"' _ "$RUN/MANIFEST.txt"
+ARCHIVE="$RUN/recent-checkpoints.tar.gz"
+check "no old file is in it, and a link brings nothing it leads to" \
+    bash -c '! tar tzf "$1" | grep -Eq "stale|data\.bin|old only|shared/"' _ "$ARCHIVE"
+# the step unpacks at /, so only run it when every member is below the test folder
+if grep -qv "^${CK#/}/." < <(tar tzf "$ARCHIVE"); then
+    fail "nothing above the checkpoints folder is in it, nor the folder itself (not extracted)"
+else
+    pass "nothing above the checkpoints folder is in it, nor the folder itself"
+    STEP=$(grep '^tar .*recent-checkpoints.tar.gz -C /$' "$RUN/MANIFEST.txt")
+    mv "$CK" "$CK.was"
+    mkdir "$CK"
+    (cd "$RUN" && umask 077 && eval "$STEP")
+    check "the manifest's step brings back folders, links and modes" [ "$(tree)" = "$WANT" ]
+    # over a run folder that is a symlink by now
+    mv "$CK/run 1" "$DATA/moved"
+    ln -s "$DATA/moved" "$CK/run 1"
+    echo damaged > "$DATA/moved/checkpoint-10/adapter.bin"
+    (cd "$RUN" && eval "$STEP")
+    check "a folder that is a link now stays one" [ -L "$CK/run 1" ]
+    check "and is restored through" [ "$(cat "$DATA/moved/checkpoint-10/adapter.bin")" = weights ]
+fi
+
+echo "backup.sh: only old checkpoints, with links and empty folders -> skipped"
+new_env
+make_repo
+mkdir -p "$DATA/checkpoints/run/empty"
+echo old > "$DATA/checkpoints/run/stale.bin"
+touch -d '2020-01-01 00:00:00' "$DATA/checkpoints/run/stale.bin"
+ln -s stale.bin "$DATA/checkpoints/run/latest"
+stamp
+BACKUP_SH="$REPO/scripts/backup.sh" run_backup configs
+check "says none was modified" grep -qx "SKIPPED recent-checkpoints: none modified in the last 7 days" "$RUN/MANIFEST.txt"
+check "and writes no archive" [ ! -e "$RUN/recent-checkpoints.tar.gz" ]
 
 echo "backup.sh: no temporary directory for the checkpoints -> only that source FAILED"
 new_env
@@ -2593,6 +2755,127 @@ STUB_VOLUMES="$ALL_VOLUMES" run_backup volumes
 check "names the timer and how to see its time" grep -q "^Nightly runs: .*list-timers ai-workstation-backup.timer" <<<"$OUT"
 check "no longer says 2 AM or 0 2 * * *" bash -c '! grep -qE "2 AM|0 2 \* \* \*" <<<"$1"' _ "$OUT"
 
+# the manifest's lines on the code that made the run
+code_lines() { grep -E '^(Commit|Tracked files changed|Last applied commit):' "$RUN/MANIFEST.txt"; }
+# commit_run [VAR=value...]: a configs run of the case's repo, by a git that sees it as
+# another user's (as root's timer does) and has no config that would allow that
+commit_run() {
+    stamp
+    (
+        export GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$WORK/case$N/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        BACKUP_SH="${BACKUP_SH:-$REPO/scripts/backup.sh}"
+        local a
+        for a in "$@"; do export "${a?}"; done
+        run_backup configs
+        declare -p RC RUN OUT | sed "s/^declare /declare -g /" > "$WORK/case$N/res"
+    )
+    # shellcheck disable=SC1090,SC1091
+    source "$WORK/case$N/res"
+}
+git_repo() { # make_repo as a checkout with one commit; sets HEAD_SHA
+    make_repo
+    printf 'docker/.env\nscripts/.last-applied-commit\n' > "$REPO/.gitignore"
+    git -C "$REPO" init -q
+    git -C "$REPO" add -A
+    git -C "$REPO" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m one
+    HEAD_SHA=$(git -C "$REPO" rev-parse HEAD)
+}
+
+echo "backup.sh: the manifest records the commit of a checkout that belongs to another user"
+new_env
+git_repo
+check "(git alone refuses that checkout)" \
+    bash -c '! GIT_TEST_ASSUME_DIFFERENT_OWNER=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$1" rev-parse HEAD >/dev/null 2>&1' _ "$REPO"
+touch -d '2020-01-01 00:00:00' "$REPO/configs/a.yml"    # makes 'status' want to refresh the index
+index=$(stat -c '%i %y' "$REPO/.git/index")
+commit_run
+check "exits 0" [ "$RC" -eq 0 ]
+check "records it, unchanged" [ "$(code_lines)" = "Commit: $HEAD_SHA"$'\n'"Tracked files changed: no" ]
+check "does not rewrite the index" [ "$(stat -c '%i %y' "$REPO/.git/index")" = "$index" ]
+check "changes no git config" [ ! -s "$WORK/case$N/gitconfig" ]
+
+echo "backup.sh: a changed tracked file -> yes, without its name; an untracked one -> no"
+echo untracked > "$REPO/notes-untracked"
+commit_run
+check "an untracked file is no change" grep -qx "Tracked files changed: no" "$RUN/MANIFEST.txt"
+echo "x: 2" > "$REPO/configs/a.yml"
+sleep 1; commit_run
+check "a changed one is" grep -qx "Tracked files changed: yes" "$RUN/MANIFEST.txt"
+check "and no file is named" bash -c '! grep -qE "a\.yml|notes-untracked" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: a checkout reached through a link"
+new_env
+git_repo
+ln -s "$REPO" "$WORK/case$N/link"
+commit_run BACKUP_SH="$WORK/case$N/link/scripts/backup.sh"
+check "records the commit" grep -qx "Commit: $HEAD_SHA" "$RUN/MANIFEST.txt"
+
+echo "backup.sh: what update.sh last applied is recorded when it differs"
+new_env
+git_repo
+applied=0123456789abcdef0123456789abcdef01234567
+echo "$HEAD_SHA" > "$REPO/scripts/.last-applied-commit"
+commit_run
+check "not when it is the checkout's commit" bash -c '! grep -q "^Last applied" "$1"' _ "$RUN/MANIFEST.txt"
+echo "$applied" > "$REPO/scripts/.last-applied-commit"
+sleep 1; commit_run
+check "when it is another" grep -qx "Last applied commit: $applied" "$RUN/MANIFEST.txt"
+echo "not a commit" > "$REPO/scripts/.last-applied-commit"
+sleep 1; commit_run
+check "not when the file holds something else" bash -c '! grep -q "^Last applied" "$1"' _ "$RUN/MANIFEST.txt"
+
+echo "backup.sh: git fails or is missing -> unknown, and the backup goes on"
+new_env
+git_repo
+echo "$applied" > "$REPO/scripts/.last-applied-commit"
+mkdir -p "$WORK/case$N/nogit"
+printf '#!/bin/sh\nexit 127\n' > "$WORK/case$N/nogit/git"
+chmod +x "$WORK/case$N/nogit/git"
+# shellcheck disable=SC2031  # PATH as this shell has it
+commit_run PATH="$WORK/case$N/nogit:$PATH"
+check "exits 0" [ "$RC" -eq 0 ]
+check "says unknown, and still gives the record" \
+    [ "$(code_lines)" = "Commit: unknown"$'\n'"Tracked files changed: unknown"$'\n'"Last applied commit: $applied" ]
+
+echo "backup.sh: not a checkout, inside another repository -> unknown"
+new_env
+make_repo
+git -C "$WORK/case$N" init -q
+git -C "$WORK/case$N" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m outer
+commit_run GIT_TEST_ASSUME_DIFFERENT_OWNER=0
+check "exits 0" [ "$RC" -eq 0 ]
+check "does not take that one's commit" [ "$(code_lines)" = "Commit: unknown"$'\n'"Tracked files changed: unknown" ]
+
+echo "restore guide: fix_links gives the links of an archive, and nothing else, their owner"
+GUIDE="$HERE/../../docs/runbooks/restore-new-machine.md"
+new_env
+L="$WORK/case$N"
+mkdir -p "$L/src/sub" "$L/run"
+echo x > "$L/src/t"
+echo x > "$L/src/run"
+ln -s t "$L/src/plain"
+ln -s ../t "$L/src/sub/with space"
+ln -s ../t "$L/src/sub/at 10:30 run"    # looks like the time in a tar listing
+ln -s "x 11:22 y" "$L/src/to-a-time"
+ln -s t "$L/src/replaced"
+tar czf "$L/run/n.tar.gz" -C "$L/src" .
+rm "$L/src/replaced"
+echo x > "$L/src/replaced"              # no longer a link: must not be chowned
+awk '/^fix_links\(\) \{/{f=1} f{print} f&&/^}/{exit}' "$GUIDE" > "$L/fix_links.sh"
+# shellcheck disable=SC2034,SC2329  # SRC and chown are used by the sourced function
+LINKS_OUT=$(
+    chown() { echo "$*" >> "$L/chown.log"; }
+    SRC="$L/run"
+    # shellcheck disable=SC1091
+    . "$L/fix_links.sh"
+    fix_links n "$L/src"
+)
+owner="$(id -u):$(id -g)"
+check "each link, under its own name" [ "$(LC_ALL=C sort "$L/chown.log" 2>/dev/null)" = \
+    "$(printf -- "-h $owner $L/src/%s\n" plain "sub/at 10:30 run" "sub/with space" to-a-time | LC_ALL=C sort)" ]
+check "and says which name is no link any more" grep -qx "not a link, left alone: $L/src/replaced" <<<"$LINKS_OUT"
+
 echo "== the .env copy the restore steps save is ignored by git"
 # The repo is public: a saved copy of docker/.env must never be committable.
 saved_name=$(grep -o 'docker/\.env\.[A-Za-z-]*' "$SCRIPT" | grep -v '^docker/\.env\.$' | head -n 1)
@@ -2603,6 +2886,88 @@ if git -C "$HERE/../.." rev-parse --git-dir >/dev/null 2>&1; then
 else
     echo "  skip not a git checkout"
 fi
+
+echo "== the data-disk marker (mark-data-disk.sh; lib/data-disk.sh has its own test)"
+# marked_env: a copy of the repo that has recorded a marker for DATA, the backups
+# under DATA as by default, and an old run there that a good run would remove
+marked_env() {
+    new_env
+    make_repo
+    BACKUP_SH="$REPO/scripts/backup.sh"
+    ROOT="$DATA/backups"
+    mkdir -p "$ROOT"
+    make_old "$ROOT/20200101-000000"
+    printf 'disk-id-1 %s\n' "$DATA" > "$REPO/scripts/.data-disk"
+    printf 'disk-id-1\n' > "$DATA/ai-workstation-data-disk"
+}
+tree() { find "$DATA" -printf '%P %y %s %T@\n' | LC_ALL=C sort; }
+# refused <what> <sentence>: the run ends before anything is written or removed
+refused() {
+    local before
+    before=$(tree)
+    stamp; run_backup configs
+    check "$1: exits 2" [ "$RC" -eq 2 ]
+    check "$1: says why" grep -qF "$2" <<<"$OUT"
+    check "$1: says that nothing was done" grep -q "No backup was made, and no old run was removed" <<<"$OUT"
+    check "$1: nothing under the storage root changed, the old run is there" [ "$(tree)" = "$before" ]
+}
+# findmnt: the storage root has a disk of its own; STUB_SYSDISK=1: it is a folder on
+# the system disk
+cat > "$STUB/findmnt" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *--fstab*) exit 1 ;;
+    *OPTIONS*) echo rw,relatime ;;
+    *) if [ -n "${STUB_SYSDISK:-}" ]; then echo /; else echo "${!#}"; fi ;;
+esac
+EOF
+chmod +x "$STUB/findmnt"
+marked_env
+stamp; run_backup configs
+check "set and present: exits 0" [ "$RC" -eq 0 ]
+# shellcheck disable=SC2016  # expanded when the check runs
+check "set and present: not a word about the disk" eval '! grep -qi "data.disk\|marker" <<<"$OUT"'
+check "set and present: the old run is removed, as before" [ ! -e "$ROOT/20200101-000000" ]
+# shellcheck disable=SC2016  # expanded when the check runs
+check "set and present: the marker is in no archive" \
+    eval '! for f in "$RUN"/*.tar.gz; do tar tzf "$f"; done | grep -q ai-workstation-data-disk'
+marked_env
+rm "$DATA/ai-workstation-data-disk"
+refused "set and absent" "does not hold this machine's data-disk marker"
+marked_env
+echo disk-id-2 > "$DATA/ai-workstation-data-disk"
+refused "another disk's marker" "holds the marker of another disk"
+marked_env
+rm -rf "$DATA"
+stamp; run_backup configs
+check "no storage root at all: exits 2" [ "$RC" -eq 2 ]
+check "no storage root at all: it is not created" [ ! -e "$DATA" ]
+marked_env
+rm "$DATA/ai-workstation-data-disk"
+stamp; run_backup volumes
+check "set and absent, mode volumes: exits 2" [ "$RC" -eq 2 ]
+check "...no run directory" [ -z "$RUN" ]
+if [ "$(id -u)" -ne 0 ]; then
+    marked_env
+    chmod 000 "$DATA/ai-workstation-data-disk"
+    stamp; run_backup configs
+    # shellcheck disable=SC2016  # expanded when the check runs
+    check "unreadable marker: a warning, the run goes on" eval '[ "$RC" -eq 0 ] && grep -q "Data disk not checked" <<<"$OUT"'
+fi
+marked_env
+printf 'disk-id-1 /somewhere/else\n' > "$REPO/scripts/.data-disk"
+rm "$DATA/ai-workstation-data-disk"
+stamp; run_backup configs
+check "never set for this root: exits 0, as before" [ "$RC" -eq 0 ]
+check "never set: one line says how to set it" [ "$(grep -c "Data disk: no marker is set for $DATA" <<<"$OUT")" -eq 1 ]
+check "never set: a run is made and the old one removed" [ -f "$RUN/MANIFEST.txt" -a ! -e "$ROOT/20200101-000000" ]
+STUB_SYSDISK=1; export STUB_SYSDISK
+stamp; run_backup configs
+# shellcheck disable=SC2016  # expanded when the check runs
+check "never set, a folder on the system disk: not a word" eval '[ "$RC" -eq 0 ] && ! grep -qi "data.disk\|marker" <<<"$OUT"'
+unset STUB_SYSDISK
+rm "$STUB/findmnt"
+BACKUP_SH=""
 
 echo ""
 echo "backup.sh tests: $PASSES passed, $FAILS failed"

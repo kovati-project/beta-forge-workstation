@@ -77,15 +77,24 @@ describe('Admin when the role goes while the page is in use', () => {
     expect(view.container.querySelector('.error-banner')).toBeNull();
   });
 
-  it('keeps an error that says something else', async () => {
+  it('keeps an error that says something else, until a Refresh', async () => {
+    let release;
     const view = await renderPage('/admin/keys', {
-      overrides: { 'DELETE /api/keys/ci-readonly': () => error(500, 'disk full') },
+      overrides: { 'DELETE /api/keys/ci-readonly': () => new Promise((resolve) => { release = resolve; }) },
     });
     await press(view.api, view.container, 'Revoke API key ci-readonly');
-    await press(view.api, document.querySelector('[role=dialog], [role=alertdialog]'), 'Revoke');
-    await refreshAgainst(view, createMockApi({ role: 'user' }));
+    const dialog = document.querySelector('[role=dialog], [role=alertdialog]');
+    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Revoke' })); });
+    await settle(view.api, { held: 1 });
+    // the role goes before the answer: there is no row left to stand under
+    const user = createMockApi({ role: 'user' });
+    await refreshAgainst(view, user);
+    await act(async () => { release(error(500, 'disk full')); });
+    await settle(view.api);
     expect(view.container.querySelector('.error-banner').textContent).toContain('disk full');
     expect(pageText(page(view.container))).toContain(ADMIN_ONLY);
+    await refreshAgainst(view, user);
+    expect(view.container.querySelector('.error-banner')).toBeNull();
   });
 });
 

@@ -1505,6 +1505,37 @@ tests:
         alertname: BackupNoData
         exp_alerts: []
 
+  # ── Unusable schedule file ───────────────────────────────────────────────────
+  # Unusable from minute 2 to 14: the alert waits 5 minutes and resolves once the
+  # file is usable again. A read that fails once (one scrape of 0) is quiet.
+  - name: unusable_schedule_file_fires_then_resolves
+    interval: 1m
+    input_series:
+      - series: 'loadout_schedule_file_usable{instance="loadout-manager:8800", job="loadout-manager"}'
+        values: '1 1 0+0x12 1+0x5 0 1+0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ScheduleFileUnusable
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: ScheduleFileUnusable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: schedule
+              instance: "loadout-manager:8800"
+              job: loadout-manager
+            exp_annotations:
+              summary: "No scheduled loadout switch can run"
+              description: "loadout-manager cannot use its schedule file, so no scheduled loadout switch runs until the file is fixed. The Activity feed says what is wrong with it."
+              runbook_url: "https://github.com/kovati-project/beta-forge-workstation/blob/main/docs/runbooks/alerts.md#schedulefileunusable"
+      - eval_time: 16m
+        alertname: ScheduleFileUnusable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: ScheduleFileUnusable
+        exp_alerts: []
+
   # ── Scheduled switches ───────────────────────────────────────────────────────
   # One failed scheduled run at minute 5: the counter steps 0 -> 1. The alert
   # fires at once (no `for`), is still up 11 hours later although a scheduled

@@ -897,6 +897,8 @@ LAUNCHES = {
     ("api/container_watch.py", "start", "_thread.start"):
         (1, "a thread in this process that reads Docker's oom events"),
     ("api/services.py", "_start", "container.start"): (1, "SDK start: asks first"),
+    ("api/storage.py", "_shut_down_after", "timer.start"):
+        (1, "a thread in this process that shuts down a socket whose answer takes too long"),
     ("api/whisper_watch.py", "_restart_to_free_memory", "container.restart"):
         (1, "SDK restart: asks first"),
     ("api/nvml_thread.py", "_add", "thread.start"):
@@ -913,6 +915,10 @@ LAUNCHES = {
         (1, "a thread in this process that closes a mail connection after a time limit"),
     ("api/notify.py", "_in_a_thread", "threading.Thread(target=run, name='alert-mail').start"):
         (1, "a thread in this process that sends one alert mail"),
+    ("main.py", "_start_job_watch", "job_watch.start"):
+        (1, "a polling task in this process; it only reads from Docker"),
+    ("main.py", "_start_leftover_cleanup", "leftovers.start"):
+        (1, "a task in this process that removes temporary files; it starts nothing"),
     ("main.py", "_start_container_watch", "container_watch.start"):
         (1, "a polling task in this process; it only reads from Docker"),
     ("main.py", "_start_service_probe", "service_probe.start"): (1, "a polling task in this process"),
@@ -920,6 +926,9 @@ LAUNCHES = {
         (1, "a polling task in this process; its restart is listed above"),
     ("api/models.py", "download_vllm_model", "threading.Thread(target=_run, daemon=True).start"):
         (1, "a download thread in this process"),
+    ("api/hf_download.py", "__enter__",
+     "threading.Thread(target=self._read, daemon=True, name='hf-request').start"):
+        (1, "a thread in this process that sends one Hugging Face request and reads its answer"),
     ("api/operations.py", "_restart_request", "service_locks.run"): (1, _LOCKED),
     ("api/services.py", "_gated_start", "service_locks.run"): (1, _LOCKED),
     ("api/services.py", "stop_service", "service_locks.run"): (1, _LOCKED),

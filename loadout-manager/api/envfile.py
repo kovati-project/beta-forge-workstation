@@ -10,10 +10,12 @@ host scripts rather than compose (shell_value).
 import contextlib
 import errno
 import logging
+import math
 import os
 import re
 import tempfile
 import time
+import unicodedata
 from pathlib import Path
 from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -139,6 +141,33 @@ def literal(value: str) -> str:
         return f"'{value}'"
     escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
     return f'"{escaped}"'
+
+
+def read_back(value: str) -> str:
+    """What read_env() gives for a key written as ``literal(value)``."""
+    return _pair(f"KEY={literal(value)}")[1]
+
+
+def control_character(value: str) -> Optional[str]:
+    """The kind of control character ``value`` holds, in words, or None. A tab is
+    not counted: compose and the host scripts keep it."""
+    for char in value:
+        if char != "\t" and unicodedata.category(char) == "Cc":
+            if char in "\r\n":
+                return "a line break"
+            return {"\0": "a NUL character", "\x1b": "an escape character"}.get(
+                char, f"a control character (U+{ord(char):04X})")
+    return None
+
+
+def escapes_control_character(value: str) -> bool:
+    """Whether compose reads a control character in ``literal(value)`` that is not
+    in ``value`` itself: a backslash escape between double quotes."""
+    if control_character(read_back(value)):
+        return True
+    # the escapes compose resolves and read_env() keeps as written
+    quoted = _QUOTED['"'].match(literal(value).lstrip(_GAP_CHARS))
+    return bool(quoted) and bool(_UNREAD_ESCAPES.intersection(re.findall(r"\\(.)", quoted[1], re.S)))
 
 
 def _key_pattern(key: str) -> "re.Pattern[str]":
@@ -547,13 +576,9 @@ def _same_content(copy: Path, path: Path) -> bool:
         return False
 
 
-def pending_copies(path: Path) -> List[PendingCopy]:
-    """env_file_pending in env-file.sh. A ``path.bak-write-*`` is there while
-    docker/.env is written (env_file_write, set_env_values) and stays when the
-    write failed or its process died: [] unless a copy differs from ``path``
-    (which may then be cut short or gone), else every copy, oldest first, the
-    equal ones too. Changes nothing. tests/test_env_pending.py holds the two to
-    the same answers."""
+def _pending(path: Path) -> List[Tuple[Path, Optional[os.stat_result], bool]]:
+    """(copy, its stat, whether it equals ``path``) of what pending_copies lists, in
+    that order."""
     found = []
     for place, copy in enumerate(_copies(path)):
         if not copy.is_file():
@@ -568,8 +593,30 @@ def pending_copies(path: Path) -> List[PendingCopy]:
         found.append((info.st_mtime_ns if info else 0, place, copy, info, same))
     if all(same for *_, same in found):
         return []               # none, or left over / restored by hand
-    return [_listed(path, copy, info, same)
+    return [(copy, info, same)
             for _, _, copy, info, same in sorted(found, key=lambda f: f[:2])]
+
+
+def pending_copies(path: Path) -> List[PendingCopy]:
+    """env_file_pending in env-file.sh. A ``path.bak-write-*`` is there while
+    docker/.env is written (env_file_write, set_env_values) and stays when the
+    write failed or its process died: [] unless a copy differs from ``path``
+    (which may then be cut short or gone), else every copy, oldest first, the
+    equal ones too. Changes nothing. tests/test_env_pending.py holds the two to
+    the same answers."""
+    return [_listed(path, *found) for found in _pending(path)]
+
+
+def pending_write_age(path: Path) -> Optional[float]:
+    """None while no write of ``path`` is unfinished (pending_copies), else the
+    seconds since its newest copy was written: a write that is still running made
+    its copy a moment ago."""
+    found = _pending(path)
+    if not found:
+        return None
+    now = time.time()
+    # abs: a time far ahead is no sign of a write running now either
+    return min((abs(now - info.st_mtime) for _, info, _ in found if info), default=math.inf)
 
 
 def _listed(path: Path, copy: Path, info: Optional[os.stat_result], same: bool) -> PendingCopy:

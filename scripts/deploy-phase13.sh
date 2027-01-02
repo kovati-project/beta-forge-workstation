@@ -109,7 +109,7 @@ echo ""
 
 # Wait for Authentik to initialize (the first start runs its database migrations)
 echo "Waiting for Authentik to initialize (up to ${AUTHENTIK_TIMEOUT}s)..."
-if wait_for_url http://localhost:9080/-/health/live/ "$AUTHENTIK_TIMEOUT" 5; then
+if wait_for_url http://localhost:9080/-/health/ready/ "$AUTHENTIK_TIMEOUT" 5; then
     echo "✓ Authentik ready"
 else
     echo "ERROR: Authentik is not answering on :9080 after ${AUTHENTIK_TIMEOUT}s — check: docker logs authentik"
@@ -132,6 +132,13 @@ if [ "$AUTH_DOWN" -eq 1 ]; then
     echo "ERROR: the Authentik stack is not fully running"
     exit 1
 fi
+echo ""
+
+# Tiles (#1149) and who may open which app (#1153). Not fatal, but without the rules the
+# Caddyfile below lets only authentik Admins open the apps.
+echo "Authentik tiles..."
+bash "$REPO_ROOT/scripts/authentik-tiles.sh" ||
+    phase_warning "⚠ Authentik tiles and access rules were not set: only authentik Admins can open the apps until this succeeds (rules from an earlier run stay) — run: bash scripts/authentik-tiles.sh"
 echo ""
 
 # Caddy forward auth config (Phase 01 — optional)
@@ -314,7 +321,8 @@ echo "   One proxy provider and one application cover every app: Caddy asks Auth
 echo "   before it passes a request on (forward auth). No OAuth2 provider per app."
 echo "   - Applications → Providers → Create → Proxy Provider, 'Forward auth (domain level)':"
 echo "     Authentication URL https://ai.local, cookie domain ai.local"
-echo "   - Applications → Applications → Create: any name, with that provider"
+echo "   - Applications → Applications → Create: any name, with that provider,"
+echo "     Launch URL blank://blank (the apps have tiles of their own)"
 echo "   - Applications → Outposts → authentik Embedded Outpost → Edit: select the application"
 echo "   Then docs/runbooks/authentik-https.md (login address) and"
 echo "   docs/runbooks/caddy-subpaths.md (names the clients need)."

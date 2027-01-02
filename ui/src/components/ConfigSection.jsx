@@ -1,21 +1,43 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { getConfig, updateConfig } from '../utils/settingsAPI';
 import { RefreshButton } from './RefreshButton';
 import { BusyButton } from './BusyButton';
 import { LiveStatus } from './LiveStatus';
 import { NoAnswerYet } from './NoAnswerYet';
+import { FieldProblem } from './FieldProblem';
 import { useRefreshable } from '../hooks/useRefreshable';
 import { Unavailable } from './Unavailable';
 import { useDeliveredFailure } from '../hooks/useDeliveredFailure';
 import { useDialogs } from '../hooks/useDialogs';
-import { busyText, noticeKind } from '../utils/apiErrors';
+import { busyText, isAdminOnly, noticeKind } from '../utils/apiErrors';
+import './StackedAlerts.css';
 import './ConfigSection.css';
 
 // Batch jobs (BATCH_SERVICES in loadout-manager/config.py): a stopped one is not
 // recreated, so that its log is kept.
 const TRAINING_JOBS = ['axolotl'];
 const trainingJobs = (affects) => affects.filter((s) => TRAINING_JOBS.includes(s)).join(', ');
+
+const MODE_SETTING = 'KOVATI_OS_MODE';
+// The settings that can turn sign-in on: which values do, as the API reads them
+// (loadout-manager/api/access.py), and what to say before saving one.
+const word = (value) => value.trim().toLowerCase();
+const SIGN_IN_SETTINGS = {
+  LOADOUT_REQUIRE_AUTH: {
+    turnsOn: (value) => ['1', 'true', 'yes', 'on'].includes(word(value)),
+    warning: 'This turns sign-in on. From then on, to use this page you must sign in through https://ai.local/loadout/, and anything else needs an API key. Opened any other way, this page stops working.',
+  },
+  [MODE_SETTING]: {
+    turnsOn: (value) => word(value) === 'appliance',
+    warning: 'Appliance mode requires sign-in. From then on, to use this page you must sign in through https://ai.local/loadout/, and anything else needs an API key. Opened any other way, this page stops working. Of these settings, only the mode can then be changed here, by an admin.',
+  },
+};
+
+// With these the API checks before saving: that an admin can still get in, or that
+// this page stays reachable.
+const CHECKED_SETTINGS = ['LOADOUT_ADMIN_GROUP', 'LOADOUT_TRUSTED_PROXIES',
+  'LOADOUT_ALLOWED_HOSTS', 'LOADOUT_ALLOWED_ORIGINS'];
 
 export function ConfigSection({ isAppliance }) {
   const [entries, setEntries] = useState([]);
@@ -26,9 +48,11 @@ export function ConfigSection({ isAppliance }) {
   const [draft, setDraft] = useState('');
   const [showValue, setShowValue] = useState(false);
   const [saving, setSaving] = useState(null);
-  const [error, setError] = useState(null);  // { text, mayBeSaved }
+  const [error, setError] = useState(null);  // { text, mayBeSaved, field? }
+  const problemId = useId();
   const [busy, setBusy] = useState(null);  // a save refused because a switch runs
   const [saved, setSaved] = useState(null);
+  const [note, setNote] = useState(null);  // { key, text }: saved, but not as typed
 
   // On mount, on Refresh and after a save; a late or superseded answer is
   // dropped (#287).
@@ -59,6 +83,7 @@ export function ConfigSection({ isAppliance }) {
     setEditing(entry.key);
     setDraft(entry.sensitive ? '' : entry.current_value);
     setShowValue(false);
+    setNote(null);
     dropRefusal();
   }
 
@@ -96,12 +121,21 @@ export function ConfigSection({ isAppliance }) {
         }))) {
       return;
     }
+    const signIn = SIGN_IN_SETTINGS[key];
+    if (signIn?.turnsOn(draft) && !signIn.turnsOn(entry.current_value)
+        && !(await confirm({ title: `Save ${key}?`, message: signIn.warning, confirmLabel: 'Save' }))) {
+      return;
+    }
     setSaving(key);
     setError(null);
     setBusy(null);
     try {
       // An entry without `affects` may recreate services: not limited (updateConfig).
-      await updateConfig(key, draft, { affects: entry.affects });
+      const result = await updateConfig(key, draft, { affects: entry.affects });
+      if (result?.note) {
+        setNote({ key, text: result.note });
+        notifyIfGone(result.note, { kind: 'warning' });
+      }
       setSaved(key);
       // Not the "Saved" of a row saved since.
       setTimeout(() => setSaved((k) => (k === key ? null : k)), 2000);
@@ -121,7 +155,9 @@ export function ConfigSection({ isAppliance }) {
         const text = saidSaved ? err.message
           : mayBeSaved ? `${key} may not have been saved: ${err.message}`
             : `Failed to save ${key}: ${err.message}`;
-        setError({ text, mayBeSaved });
+        // A refusal of one of these checks says what to do: shown at the field.
+        const atField = (signIn || CHECKED_SETTINGS.includes(key)) && !mayBeSaved;
+        setError({ text, mayBeSaved, field: atField ? key : undefined });
         notifyIfGone(text, { kind: saidSaved ? 'error' : noticeKind(err) });
       }
     } finally {
@@ -129,9 +165,19 @@ export function ConfigSection({ isAppliance }) {
     }
   }
 
-  if (isAppliance) {
+  const banner = error && !(error.field && error.field === editing && !loadError)
+    && <div role="alert" className="error-banner">{error.text}</div>;
+
+  // Appliance mode leaves one thing to change here, the mode itself, and only for
+  // an admin. The settings are read by admins only (the API answers others 403),
+  // so having the mode's entry is what tells the two apart. A read that failed
+  // for another reason says so below, with Refresh.
+  const shown = isAppliance ? entries.filter((e) => e.key === MODE_SETTING) : entries;
+  const unread = loadError && !isAdminOnly(loadError);
+  if (isAppliance && shown.length === 0 && !unread) {
     return (
       <div className="config-section appliance">
+        {banner}
         <p>Configuration managed by administrator. Contact your administrator to update settings.</p>
       </div>
     );
@@ -145,13 +191,14 @@ export function ConfigSection({ isAppliance }) {
     return (
       <div className="config-section">
         {refresh}
+        {banner}
         <Unavailable key={failed.key('config')} role={failed.role('config')} what="configuration" reason={loadError} />
       </div>
     );
   }
 
   // Group entries by category
-  const grouped = entries.reduce((acc, entry) => {
+  const grouped = shown.reduce((acc, entry) => {
     if (!acc[entry.category]) acc[entry.category] = [];
     acc[entry.category].push(entry);
     return acc;
@@ -160,32 +207,39 @@ export function ConfigSection({ isAppliance }) {
   return (
     <div className="config-section">
       {refresh}
-      {error && <div role="alert" className="error-banner">{error.text}</div>}
+      {banner}
       <LiveStatus className="warning-banner">{busy}</LiveStatus>
+      {isAppliance && (
+        <p className="config-managed">
+          Configuration managed by administrator. As an admin you can change the system mode here;
+          the other settings cannot be changed on this page in appliance mode.
+        </p>
+      )}
 
       {Object.entries(grouped).map(([category, items]) => (
         <div key={category} className="config-category">
           <h4 className="config-category-title">{category}</h4>
-          <table className="config-table">
-            <thead>
-              <tr>
-                <th>Key</th>
-                <th>Description</th>
-                <th>Value</th>
-                <th>Action</th>
+          <table className="config-table stacked-alerts" role="table">
+            <thead role="rowgroup">
+              <tr role="row">
+                <th role="columnheader">Key</th>
+                <th role="columnheader">Description</th>
+                <th role="columnheader">Value</th>
+                <th role="columnheader">Action</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody role="rowgroup">
               {items.map((entry) => {
                 const isEditing = editing === entry.key;
                 const isSaving = saving === entry.key;
                 const wasSaved = saved === entry.key;
+                const problem = isEditing && error?.field === entry.key ? error.text : null;
 
                 return (
-                  <tr key={entry.key} className={isEditing ? 'config-entry editing' : 'config-entry'}>
-                    <td className="config-key">{entry.key}</td>
-                    <td className="config-desc">{entry.description}</td>
-                    <td className="config-value">
+                  <tr key={entry.key} role="row" className={isEditing ? 'config-entry editing' : 'config-entry'}>
+                    <td role="cell" className="config-key stacked-title">{entry.key}</td>
+                    <td role="cell" className="config-desc">{entry.description}</td>
+                    <td role="cell" className="config-value">
                       {isEditing ? (
                         <div className="config-edit-row">
                           {entry.affects?.length > 0 && (
@@ -200,9 +254,15 @@ export function ConfigSection({ isAppliance }) {
                             <input
                               className="config-input"
                               aria-label={`New value for ${entry.key}`}
+                              aria-describedby={problem ? problemId : undefined}
+                              aria-invalid={problem ? true : undefined}
                               type={entry.sensitive && !showValue ? 'password' : 'text'}
                               value={draft}
-                              onChange={(e) => setDraft(e.target.value)}
+                              onChange={(e) => {
+                                setDraft(e.target.value);
+                                // A refusal at this field was about the value before.
+                                setError((err) => (err?.field === entry.key ? null : err));
+                              }}
                               placeholder={entry.sensitive ? 'Enter new value...' : 'Enter value...'}
                               autoFocus
                               onKeyDown={(e) => {
@@ -228,6 +288,7 @@ export function ConfigSection({ isAppliance }) {
                               </button>
                             )}
                           </div>
+                          <FieldProblem id={problemId} problem={problem} />
                           {draft.includes('$') && (
                             <div className="literal-notice">
                               A changed value is saved as typed: {'${NAME}'} in it is not filled in.
@@ -236,14 +297,19 @@ export function ConfigSection({ isAppliance }) {
                           )}
                         </div>
                       ) : (
-                        <span className={entry.value_set ? 'value-set' : 'value-unset'}>
-                          {entry.sensitive
-                            ? (entry.value_set ? '••••••' : 'not set')
-                            : (entry.current_value || 'not set')}
-                        </span>
+                        <>
+                          <span className={entry.value_set ? 'value-set' : 'value-unset'}>
+                            {entry.sensitive
+                              ? (entry.value_set ? '••••••' : 'not set')
+                              : (entry.current_value || 'not set')}
+                          </span>
+                          {note?.key === entry.key && (
+                            <LiveStatus className="literal-notice">{note.text}</LiveStatus>
+                          )}
+                        </>
                       )}
                     </td>
-                    <td className="config-actions">
+                    <td role="cell" className="config-actions">
                       {isEditing ? (
                         <>
                           <BusyButton

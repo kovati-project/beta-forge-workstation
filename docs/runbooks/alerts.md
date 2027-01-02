@@ -693,8 +693,9 @@ add `-H "Authorization: Bearer $LOADOUT_API_KEY"` to the `/schedule` call.
 
 **Causes and fix:**
 - `unknown profile '…'`: the loadout was renamed or deleted after the entry was
-  made. Delete the entry (`DELETE /schedule/<id>`) and add one for the loadout that
-  exists now.
+  made, or it is left out; `problems` on the entry in `GET /schedule` says which.
+  Repair the loadout, or delete the entry (`DELETE /schedule/<id>`) and add one for
+  the loadout that exists now.
 - `refused: …` (for example not enough free VRAM, an incompatible loadout, an
   invalid environment, or a switch, Stop, secret rotation or update in progress):
   the reason says which. Most often something else held the GPUs or the switch slot
@@ -721,6 +722,63 @@ second, which the Activity feed also reports
 ([missed runs](../security-api-access.md#a-missed-scheduled-switch-is-reported-not-run-late)).
 
 **Escalate:** if the same entry fails on consecutive runs for a reason you cannot fix.
+
+## ScheduleFileUnusable
+
+**Means:** for 5 minutes loadout-manager has not been able to use its schedule file
+(`/data/loadout-manager/schedule.json`), so **no scheduled switch runs**, not even
+the entries that are fine: with one of them missing, the wrong loadout could be left
+up. `GET /schedule` answers 503 and the file is not changed. The Activity feed says
+what is wrong (the newest line counts)
+([details](../security-api-access.md#a-schedule-file-that-cannot-be-used)).
+
+**Check:**
+```bash
+curl -s 'http://localhost:8800/api/activity?n=500' | jq -r '.events[].detail | select(startswith("the switch schedule file"))'
+ls -l /data/loadout-manager/schedule.json
+sudo jq . /data/loadout-manager/schedule.json
+docker logs --since 1h loadout-manager 2>&1 | grep 'schedule file' | tail -5
+```
+
+Keep the damaged file before you change it:
+```bash
+sudo cp -p /data/loadout-manager/schedule.json "/data/loadout-manager/schedule.json.damaged-$(date +%F-%H%M%S)"
+```
+
+**Causes and fix:**
+- `entry number N cannot be used`: the Nth entry (counted from 1) has no `id`,
+  `profile` or `time` as text, has `days` that is not a list, or holds a value the
+  app cannot send back. Correct or remove that entry.
+- `it is not a list of schedule entries`: the file is cut short, is not JSON, or
+  holds something else than a list. Repair it, or take it from a backup (below).
+- `it cannot be read`: the host or the permissions. `ls -l`, `dmesg`, free space.
+
+To take only this file from a backup, pick a run from before the damage:
+```bash
+sudo ls /data/backups
+RUN=YYYYmmdd-HHMMSS      # one of the names listed
+sudo tar xzOf /data/backups/$RUN/loadout-manager.tar.gz ./schedule.json > ~/schedule.json
+jq . ~/schedule.json     # look: are these the entries you expect?
+```
+If they are, copy it into place. The chain stops before the copy if the
+extraction left no entries, and `cp` onto the existing file keeps its owner and
+mode:
+```bash
+test -s ~/schedule.json && jq -e 'type == "array" and length > 0' ~/schedule.json \
+  && sudo cp ~/schedule.json /data/loadout-manager/schedule.json && rm ~/schedule.json
+```
+The entries are as they were at that run: remove any that you have deleted since.
+If the Activity feed already said that the file is empty or can be used again, and
+the entries are wrong, run `docker restart loadout-manager` after copying (not while `/status`
+shows a switch running): a file it has read is not read again.
+
+The file is read again about every 30 seconds, so a repaired one needs no restart:
+the Activity feed then says it can be used again, and the alert resolves. To start
+over without the entries, move the file away and add them again. A switch that came
+due meanwhile is not run late: start the loadout by hand if it should be running
+([Before you stop or re-activate a loadout](#before-you-stop-or-re-activate-a-loadout)).
+
+**Escalate:** if the file reads fine by hand and the alert stays.
 
 ## SwitchInterrupted
 

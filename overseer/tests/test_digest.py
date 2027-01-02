@@ -1,5 +1,4 @@
 import json
-import time
 
 import pytest
 
@@ -8,6 +7,11 @@ from overseer.digest import (COMMAND_CHARS, MAX_SCANNED_CHARS, Signals, redact, 
                              scan)
 
 from conftest import ev, state
+from linear_time import SHRINK, assert_linear
+
+# The time tests compare growth (linear_time.py). A call that takes less than this is not
+# measured further, so it is no limit: on a slower machine the growth decides.
+QUICK = 1.0
 
 
 def test_signals_from_a_real_openhands_run(fizzbuzz_events):
@@ -179,17 +183,18 @@ def test_the_length_of_a_command_is_counted_as_the_log_shows_it():
     assert all(line.startswith(("[#1 ", "    ")) for line in log.text.splitlines())
 
 
-@pytest.mark.parametrize("events", [
-    commands(5000, "o" * 200, "t" * 100),
-    commands(20, "o" * 200_000),
-    [ev(i, "run", args={"command": "x\n" * 20_000}) for i in range(50)],
+# What grows: the number of events, the length of each output, the length of each command
+@pytest.mark.parametrize("events_of", [
+    lambda shrink: commands(2000 // shrink, "o" * 200, "t" * 100),
+    lambda shrink: commands(5, "o" * (200_000 // shrink)),
+    lambda shrink: [ev(i, "run", args={"command": "x\n" * (20_000 // shrink)}) for i in range(20)],
 ], ids=["many-events", "huge-outputs", "huge-commands"])
-def test_time_is_linear_for_much_activity(events):
-    started = time.process_time()
-    for budget in (24000, 10**9):
-        render(events, budget)
-    scan(events)
-    assert time.process_time() - started < 10
+def test_time_is_linear_for_much_activity(events_of):
+    full, short = events_of(1), events_of(SHRINK)
+    for name, run in (("render", lambda events: render(events, 24000)),
+                      ("render all", lambda events: render(events, 10**9)), ("scan", scan)):
+        # copies: an event keeps what was worked out about its command
+        assert_linear(lambda events, run=run: run([dict(e) for e in events]), full, short, f"{name}:", quick=QUICK)
 
 
 def test_state_changes_update_the_agent_state():
@@ -320,10 +325,8 @@ LONG_TEXT = [
     ("sh -c '", "PASSWORD=a|b "), ("", "curl -u 'a:b;c' "), ("curl", " -u 'a:b;c'"), ("", "a://u:p;w@h "),
     ("Cookie: ", "a='b'; "), ("", "' PASSWORD='a;b' "), ("", "-c ' PASSWORD='a;b'\n")], ids=repr)
 def test_time_is_linear_for_a_command_with_much_to_mask(head, unit):
-    events = [ev(1, "run", args={"command": head + unit * (400_000 // len(unit))})]
-    started = time.process_time()
-    scan(events)
-    assert time.process_time() - started < 5
+    full, short = (head + unit * (length // len(unit)) for length in (400_000, 400_000 // SHRINK))
+    assert_linear(lambda cmd: scan([ev(1, "run", args={"command": cmd})]), full, short, quick=QUICK)
 
 
 def test_a_command_is_masked_once_however_often_it_is_looked_at(monkeypatch):
@@ -369,14 +372,10 @@ def test_a_tool_call_cut_to_fit_a_review_is_flagged_and_its_values_are_masked():
 
 @pytest.mark.parametrize("head,unit", LONG_TEXT, ids=repr)
 def test_time_is_linear_for_long_text(head, unit):
-    """Both run on the event loop. Each takes well under a second; the limit is loose
-    enough for a loaded CI runner."""
-    command = head + unit * ((MAX_SCANNED_CHARS - len(head)) // len(unit))
-    output = head + unit * (400_000 // len(unit))
-    for run, text in ((risk_labels, command), (redact, output)):
-        started = time.process_time()
-        run(text)
-        assert time.process_time() - started < 5, run.__name__
+    """Both run on the event loop."""
+    for run, length in ((risk_labels, MAX_SCANNED_CHARS - len(head)), (redact, 400_000)):
+        full, short = (head + unit * (n // len(unit)) for n in (length, length // SHRINK))
+        assert_linear(run, full, short, f"{run.__name__}:", quick=QUICK)
 
 
 def test_further_lines_of_agent_text_are_marked():

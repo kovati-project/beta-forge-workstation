@@ -75,8 +75,16 @@ case "$1" in
   ps) for n in ${STUB_PS:-}; do echo "$n"; done ;;
   version) echo "${STUB_DOCKER_VERSION-29.10.2}" ;;
   inspect)
-    # only the state is answered; no labels, so remove_orphan finds nothing
+    # only the state is answered; no labels, so remove_orphan finds nothing, except for
+    # STUB_LEFTOVER (stopped) and STUB_LEFTOVER_RUNNING: containers of another project
     n=${!#}
+    if [[ "$n" == "${STUB_LEFTOVER:-}" || "$n" == "${STUB_LEFTOVER_RUNNING:-}" ]] &&
+       [[ "$*" != *State.Status* && "$*" != *State.Restarting* ]]; then
+      [[ "$*" != *compose.project* ]] || echo elsewhere
+      [[ "$*" != *'{{.State.Running}}'* ]] || { [[ "$n" == "${STUB_LEFTOVER:-}" ]] && echo false || echo true; }
+      exit 0
+    fi
+    [[ "$*" != *'{{.State.Status}} {{if .State.Health}}'* ]] || { echo "running healthy"; exit 0; }
     [[ "$*" == *State.Running* && " ${STUB_PS:-} " == *" $n "* ]] || exit 1
     [[ "$*" == *State.Restarting* ]] || { echo true; exit 0; }
     looks=$(grep -c "^docker inspect .*State.Restarting.* $n\$" "$LOG")
@@ -141,11 +149,13 @@ chmod +x "$STUB"/*
 export LOG
 unset DISABLED_SERVICES JUPYTER_TOKEN
 
+: > "$WORK/Caddyfile"       # the deployed one: never the host's
 run() { # run <script> [VAR=value ...]: sets OUT and RC
     local script=$1
     shift
     : > "$LOG"
     OUT=$(cd "$REPO" && env PATH="$STUB:$PATH" SSHD_CONFIG="$WORK/sshd_config" PHASE07_TIMEOUT=12 \
+          CADDYFILE="$WORK/Caddyfile" \
           PHASE08_TIMEOUT=4 "$@" timeout 60 bash "scripts/$script" 2>&1 </dev/null)
     RC=$?
     OUT=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$OUT")    # the validate scripts colour their marks
@@ -165,6 +175,11 @@ check "deploy: ...starts mcp-code-exec"                     log_has 'up -d --bui
 check "deploy: ...and lists it in the summary"              says 'MCP code-exec    → mcp-code-exec:3102/mcp'
 run deploy-phase08.sh STUB_PS="n8n mcp-filesystem"
 check "deploy: nothing opted out: a missing server fails"   rc_is 1
+# every server is up, so only the refusal can fail the run
+run deploy-phase08.sh STUB_PS="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay" STUB_LEFTOVER=n8n STUB_LEFTOVER_RUNNING=mcp-relay
+check "deploy: a running container of another project: fails"  rc_is 1
+check "deploy: ...it is named"                               says 'REFUSING to remove running container mcp-relay'
+check "deploy: ...and nothing is removed, n8n before it neither" log_lacks '^docker rm'
 # a crash loop: `docker ps` lists a container that is restarting
 MCP_ALL="n8n mcp-filesystem mcp-fetch mcp-browser mcp-egress mcp-relay"
 pauses() { [[ "$(grep -c '^sleep ' "$LOG")" -eq "$1" ]]; }
@@ -274,7 +289,7 @@ ssh_rule "an interface deny after the allow"       allowed 22 'ufw allow 22/tcp\
 
 # what setup-ufw.sh itself writes must pass: the commands of its dry run
 mkdir -p "$WORK/ufwbin" "$WORK/ufw-etc"
-for c in ufw ss sudo; do printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/ufwbin/$c"; done
+for c in ufw ss sudo ip systemctl; do printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/ufwbin/$c"; done
 chmod +x "$WORK/ufwbin"/*
 setup_ufw_rules_pass() { # setup_ufw_rules_pass <port> <setup-ufw.sh args...>
     local port=$1 rules
@@ -462,6 +477,9 @@ case "$1" in
   image) echo sha:new ;;
   inspect)
     case "$*" in
+      # remove_orphan: the containers there are belong to the project of their phase
+      *compose.project*)
+        case "$last" in authentik*) echo ai-auth-stack ;; *) echo ai-storage ;; esac ;;
       "inspect --type container "*) in_list "${STUB_HAVE:-}" "$last" || exit 1 ;;
       *State.Health*)
         health=healthy restarting=false

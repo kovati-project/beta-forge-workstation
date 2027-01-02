@@ -46,7 +46,11 @@ export function Sidebar({ id, drawerOpen = false, onClose }) {
   // gpuTelemetry is null until the first /status answer: nothing is known yet.
   const waiting = gpuCount === 0 && !state.gpuTelemetry;
   let gpuSummary = waiting ? 'Checking GPUs…' : 'GPUs unavailable';
-  if (gpuCount > 0) gpuSummary = `${gpuCount} GPU${gpuCount === 1 ? '' : 's'} · ${totalVram} GiB`;
+  const unread = state.gpuTelemetry?.unreadable?.length || 0;
+  if (gpuCount > 0) {
+    const all = gpuCount + unread;
+    gpuSummary = `${unread ? `${gpuCount} of ` : ''}${all} GPU${all === 1 ? '' : 's'} · ${totalVram} GiB`;
+  }
   let footerDot = waiting ? 'gray' : 'green';
   if (state.statusError) footerDot = 'red';
   const isAppliance = state.systemMode === 'appliance';

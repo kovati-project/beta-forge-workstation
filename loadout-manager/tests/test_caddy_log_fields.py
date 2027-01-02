@@ -141,7 +141,7 @@ def _send(handler, status, headers=(), body=b""):
 def _authentik(handler):
     """Signed out: a redirect to the login that carries a state and the URL asked for."""
     if "session=ok" in (handler.headers.get("Cookie") or ""):
-        _send(handler, 200)
+        _send(handler, 200, [("X-Authentik-Groups", "authentik Admins")])
     else:
         asked = "{}://{}{}".format(handler.headers.get("X-Forwarded-Proto"), handler.headers.get("X-Forwarded-Host"),
                                    handler.headers.get("X-Forwarded-Uri"))

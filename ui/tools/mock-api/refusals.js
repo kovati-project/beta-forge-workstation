@@ -182,8 +182,9 @@ export function refuseActivation(name, { switching }) {
 export const refuseStopAll = ({ switching }) => (switching ? busy(SWITCH_BUSY.replace('already ', '')) : null);
 
 // POST /loadouts, PUT and DELETE /loadouts/{name}: built-ins are read-only (403),
-// the active one or any during a switch is not changed (409), an unknown one is 404.
-export function refuseLoadoutWrite(op, name, { switching, active }) {
+// the active one or any during a switch is not changed (409), an unknown one is 404,
+// an update with the `version` of an older entry is refused (409, code "changed").
+export function refuseLoadoutWrite(op, name, { switching, active }, version) {
   const custom = Object.hasOwn(d.PROFILES, name) && d.PROFILES[name].custom;
   if (Object.hasOwn(loadoutServices(), name) && !custom) {
     return error(403, `'${name}' is a built-in loadout (profiles.yaml) and is read-only; `
@@ -194,6 +195,9 @@ export function refuseLoadoutWrite(op, name, { switching, active }) {
   }
   if (op === 'create' && custom) return error(409, `A loadout named '${name}' already exists`);
   if (op !== 'create' && !custom) return error(404, `No custom loadout '${name}'`);
+  if (op === 'update' && version != null && version !== d.PROFILES[name].version) {
+    return error(409, `'${name}' has been changed since it was opened, so nothing was saved`, { code: 'changed' });
+  }
   return null;
 }
 
@@ -359,9 +363,18 @@ export function refuseTranscribe({ active, switching }) {
   return error(409, `Whisper unavailable: ${where}; switch to one that includes it: ${owners.join(', ')}`);
 }
 
-// POST /api/voice/synthesize
-export const refuseSynthesize = (body) => (String(body?.text ?? '').trim()
-  ? null : error(400, 'text must not be empty'));
+// POST /api/voice/synthesize. The limit is api/limits.py MAX_SPEECH_CHARS, what
+// the piper-openai adapter takes; it counts characters as Python does.
+const MAX_SPEECH_CHARS = 4096;
+export function refuseSynthesize(body) {
+  const text = String(body?.text ?? '');
+  if (!text.trim()) return error(400, 'text must not be empty');
+  const length = [...text].length;
+  if (length > MAX_SPEECH_CHARS) {
+    return error(422, `text is too long to speak: ${length} characters, the limit is ${MAX_SPEECH_CHARS}`);
+  }
+  return null;
+}
 
 // ── models, storage, vectors (api/models.py, api/storage.py, api/vectors.py) ─
 

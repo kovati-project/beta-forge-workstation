@@ -1,15 +1,21 @@
 """Storage and data management API endpoints."""
 
 import asyncio
+import contextlib
 import heapq
 import io
 import logging
+import math
 import os
 import shutil
+import socket
+import threading
+import time
+from concurrent.futures import Executor, ThreadPoolExecutor
 from stat import S_ISREG
 from datetime import datetime, timezone
-from typing import Annotated, Dict, Iterator, List, Optional, Tuple
-from fastapi import APIRouter, HTTPException, Query
+from typing import Annotated, Callable, Dict, Iterator, List, Optional, Tuple
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pathlib import Path
 
 try:
@@ -18,10 +24,12 @@ except ImportError:
     from ..config import DATA_DIR, MINIO_ENDPOINT, POSTGRES_HOST, QDRANT_URL
 from . import limits
 from .activity import log_event
+from .caller_left import CallerLeft, unless_gone
 from .env_number import env_number
 from .envfile import EnvUnreadableError, read_env
 from .log_limit import warn_env_unreadable
 from . import services as services_api
+from .upstream import SSL_CONTEXT
 
 logger = logging.getLogger(__name__)
 
@@ -80,10 +88,97 @@ _MINIO_READ_TIMEOUT = 30.0
 # for disks that have to spin up. A bucket's detail starts with the object listing when
 # the client knows the region already, and then waits the full 30 s.
 _MINIO_FIRST_TIMEOUT = 10.0
+# One whole request, answer included: the two read limits above start again with every
+# byte, so on their own they never end an answer that drips in.
+_MINIO_PAGE_TIMEOUT = 40.0
+
+# Seconds. What GET /storage/summary gives each backend in total; what was read by then is
+# shown and the rest is marked as not read. The backends are read side by side, so the
+# summary ends with the slowest one, well inside the 300 s the page waits (SCAN_TIMEOUT_MS
+# in the UI). MinIO gets the most: a healthy one with many objects takes long to list.
+_MINIO_SUMMARY_TIMEOUT = 120.0
+_QDRANT_SUMMARY_TIMEOUT = 60.0
+_POSTGRES_SUMMARY_TIMEOUT = 30.0
+# How long past its limit a MinIO or Postgres read is waited for before the summary goes
+# on without it: for what no socket limit covers.
+_SUMMARY_GRACE = 5.0
+
+# How many collections' info the summary asks Qdrant for at once, and the time one of its
+# requests may take as a whole (the client's 3 s start again with every byte).
+_QDRANT_AT_ONCE = 8
+_QDRANT_REQUEST_TIMEOUT = 10.0
+
+
+class _Stop:
+    """When a blocking read of the summary is to give up: its time is over, or nobody is
+    waiting for it any more."""
+
+    def __init__(self, seconds: float):
+        self.deadline = time.monotonic() + seconds
+        self.abandoned = threading.Event()
+
+    def left(self) -> float:
+        return 0.0 if self.abandoned.is_set() else self.deadline - time.monotonic()
+
+
+_this_thread = threading.local()
+
+
+def _time_left() -> float:
+    """Seconds the summary's read on this thread has left; infinite outside the summary."""
+    stop = getattr(_this_thread, "stop", None)
+    return math.inf if stop is None else stop.left()
+
+
+@contextlib.contextmanager
+def _shut_down_after(connection, seconds: float) -> Iterator[threading.Event]:
+    """Shuts down ``connection``'s socket (``fileno()``) after ``seconds``, so that the
+    thread waiting on it gets an end of stream. The event is set when that happened."""
+    late = threading.Event()
+    try:
+        sock = socket.socket(fileno=os.dup(connection.fileno()))
+    except (AttributeError, OSError):       # no socket to watch
+        yield late
+        return
+
+    def cut():
+        late.set()
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+
+    timer = threading.Timer(seconds, cut)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield late
+    finally:
+        timer.cancel()
+        timer.join()
+        sock.close()
 
 
 def _minio_http():
+    class Connection(urllib3.connection.HTTPConnection):
+        def getresponse(self):
+            # Reads the body too, for every request made here (preload_content).
+            with _shut_down_after(self.sock, min(_MINIO_PAGE_TIMEOUT, _time_left())) as late:
+                try:
+                    response = super().getresponse()
+                except Exception:
+                    if not late.is_set():
+                        raise
+            if late.is_set():       # also an answer that the cut merely ended
+                raise TimeoutError("MinIO's answer took too long")
+            return response
+
+    class ConnectionPool(urllib3.HTTPConnectionPool):
+        ConnectionCls = Connection
+
     class Pool(urllib3.PoolManager):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            self.pool_classes_by_scheme = {**self.pool_classes_by_scheme, "http": ConnectionPool}
+
         def urlopen(self, method, url, redirect=True, **kw):
             asked = urllib3.util.parse_url(url)
             if method == "GET" and (asked.path in (None, "", "/") or asked.query == "location="):
@@ -180,9 +275,16 @@ class _SourceDown(Exception):
 # Per-item errors in listings: fixed text, the cause goes to the log.
 _DIR_SIZE_ERROR = "Cannot read the whole directory; the size is incomplete"
 _BUCKET_ERROR = "Cannot list the bucket's objects"
+_BUCKET_PARTLY = "Cannot list all of the bucket's objects; the counts are incomplete"
 _BUCKET_TIMED_OUT = "MinIO did not answer in time; the bucket's objects are not all listed"
 _BUCKET_NOT_ASKED = "Not listed: MinIO had stopped answering"
+_BUCKET_OUT_OF_TIME = "The time limit for MinIO was reached; the bucket's objects are not all listed"
+_BUCKET_NO_TIME = "Not listed: the time limit for MinIO was reached"
 _QDRANT_INFO_ERROR = "Cannot read the collection's info"
+_QDRANT_NOT_ASKED = "Not read: Qdrant had stopped answering"
+_QDRANT_NO_TIME = "Not read: the time limit for Qdrant was reached"
+_MINIO_LATE = "MinIO did not answer in time"
+_POSTGRES_LATE = "Postgres did not answer in time"
 
 # What GET /storage/detail sends of a bucket: a whole large one freezes the tab.
 MINIO_DETAIL_MAX_ITEMS = 500
@@ -201,6 +303,8 @@ def _dir_size(path: Path) -> Tuple[int, Optional[str]]:
     total = 0
     linked = set()      # files with more than one hard link, already counted
     for dirpath, _dirs, files in os.walk(path, onerror=failures.append):
+        if _time_left() <= 0:       # nobody is waiting for this summary any more
+            return total, _DIR_SIZE_ERROR
         for f in files:
             fp = os.path.join(dirpath, f)
             try:
@@ -306,22 +410,25 @@ def _bucket_usage(minio_client, name: str) -> Tuple[int, int, Optional[str]]:
         for obj in minio_client.list_objects(name, recursive=True):
             size += obj.size or 0
             count += 1
+            if _time_left() <= 0:       # before the next page is asked for
+                return size, count, _BUCKET_OUT_OF_TIME
     except _MINIO_SLOW:
         logger.exception("MinIO did not answer listing the objects of bucket %s", name)
-        return size, count, _BUCKET_TIMED_OUT
+        return size, count, _BUCKET_OUT_OF_TIME if _time_left() <= 0 else _BUCKET_TIMED_OUT
     except Exception:
         logger.exception("MinIO error listing the objects of bucket %s", name)
-        return size, count, _BUCKET_ERROR
+        return size, count, _BUCKET_PARTLY if count else _BUCKET_ERROR
     return size, count, None
 
 
 def _usage_of_each(minio_client, buckets) -> Iterator[tuple]:
     """(bucket, size, object count, error) for each. After one that timed out the
-    rest are not asked: a hung MinIO would hold the request that long for each."""
+    rest are not asked: a hung MinIO would hold the request that long for each. Nor
+    are they once the summary's time for MinIO is over."""
     hung = False
     for bucket in buckets:
-        if hung:
-            yield bucket, 0, 0, _BUCKET_NOT_ASKED
+        if hung or _time_left() <= 0:
+            yield bucket, 0, 0, _BUCKET_NOT_ASKED if hung else _BUCKET_NO_TIME
             continue
         size, count, error = _bucket_usage(minio_client, bucket.name)
         hung = error == _BUCKET_TIMED_OUT
@@ -346,11 +453,12 @@ def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
         raise _SourceDown("MinIO unavailable")
     result = []
     for bucket, size, count, error in _usage_of_each(minio_client, _list_buckets(minio_client)):
+        unread = bool(error) and not count      # unknown, which is not 0
         row = {
             "name": bucket.name,
-            "object_count": count,
-            "size_bytes": size,
-            "size_human": _fmt(size),
+            "object_count": None if unread else count,
+            "size_bytes": None if unread else size,
+            "size_human": "—" if unread else _fmt(size),
             "created": bucket.creation_date.isoformat() if bucket.creation_date else None,
             "mountpoint": _mountpoint_for(str(DATA_DIR), partitions),
         }
@@ -360,27 +468,69 @@ def _get_minio_collections(partitions: List[Dict]) -> List[Dict]:
     return result
 
 
+async def _qdrant_get(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    async with asyncio.timeout(_QDRANT_REQUEST_TIMEOUT):
+        return await client.get(url)
+
+
+async def _qdrant_infos(names: List[str], until: float) -> Tuple[List[Optional[tuple]], str]:
+    """(points, vectors config, error) of each of ``names``, in their order, a few asked
+    at once. Once Qdrant has stopped answering, or at ``until`` (the loop's time), the
+    rest are not asked: None, with the returned text as the reason."""
+    infos: List[Optional[tuple]] = [None] * len(names)
+    queue = iter(enumerate(names))
+    unanswered = 0      # requests in a row that got no answer
+    stopped = False
+
+    async def ask():
+        nonlocal unanswered, stopped
+        # A client each: requests at once through one client's pool cost more than one
+        # after another.
+        async with httpx.AsyncClient(timeout=3.0, verify=SSL_CONTEXT) as client:
+            for i, name in queue:
+                try:
+                    resp = await _qdrant_get(
+                        client, f"{QDRANT_URL}/collections/{quote(name, safe='')}")
+                    unanswered = 0
+                    resp.raise_for_status()
+                    info = result_of(resp, dict)
+                    infos[i] = (point_count(info), collection_params(info).get("vectors"), None)
+                except Exception as e:
+                    # One collection: a row with an error, not a failed listing.
+                    logger.exception("Qdrant error reading collection %s", name)
+                    infos[i] = (None, None, _QDRANT_INFO_ERROR)
+                    if isinstance(e, (httpx.TransportError, TimeoutError)):     # no answer
+                        unanswered += 1
+                        # Two rounds' worth with no answer between: Qdrant has stopped
+                        # answering. A few slow or refused ones are only rows with an error.
+                        if unanswered >= 2 * _QDRANT_AT_ONCE:
+                            stopped = True
+                if stopped:
+                    return
+
+    reason = _QDRANT_NOT_ASKED
+    try:
+        async with asyncio.timeout_at(until):
+            await asyncio.gather(*(ask() for _ in range(min(_QDRANT_AT_ONCE, len(names)))))
+    except TimeoutError:
+        reason = _QDRANT_NO_TIME
+    skipped = infos.count(None)
+    if skipped:
+        logger.warning("%d of %d Qdrant collections: %s", skipped, len(names), reason)
+    return infos, reason
+
+
 async def _get_qdrant_collections(partitions: List[Dict]) -> List[Dict]:
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
-            resp = await client.get(f"{QDRANT_URL}/collections")
+            until = asyncio.get_running_loop().time() + _QDRANT_SUMMARY_TIMEOUT
+            resp = await _qdrant_get(client, f"{QDRANT_URL}/collections")
             resp.raise_for_status()
+            names = collection_names(resp)
+            infos, reason = await _qdrant_infos(names, until)
             result = []
-            for name in collection_names(resp):
-                points = None
-                vectors_config = None
-                error = None
-                try:
-                    info_resp = await client.get(
-                        f"{QDRANT_URL}/collections/{quote(name, safe='')}")
-                    info_resp.raise_for_status()
-                    info = result_of(info_resp, dict)
-                    points = point_count(info)
-                    vectors_config = collection_params(info).get("vectors")
-                except Exception:
-                    # One collection: a row with an error, not a failed listing.
-                    logger.exception("Qdrant error reading collection %s", name)
-                    error = _QDRANT_INFO_ERROR
+            for name, info in zip(names, infos):
+                points, vectors_config, error = info or (None, None, reason)
                 row = {
                     "name": name,
                     "points_count": points,
@@ -413,6 +563,7 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
         logger.warning("psycopg2 not installed: no Postgres databases to list")
         raise _SourceDown("psycopg2 not installed")
     password = _credential("POSTGRES_PASSWORD", "POSTGRES_ADMIN_PASSWORD")
+    late = threading.Event()
     try:
         conn = psycopg2.connect(
             host=POSTGRES_HOST,
@@ -423,13 +574,15 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
             connect_timeout=2,
         )
         try:
-            cur = conn.cursor()
-            cur.execute(
-                "SELECT datname, pg_database_size(datname) FROM pg_database "
-                "WHERE datistemplate = false ORDER BY datname"
-            )
-            rows = cur.fetchall()
-            cur.close()
+            # libpq has no limit of its own on the wait for a query's answer.
+            with _shut_down_after(conn, min(_POSTGRES_SUMMARY_TIMEOUT, _time_left())) as late:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT datname, pg_database_size(datname) FROM pg_database "
+                    "WHERE datistemplate = false ORDER BY datname"
+                )
+                rows = cur.fetchall()
+                cur.close()
         finally:
             conn.close()
         mp = _mountpoint_for(str(DATA_DIR), partitions)
@@ -444,10 +597,10 @@ def _get_postgres_collections(partitions: List[Dict]) -> List[Dict]:
         ]
     except _POSTGRES_DOWN:
         logger.exception("Postgres unreachable listing databases")
-        raise _SourceDown("Postgres unavailable")
+        raise _SourceDown(_POSTGRES_LATE if late.is_set() else "Postgres unavailable")
     except Exception:
         logger.exception("Postgres error listing databases")
-        raise _SourceDown("Postgres request failed")
+        raise _SourceDown(_POSTGRES_LATE if late.is_set() else "Postgres request failed")
 
 
 def _get_filesystem_collections(partitions: List[Dict]) -> List[Dict]:
@@ -544,9 +697,41 @@ def _entries(directory: Path) -> Iterator[Tuple[Path, bool]]:
         yield entry, not entry.is_symlink() or (entry.exists() and _is_readable(entry.resolve()))
 
 
-@router.get("/storage/summary")
-async def get_storage_summary() -> Dict:
-    """Get full storage summary: partitions + all collections."""
+# One thread each for the summary's reads of MinIO and Postgres. A read nobody waits for
+# ends within one request's time limit and the next queues behind it, so a service that
+# hangs holds one thread and one connection however often the page is reloaded.
+_minio_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="summary-minio")
+_postgres_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="summary-postgres")
+
+
+def _under(stop: _Stop, collect: Callable, partitions: List[Dict]) -> List[Dict]:
+    _this_thread.stop = stop
+    try:
+        return collect(partitions)
+    finally:
+        _this_thread.stop = None
+
+
+async def _in_thread(executor: Optional[Executor], collect: Callable, partitions: List[Dict],
+                     seconds: float = math.inf, late: str = "") -> List[Dict]:
+    """``collect(partitions)`` on a worker thread with ``seconds`` to read in. A thread
+    cannot be cancelled: it is told to stop when this is."""
+    stop = _Stop(seconds)
+    job = asyncio.get_running_loop().run_in_executor(executor, _under, stop, collect, partitions)
+    try:
+        done, _ = await asyncio.wait(
+            (job,), timeout=None if seconds == math.inf else seconds + _SUMMARY_GRACE)
+        if not done:
+            logger.error("Storage summary: %s", late)
+            raise _SourceDown(late)
+        return job.result()
+    finally:
+        stop.abandoned.set()
+        job.cancel()        # one still queued is never run
+
+
+async def _read_summary() -> Dict:
+    """One reading of GET /storage/summary."""
     # MinIO walks every object, Postgres connects, the filesystem part walks
     # all of /data: worker threads, run alongside the (async) Qdrant query (#274).
     #
@@ -558,10 +743,12 @@ async def get_storage_summary() -> Dict:
     partitions = await asyncio.to_thread(_get_partitions, errors)
     sources = ("minio", "qdrant", "postgres", "filesystem")
     results = await asyncio.gather(
-        asyncio.to_thread(_get_minio_collections, partitions),
+        _in_thread(_minio_thread, _get_minio_collections, partitions,
+                   _MINIO_SUMMARY_TIMEOUT, _MINIO_LATE),
         _get_qdrant_collections(partitions),
-        asyncio.to_thread(_get_postgres_collections, partitions),
-        asyncio.to_thread(_get_filesystem_collections, partitions),
+        _in_thread(_postgres_thread, _get_postgres_collections, partitions,
+                   _POSTGRES_SUMMARY_TIMEOUT, _POSTGRES_LATE),
+        _in_thread(None, _get_filesystem_collections, partitions),
         return_exceptions=True,
     )
     collections: Dict[str, List[Dict]] = {}
@@ -583,6 +770,50 @@ async def get_storage_summary() -> Dict:
     if errors:
         summary["errors"] = errors
     return summary
+
+
+class _Reading:
+    """The summary being read, and how many callers are waiting for it."""
+
+    def __init__(self):
+        self.task = asyncio.create_task(_read_summary())
+        self.waiting = 0
+
+
+_reading: Optional[_Reading] = None
+
+
+async def _shared_summary() -> Dict:
+    """Callers that arrive while a summary is being read wait for that one, so reloads do
+    not add up. It is stopped when the last of them has gone."""
+    global _reading
+    reading = _reading
+    # one of another event loop (tests) cannot be awaited here; one with no caller left
+    # is being stopped
+    if (reading is None or reading.task.done() or not reading.waiting
+            or reading.task.get_loop() is not asyncio.get_running_loop()):
+        reading = _reading = _Reading()
+    reading.waiting += 1
+    try:
+        return await asyncio.shield(reading.task)
+    finally:
+        reading.waiting -= 1
+        if not reading.waiting:
+            reading.task.cancel()       # does nothing to one that has ended
+
+
+@router.get("/storage/summary")
+async def get_storage_summary(request: Request) -> Dict:
+    """Get full storage summary: partitions + all collections.
+
+    A backend that does not answer within its time limit does not hold up the others:
+    a row that was not read has an ``error`` and no numbers, and a backend of which
+    nothing could be read is named in ``errors``."""
+    try:
+        return await unless_gone(request, _shared_summary())
+    except CallerLeft:
+        logger.info("storage summary: the caller left, reading stopped")
+        return Response(status_code=499)
 
 
 def _detail_blocking(type: str, name: str, hardware: Dict) -> Dict:

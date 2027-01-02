@@ -19,6 +19,7 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+import yaml
 
 from test_api_access import CADDY_IP, LAN_IP, _client, _make_key, access, enforce  # noqa: F401
 
@@ -202,6 +203,15 @@ def test_series_with_unexpected_labels_are_ignored_and_bounded(prom):
     assert list(temp)[:4] == ["0", "1", "2", "3"]                     # numeric order
 
 
+def test_series_beyond_the_limit_are_named(prom):
+    prom.gpus = ["0", "1", "2", "3", "4", "10"]
+    metrics = prom.client.get("/api/metrics/gpu/history").json()["metrics"]
+    assert {tuple(m["not_shown"]) for m in metrics.values()} == {("4", "10")}
+    prom.gpus = ["0", "1", "2", "3"]
+    metrics = prom.client.get("/api/metrics/gpu/history").json()["metrics"]
+    assert all(m["not_shown"] == [] for m in metrics.values())
+
+
 def test_gpu_label_with_a_trailing_newline_is_not_an_index():
     # MAX_SERIES would hide an extra series in a response, so check the label filter.
     from api import metrics_history as history_mod
@@ -217,7 +227,7 @@ def test_queries_aggregate_away_labels_that_change_when_dcgm_is_recreated(prom):
     for _, q in prom.requests:
         query = q["query"]
         assert "by (gpu)" in query or "by (mountpoint)" in query or query.startswith(
-            ("100 * max(", "100 * (1 - avg(")), query
+            ("100 * max(", "100 * (1 - sum(")), query
 
 
 def test_two_series_for_one_gpu_are_joined_not_dropped(prom):
@@ -246,6 +256,58 @@ def test_partial_data_is_available_with_empty_series_for_the_gap(prom):
     assert len(body["metrics"]["power"]["series"]) == 4
 
 
+def _fail_only(prom, needle, how):
+    """`how(request)` answers the queries that contain `needle`."""
+    real = prom.handler
+
+    async def handler(request):
+        if needle in str(request.url):
+            answer = how(request)
+            return await answer if hasattr(answer, "__await__") else answer
+        return real(request)
+    prom.handler = handler
+
+
+def _raise(error):
+    raise error
+
+
+async def _hang(_request):
+    import asyncio
+    await asyncio.sleep(5)
+
+
+@pytest.mark.parametrize("how,reason", [
+    (lambda r: httpx.Response(422, json={"status": "error", "errorType": "execution"}),
+     "Prometheus query failed (execution)"),
+    (lambda r: httpx.Response(503, text="<html>"), "Prometheus returned HTTP 503; it may still be starting"),
+    (lambda r: _raise(httpx.ConnectError("prom.internal")), "Prometheus is unreachable; check that the prometheus container is running"),
+    (lambda r: _raise(httpx.ConnectTimeout("prom.internal")), "Prometheus is unreachable; check that the prometheus container is running"),
+    (lambda r: _raise(httpx.RemoteProtocolError("prom.internal")),
+     "Prometheus closed the connection without a complete answer"),
+    (lambda r: httpx.Response(200, json={"status": "success", "data": {"resultType": "matrix", "result": ["x"]}}),
+     "Prometheus returned an unexpected response"),
+    (lambda r: _raise(RuntimeError("prom.internal")), "Prometheus query failed; see the loadout-manager log"),
+    (_hang, "Prometheus timed out"),
+])
+def test_one_failed_query_leaves_the_other_graphs(prom, monkeypatch, how, reason):
+    monkeypatch.setattr(prom.module, "REQUEST_TIMEOUT_S", 1.0)
+    _fail_only(prom, "GPU_TEMP", how)
+    r = prom.client.get("/api/metrics/gpu/history")
+    assert r.status_code == 200, r.text
+    metrics = r.json()["metrics"]
+    assert metrics["temperature"]["error"] == reason and metrics["temperature"]["series"] == {}
+    assert [t["value"] for t in metrics["temperature"]["thresholds"]] == [83, 90]
+    for name in ("utilization", "vram_used", "power"):
+        assert metrics[name]["error"] is None and len(metrics[name]["series"]) == 4, name
+
+
+def test_a_failed_query_with_nothing_else_to_show_gives_its_reason(prom):
+    prom.empty = {"DCGM_FI_DEV_FB_USED", "GPU_UTIL", "POWER_USAGE"}
+    _fail_only(prom, "GPU_TEMP", lambda r: httpx.Response(500, text="x"))
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus returned HTTP 500"
+
+
 def test_a_gpu_that_is_missing_stays_missing(prom):
     prom.gpus = ["0", "3"]
     series = prom.client.get("/api/metrics/gpu/history").json()["metrics"]["power"]["series"]
@@ -270,6 +332,13 @@ def test_prometheus_unreachable(prom, path):
     prom.fail = httpx.ConnectError("name resolution failed")
     r = prom.client.get(path + "?range=4h")
     assert "unreachable" in _unavailable(r)
+
+
+def test_no_http_client_is_a_503(prom, monkeypatch):
+    def broken(**_kwargs):
+        raise ValueError("bad proxy address")
+    monkeypatch.setattr(httpx, "AsyncClient", broken)
+    assert _unavailable(prom.client.get("/api/metrics/gpu/history")) == "Prometheus query failed; see the loadout-manager log"
 
 
 def test_prometheus_timeout(prom):
@@ -297,7 +366,7 @@ def test_prometheus_http_error_with_html_body(prom):
 def test_prometheus_query_error_json(prom):
     prom.status = 422
     prom.body = {"status": "error", "errorType": "timeout", "error": "query timed out"}
-    assert "timeout" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
+    assert "timed out" in _unavailable(prom.client.get("/api/metrics/gpu/history"))
 
 
 @pytest.mark.parametrize("body", [
@@ -340,6 +409,22 @@ def test_system_cpu_rate_window_is_never_shorter_than_two_scrapes(prom):
     prom.client.get("/api/metrics/system/history?range=1h")      # step 30 s
     cpu = next(q["query"] for _, q in prom.requests if "node_cpu_seconds_total" in q["query"])
     assert "[60s]" in cpu
+
+
+def test_promtool_runs_the_cpu_query_of_every_range(prom):
+    """What it answers beside a gap is in configs/prometheus/tests/history_test.yml;
+    promtool runs that in CI."""
+    from api import metrics_history
+    asked = set()
+    for name in metrics_history.RANGES:
+        prom.requests.clear()
+        prom.client.get(f"/api/metrics/system/history?range={name}")
+        asked |= {q["query"] for _, q in prom.requests if "node_cpu_seconds_total" in q["query"]}
+    repo = Path(__file__).resolve().parents[2]
+    doc = yaml.safe_load((repo / "configs/prometheus/tests/history_test.yml").read_text(encoding="utf-8"))
+    tested = {c["expr"] for t in doc["tests"] for c in t["promql_expr_test"]}
+    assert tested == {f"round({q}, 0.01)" for q in asked}
+    assert "tests/history_test.yml" in (repo / ".github/workflows/tests.yml").read_text(encoding="utf-8")
 
 
 # ── thresholds follow configs/prometheus/alerts.yml ──────────────────────────

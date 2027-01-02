@@ -119,6 +119,9 @@ ARCHIVE="$SRC_VOL.tar.gz"
 [ -f "$RUN_DIR/$ARCHIVE" ] || { ls -l "$RUN_DIR" >&2; die "archive $ARCHIVE missing"; }
 [ "$(find "$RUN_DIR" -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1 ] || die "backup contained more than the one scratch volume"
 if grep -q '^## FAILED' "$RUN_DIR/MANIFEST.txt"; then die "MANIFEST reports failures"; fi
+if head_sha=$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null); then
+    grep -qx "Commit: $head_sha" "$RUN_DIR/MANIFEST.txt" || die "MANIFEST does not record the commit of the checkout"
+fi
 
 echo "== 3. restore using the MANIFEST steps into $DST_VOL"
 # The commands of the "restore a volume" block: the non-comment lines after the
