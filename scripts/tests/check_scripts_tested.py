@@ -41,6 +41,7 @@ TESTED: dict[str, str | tuple[str, str]] = {
     "overseer/lock.sh": T + "test-lock-scripts.sh",
     "scripts/authentik-tiles.sh": T + "test-authentik-tiles.sh",
     "scripts/backup.sh": T + "test-backup.sh",
+    "scripts/block-copilot-hosts.sh": T + "test-block-copilot-hosts.sh",
     "scripts/check-nvlink.sh": T + "test-check-nvlink.sh",
     "scripts/convert-fp8-block.sh": T + "test-convert-fp8-block.sh",
     "scripts/deploy-all.sh": T + "test-deploy-all-args.sh",
