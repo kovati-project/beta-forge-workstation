@@ -31,7 +31,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
@@ -231,6 +231,16 @@ def _call(call_id: Any, name: Any, args: Any) -> Dict:
             "function": {"name": name or "", "arguments": arguments}}
 
 
+async def in_time(request: Awaitable[httpx.Response], seconds: float, name: str) -> httpx.Response:
+    """The response to ``request``, whose whole answer has ``seconds``: httpx's own timeout
+    starts again with every piece that arrives. Call it inside ``async with`` of the
+    client, which then closes the connection."""
+    try:
+        return await asyncio.wait_for(request, seconds)
+    except asyncio.TimeoutError:
+        raise AssistantUnavailable(f"{name} did not finish its answer within {seconds:g} s")
+
+
 async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: float,
                 cfg: Dict) -> Dict:
     """POST and return the JSON body of a 200; anything else is AssistantUnavailable.
@@ -240,7 +250,7 @@ async def _post(url: str, headers: Dict[str, str], payload: bytes, timeout: floa
     try:
         with request_logged_as(shown):
             async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.post(url, headers=headers, content=payload)
+                r = await in_time(c.post(url, headers=headers, content=payload), timeout, host)
     except httpx.HTTPError as e:
         raise AssistantUnavailable(f"{host} unreachable: {type(e).__name__}: "
                                    f"{scrub(str(e), cfg)}")
@@ -357,7 +367,7 @@ async def anthropic_list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     try:
         with request_logged_as(shown):
             async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.get(url, headers=headers)
+                r = await in_time(c.get(url, headers=headers), timeout, host)
     except httpx.HTTPError as e:
         raise AssistantUnavailable(f"{host} unreachable: {type(e).__name__}: "
                                    f"{scrub(str(e), cfg)}")

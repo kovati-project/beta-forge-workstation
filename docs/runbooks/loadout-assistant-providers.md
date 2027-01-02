@@ -59,6 +59,11 @@ of the OpenAI-compatible provider, and `LOADOUT_ASSISTANT_CONFIG_PATH` the file
   `api_key_set: false` and `api_key_unusable: true`, and the config's form offers
   **Remove stored key**. Entering a new key and saving replaces it. It stays in
   the file until then, also when the provider or the URL is changed.
+* `timeout_s` (5 to 600 seconds, 120 by default; only through the API or the file)
+  is the limit for one whole answer of the model. A message can take several of them,
+  up to 8, and has three times `timeout_s` for all together, at least 60 seconds and
+  at most 15 minutes. After that the chat says so, and names the loadouts it had
+  already changed. A slow model that needs more: raise `timeout_s`.
 * Test saves nothing. It tries what **Create** or **Save** would store: a new
   config uses only the key typed in the form, never another config's, and a saved
   one with the key field empty uses its own stored key, unless its endpoint was

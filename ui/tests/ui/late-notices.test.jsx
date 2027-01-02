@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { AppProvider } from '../../src/context/AppContext';
 import { DialogProvider } from '../../src/components/Dialogs';
 import { LiveTrainingView } from '../../src/components/LiveTrainingView';
-import { createMockApi, error } from '../../tools/mock-api/index.js';
+import { createMockApi, error, reply } from '../../tools/mock-api/index.js';
 import * as data from '../../tools/mock-api/data.js';
 import { captureConsole, pageText, renderPage, settle } from './helpers.jsx';
 import { answer, notices } from './dialogHelpers.jsx';
@@ -132,6 +132,24 @@ const ACTIONS = [
     start: assistantSend,
     error: 'The loadout assistant did not answer: Assistant backend unavailable. It may already have changed a loadout.',
     here: 'Assistant backend unavailable',
+  },
+  {
+    what: 'a message to the loadout assistant, the connection lost',
+    route: '/loadout',
+    key: 'POST /api/assistant/chat',
+    result: new TypeError('Failed to fetch'),
+    start: assistantSend,
+    warning: 'The loadout assistant: no answer came (Failed to fetch). It may already have changed a loadout.',
+    here: 'No answer came (Failed to fetch). The assistant may already have changed a loadout: check the loadouts before you ask again.',
+  },
+  {
+    what: 'a message to the loadout assistant, answered by the gateway',
+    route: '/loadout',
+    key: 'POST /api/assistant/chat',
+    result: reply(502, {}),
+    start: assistantSend,
+    warning: 'The loadout assistant: no answer came (HTTP 502). It may already have changed a loadout.',
+    here: 'No answer came (HTTP 502). The assistant may already have changed a loadout: check the loadouts before you ask again.',
   },
   {
     what: 'picking another assistant config',

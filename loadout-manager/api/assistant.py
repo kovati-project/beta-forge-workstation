@@ -114,6 +114,7 @@ PROVIDER_FIELDS = {"openai": ("base_url",), "anthropic": ("base_url",),
 PROPOSAL_TTL_S = 600
 MAX_PROPOSALS = 20
 MAX_STEPS = 8
+TURN_LIMIT_S = (60, 900)        # the least and the most of _turn_limit()
 MAX_HISTORY = 40
 MAX_MESSAGE_CHARS = 8000
 
@@ -999,7 +1000,8 @@ async def list_models(cfg: Dict, timeout: float = 5.0) -> List[str]:
     try:
         with request_logged_as(shown):
             async with httpx.AsyncClient(timeout=timeout) as c:
-                r = await c.get(url, headers=_headers(cfg))
+                r = await providers.in_time(c.get(url, headers=_headers(cfg)), timeout,
+                                            _mask_url(cfg["base_url"]))
     except httpx.HTTPError as e:
         raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
                                    f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
@@ -1062,8 +1064,10 @@ async def _complete(cfg: Dict, messages: List[Dict], tools: List[Dict]) -> Dict:
     url = providers.join_url(cfg["base_url"], "chat/completions")
     try:
         with request_logged_as(shown_request(cfg["base_url"], url)):
-            async with httpx.AsyncClient(timeout=cfg.get("timeout_s", 120)) as c:
-                r = await c.post(url, headers=_headers(cfg), json=body)
+            timeout = cfg.get("timeout_s", 120)
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await providers.in_time(c.post(url, headers=_headers(cfg), json=body), timeout,
+                                            _mask_url(cfg["base_url"]))
     except httpx.HTTPError as e:
         raise AssistantUnavailable(f"{_mask_url(cfg['base_url'])} unreachable: "
                                    f"{type(e).__name__}: {providers.scrub(str(e), cfg)}")
@@ -1408,13 +1412,28 @@ async def chat(messages: Any, cfg: Dict, ops, catalog: Dict[str, Dict],
             "self": self_info}
 
 
+def _turn_limit(cfg: Dict) -> float:
+    """Seconds for a whole turn: three model calls that each take all of ``timeout_s``,
+    or more calls that are quicker. Always longer than one call may take."""
+    least, most = TURN_LIMIT_S
+    return min(max(3 * cfg.get("timeout_s", 120), least), most)
+
+
 async def _steps(cfg: Dict, convo: List[Dict], ops, refusal: Optional[str],
                  actions: List[Dict], proposals: List[Dict]) -> str:
     """The model's reply, after the tools it asked for. Adds to ``convo``, and what was
-    done to ``actions`` and ``proposals``."""
+    done to ``actions`` and ``proposals``. Only the model is given up on when the turn's
+    time is over, never a tool half-way."""
+    limit = _turn_limit(cfg)
+    end = time.monotonic() + limit
     for step in range(MAX_STEPS):
         try:
-            content, calls, read, cut_off = await _model_turn(cfg, convo, step)
+            try:
+                content, calls, read, cut_off = await asyncio.wait_for(
+                    _model_turn(cfg, convo, step), end - time.monotonic())
+            except asyncio.TimeoutError:
+                raise AssistantUnavailable(f"the model did not finish within {limit:g} s, the limit "
+                                           "for one message; ask for a smaller change") from None
         except AssistantUnavailable as e:
             raise AssistantUnavailable(_with_done(e, actions)) from e
         if not calls:

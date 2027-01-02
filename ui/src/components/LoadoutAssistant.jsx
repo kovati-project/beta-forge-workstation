@@ -203,11 +203,18 @@ export function LoadoutAssistant({ onChanged }) {
       const late = lateAnswer(r);
       notifyIfGone(late.message, { kind: late.kind });
     } catch (e) {
-      setError(e.message);
+      // The server names what was already done with its reason. No answer at all
+      // (a lost connection, a gateway's own 502) says nothing about it.
+      const unknown = noAnswer(e);
+      setError(unknown
+        ? `No answer came (${e.message}). The assistant may already have changed a loadout: check the loadouts before you ask again.`
+        : e.message);
       // it may have used its tools before the answer failed
       onChanged?.();
-      notifyIfGone(`The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
-        { kind: 'error' });
+      notifyIfGone(unknown
+        ? `The loadout assistant: no answer came (${e.message}). It may already have changed a loadout.`
+        : `The loadout assistant did not answer: ${asSentence(e.message)} It may already have changed a loadout.`,
+      { kind: noticeKind(e) });
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -281,7 +288,7 @@ export function LoadoutAssistant({ onChanged }) {
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}
-        {/* no limit: a model can take minutes to answer */}
+        {/* no limit here: a model can take minutes, and the server gives up on it (api/assistant.py) */}
         <NoAnswerYet waiting={busy} />
         {error && <div role="alert" className="la-error">{error}</div>}
       </div>
