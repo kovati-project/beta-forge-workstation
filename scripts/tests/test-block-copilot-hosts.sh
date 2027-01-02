@@ -15,6 +15,7 @@ printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/resolvectl"
 # Answers from the hosts file under test; any other name resolves to a public address.
 cat > "$WORK/bin/getent" <<'STUB'
 #!/bin/sh
+[ "$2" != default.exp-tas.com ] || [ -n "$(awk -v h="$2" '$2==h' "$HOSTS_FILE")" ] || exit 2
 a=$(awk -v h="$2" '$2==h{print $1; exit}' "$HOSTS_FILE")
 echo "${a:-203.0.113.7} STREAM $2"
 STUB
@@ -34,6 +35,8 @@ bash "$SCRIPT" --nonsense >/dev/null 2>&1
 check "unknown option: exits 2"                '[[ $? -eq 2 ]]'
 bash "$SCRIPT" --check >/dev/null 2>&1
 check "--check without the block: exits 1"     '[[ $? -eq 1 ]]'
+out="$(bash "$SCRIPT" --check)"
+check "--check goes on past a name that does not resolve" 'grep -q "no DNS name  default.exp-tas.com" <<<"$out" && grep -q "not blocked$" <<<"$out"'
 
 if [[ $EUID -eq 0 ]]; then as_root=()
 elif unshare -r true 2>/dev/null; then as_root=(unshare -r)
@@ -53,6 +56,12 @@ else
   check "--check with the block: exits 0"      '[[ $? -eq 0 ]]'
   "${as_root[@]}" bash "$SCRIPT" --remove >/dev/null
   check "--remove restores the file"           'cmp -s "$HOSTS_FILE" "$WORK/original"'
+  printf '%s\n' '127.0.0.1 localhost' '# >>> block-copilot-hosts (managed by beta-workstation/scripts/block-copilot-hosts.sh) >>>' '10.0.0.1 keep-me' > "$HOSTS_FILE"
+  cp "$HOSTS_FILE" "$WORK/damaged"
+  for flag in --apply --remove; do
+    "${as_root[@]}" bash "$SCRIPT" "$flag" >/dev/null 2>&1
+    check "$flag with no END line: refused, unchanged" '[[ $? -eq 1 ]] && cmp -s "$HOSTS_FILE" "$WORK/damaged"'
+  done
 fi
 echo "passed: $pass  failed: $fail"
 [[ $fail -eq 0 ]]
