@@ -2026,6 +2026,61 @@ ingest.main(sys.argv[2:])
             self.assertEqual(rc, 0, out)
             self.assertIn("Ignoring wrong pointing object 6 0", out)
 
+    CHILD_WARNS = """
+import logging, sys, time, types
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import test_ingest_documents as t
+store = t.Store()
+ingest = t.load(store)
+marks = Path(sys.argv[2])
+def extract_text():
+    (marks / "reading").touch()
+    deadline = time.monotonic() + 30
+    while not (marks / "gone").exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    logging.getLogger("pypdf._reader").warning("Ignoring wrong pointing object 6 0")
+    return "the readable part"
+pypdf = types.ModuleType("pypdf")
+pypdf.PdfReader = lambda data: t.Obj(pages=[t.Obj(extract_text=extract_text)])
+sys.modules["pypdf"] = pypdf
+try:
+    ingest.main(sys.argv[3:])
+finally:
+    (marks / "stored").write_text(str(store.count("documents")))
+"""
+
+    def test_warnings_nobody_can_read_do_not_fail_the_files(self):
+        files = [self.write(f"{n}.pdf", "%PDF-1.7") for n in ("a", "b")]
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        for case in ("2>&1 reader gone", "stderr reader gone", "2>&-"):
+            marks = Path(tempfile.mkdtemp(dir=self.dir))
+            streams = {"stdout": subprocess.PIPE}
+            if case == "2>&1 reader gone":
+                streams["stderr"] = subprocess.STDOUT
+            elif case == "stderr reader gone":
+                read, write = os.pipe()
+                os.close(read)
+                streams["stderr"] = write
+            else:
+                streams["preexec_fn"] = lambda: os.close(2)
+            proc = subprocess.Popen(
+                [sys.executable, "-c", self.CHILD_WARNS, str(SCRIPT.parent / "tests"),
+                 str(marks), *files], text=True, env=env, **streams)
+            self.addCleanup(proc.kill)
+            self.addCleanup(proc.stdout.close)
+            if case == "stderr reader gone":
+                os.close(write)
+            deadline = time.monotonic() + 30
+            while not (marks / "reading").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if case == "2>&1 reader gone":  # while the first file is read
+                proc.stdout.close()
+            (marks / "gone").touch()
+            out = "" if proc.stdout.closed else proc.stdout.read()
+            self.assertEqual(proc.wait(timeout=60), 0, f"{case}:\n{out}")
+            self.assertEqual((marks / "stored").read_text(), "2", f"{case}:\n{out}")
+
     def test_reading_process_does_not_hold_the_runs_output(self):
         # A reader such as | tee waits until every writer of its pipe is gone.
         seen = self.dir / "fds"

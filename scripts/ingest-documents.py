@@ -569,7 +569,17 @@ def read_chunked(run: Run, filepath: Path, source: Path) -> Tuple[List[str], int
             child.close()
             del child, receive, send
     sys.stdout.write(output)  # its NOTE lines
-    sys.stderr.write(errors)  # warnings, e.g. of pypdf about a part it could not read
+    if errors and sys.stderr:  # warnings, e.g. of pypdf about a part it could not read
+        try:
+            sys.stderr.write(errors)
+            sys.stderr.flush()
+        except (OSError, ValueError):  # its reader went away: the file is stored all the same
+            try:  # and what is left in the buffer can be written without error
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, sys.stderr.fileno())
+                os.close(null)
+            except (OSError, ValueError):
+                pass
     if kind == "ok":
         parts, count = result
         return parts, count
