@@ -125,7 +125,8 @@ need_root() {
 }
 
 write_hosts() {  # $1 = new content file; overwrite in place so the inode/perms stay
-  local backup="$HOSTS_FILE.bak-copilot-$(date +%Y%m%d-%H%M%S)"
+  local backup
+  backup="$HOSTS_FILE.bak-copilot-$(date +%Y%m%d-%H%M%S)"
   cp -p "$HOSTS_FILE" "$backup"
   cat "$1" > "$HOSTS_FILE"
   echo "backup: $backup"
