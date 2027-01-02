@@ -288,7 +288,7 @@ export function LoadoutAssistant({ onChanged }) {
           </div>
         ))}
         {busy && <div className="la-muted">Thinking…</div>}
-        {/* no limit: a model can take minutes to answer */}
+        {/* no limit here: a model can take minutes, and the server gives up on it (api/assistant.py) */}
         <NoAnswerYet waiting={busy} />
         {error && <div role="alert" className="la-error">{error}</div>}
       </div>
