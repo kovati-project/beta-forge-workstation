@@ -35,6 +35,78 @@
           }
         }
       }
+    },
+    {
+      "title": "Local 4090 Huihui Q4 llama.cpp [Chat/agent]",
+      "provider": "openai",
+      "model": "huihui-qwen3.8-27b-abliterated-q4",
+      "apiBase": "http://127.0.0.1:8080/v1",
+      "apiKey": "EMPTY",
+      "contextLength": 131072,
+      "capabilities": {
+        "tools": true
+      },
+      "completionOptions": {
+        "maxTokens": 32768
+      }
+    },
+    {
+      "title": "Local 4090 Huihui Q4 llama.cpp [Edit/apply, no thinking]",
+      "provider": "openai",
+      "model": "huihui-qwen3.8-27b-abliterated-q4",
+      "apiBase": "http://127.0.0.1:8080/v1",
+      "apiKey": "EMPTY",
+      "contextLength": 131072,
+      "completionOptions": {
+        "maxTokens": 8192,
+        "temperature": 0.7,
+        "topP": 0.8,
+        "topK": 20
+      },
+      "requestOptions": {
+        "extraBodyProperties": {
+          "presence_penalty": 1.5,
+          "chat_template_kwargs": {
+            "enable_thinking": false
+          }
+        }
+      }
+    },
+    {
+      "title": "Local 4090 Huihui AWQ vLLM 4090+5070Ti [Chat/agent]",
+      "provider": "vllm",
+      "model": "huihui-qwen3.8-27b-abliterated-awq",
+      "apiBase": "http://127.0.0.1:8010/v1",
+      "apiKey": "EMPTY",
+      "contextLength": 98304,
+      "capabilities": {
+        "tools": true
+      },
+      "completionOptions": {
+        "maxTokens": 16384
+      }
+    },
+    {
+      "title": "Local 4090 Huihui AWQ vLLM 4090+5070Ti [Edit/apply, no thinking]",
+      "provider": "vllm",
+      "model": "huihui-qwen3.8-27b-abliterated-awq",
+      "apiBase": "http://127.0.0.1:8010/v1",
+      "apiKey": "EMPTY",
+      "contextLength": 98304,
+      "completionOptions": {
+        "maxTokens": 8192,
+        "temperature": 0.7,
+        "topP": 0.8,
+        "topK": 20
+      },
+      "requestOptions": {
+        "extraBodyProperties": {
+          "presence_penalty": 1.5,
+          "chat_template_kwargs": {
+            "enable_thinking": false
+          }
+        }
+      }
     }
   ],
   "tabAutocompleteModel": {
