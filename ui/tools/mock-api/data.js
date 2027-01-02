@@ -67,6 +67,32 @@ export function loadouts() {
   return JSON.parse(JSON.stringify(PROFILES));
 }
 
+// main.py GET /schedule: days are Mon=0 (null: every day), times of run are Unix
+// seconds. One entry per state: a switch that worked, one refused, one failed
+// that also missed runs, one never run, and one that is off.
+export function schedule({ now = Date.now() } = {}) {
+  const ago = (hours) => now / 1000 - hours * 3600;
+  return {
+    schedule: [
+      { id: 'sch-1', profile: 'inference-4gpu', time: '07:00', days: [0, 1, 2, 3, 4], enabled: true,
+        last_status: 'fired', last_error: null, last_run: ago(5), last_due: '2026-11-27 07:00' },
+      { id: 'sch-2', profile: 'image-studio', time: '19:30', days: [5, 6], enabled: true,
+        last_status: 'failed', last_error: 'refused: switch already in progress', last_run: ago(30),
+        last_due: '2026-11-22 19:30' },
+      { id: 'sch-3', profile: 'my-coder-pair', time: '23:00', days: null, enabled: true,
+        last_status: 'failed', last_error: "Switch to 'my-coder-pair' failed: vllm-huihui-coder did not "
+          + "become healthy. 'inference-4gpu' is running again; see the loadout-manager log",
+        last_run: ago(60), last_due: '2026-11-25 23:00', last_missed: ago(36), missed_count: 2 },
+      { id: 'sch-4', profile: 'inference-pair-a', time: '12:15', days: [2], enabled: true },
+      { id: 'sch-5', profile: 'old-experiment', time: '03:00', days: null, enabled: false },
+    ],
+    timezone: 'Europe/Berlin (UTC+01:00)',
+  };
+}
+
+export const SCHEDULE_UNREADABLE = 'The switch schedule file cannot be read, so it is left as it is '
+  + 'and no scheduled switch runs; see the loadout-manager log';
+
 const GPU_ROWS = [
   { temp_c: 62, utilization_pct: 48, vram_used_gb: 17.3, power_w: 141, active_service: 'vllm-4gpu', bridge: 'Bridge A' },
   { temp_c: 86, utilization_pct: 99, vram_used_gb: 23.4, power_w: 229, active_service: 'vllm-4gpu', bridge: 'Bridge B' },

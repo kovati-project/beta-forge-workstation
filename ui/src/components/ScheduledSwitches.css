@@ -1,0 +1,51 @@
+/* Scheduled switches (Loadout page) */
+
+.schedule-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+
+.schedule-table th {
+  padding: 6px 8px;
+  text-align: left;
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text3);
+  border-bottom: 1px solid var(--border);
+}
+
+.schedule-table td {
+  padding: 8px;
+  vertical-align: top;
+  color: var(--text2);
+  border-bottom: 1px solid var(--border);
+}
+
+.schedule-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.schedule-table .schedule-loadout {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.schedule-when {
+  margin-left: 6px;
+}
+
+.schedule-reason {
+  margin-top: 4px;
+  font-size: var(--fs-2xs);
+  font-weight: 400;
+  color: var(--text3);
+  overflow-wrap: anywhere;
+}
+
+.schedule-none {
+  font-size: var(--fs-sm);
+  color: var(--text3);
+}

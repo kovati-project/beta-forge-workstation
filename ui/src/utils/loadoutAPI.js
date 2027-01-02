@@ -45,6 +45,14 @@ export const updateLoadout = (name, spec) =>
 export const deleteLoadout = (name) =>
   save(`/loadouts/${encodeURIComponent(name)}`, { method: 'DELETE' });
 
+// The scheduled switches: {schedule, timezone}. `signal` is the poll's (utils/poll.js).
+export async function getSchedule({ signal } = {}) {
+  const body = await call('/schedule', { signal });
+  signal?.throwIfAborted(); // no body in time: not "not a schedule"
+  if (!Array.isArray(body?.schedule)) throw new Error('the answer is not a schedule');
+  return body;
+}
+
 export const getAssistantConfig = () => call('/api/assistant/config');
 
 export const saveAssistantConfig = (cfg) =>

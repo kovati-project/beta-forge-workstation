@@ -204,6 +204,7 @@ const ROUTES = [
     return { message: `Switching to '${r.params.name}'`, status: 'switching' };
   })()],
   ['POST', '/stop', (r) => no.refuseStopAll(r.state) ?? { message: 'All services stopped', status: 'stopped' }],
+  ['GET', '/schedule', (r) => d.schedule({ now: r.now }), () => error(503, d.SCHEDULE_UNREADABLE)],
   ['GET', '/health', () => ({ status: 'ok' })],
   ['GET', '/api/version', () => d.version()],
   ['GET', '/api/activity', (r) => d.activity({ now: r.now }), () => ({ events: [] })],
@@ -514,4 +515,4 @@ function opaqueRedirect() {
 
 // The URLs the UI sends to the backend (the same list vite.config.js proxies).
 export const isApiPath = (pathname) =>
-  pathname.startsWith('/api/') || /^\/(status|loadouts|activate|stop|health)(\/|$)/.test(pathname);
+  pathname.startsWith('/api/') || /^\/(status|loadouts|activate|stop|schedule|health)(\/|$)/.test(pathname);

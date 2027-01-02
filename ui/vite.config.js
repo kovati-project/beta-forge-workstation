@@ -20,6 +20,7 @@ export default defineConfig({
       '/loadouts': proxy,
       '/activate': proxy,
       '/stop': proxy,
+      '/schedule': proxy,
       '/health': proxy,
     }
   },
