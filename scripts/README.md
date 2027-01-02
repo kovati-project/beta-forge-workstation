@@ -1,6 +1,6 @@
 # Scripts
 
-All scripts run on the workstation from the repo checkout, except two that run on a Windows machine: `sync-and-deploy.ps1` (repo root) and `test-coding-agent.ps1`.
+All scripts run on the workstation from the repo checkout, except `block-copilot-hosts.sh`, which runs on a Linux client, and two that run on a Windows machine: `sync-and-deploy.ps1` (repo root) and `test-coding-agent.ps1`.
 
 ## Deployment model
 
@@ -149,6 +149,7 @@ Phase 02 comes before these and `deploy-all.sh` does not run it:
 | `security-hardening-audit.sh` | Audit container privileges, SSH config, UFW, secret exposure, Authentik and Caddy |
 | `deploy-ui.sh` | Build the React UI, then rebuild and restart the loadout-manager container (`--build-only`, `--docker-only`). Does not restart it while a loadout switch or other work a restart would cut off is running (an image update, a secret rotation, ...). Run as your own user, not root; except with `--build-only` it checks `docker/.env` first, and `--docker-only` needs the UI build. If it fails after stopping the container, or with the container already stopped, it says so and gives the command |
 | `test-coding-agent.ps1` | From a Windows client: smoke test of the coding stack (model and context window, tool calls, autocomplete, embeddings, speed, OpenHands settings) |
+| `block-copilot-hosts.sh` | On a Linux client (not the workstation): block GitHub Copilot's host names in `/etc/hosts`; dry run by default (see `--help`) |
 | `overseer.py` | Client of the OpenHands overseer API, from any machine (opt-in service, off by default; see `docs/runbooks/openhands-overseer.md`) |
 | `setup-ufw.sh` | Host firewall: dry run / `--apply` / read-only `--check` audit against `docker/compose.*.yml` (see `docs/runbooks/ufw-setup.md`, `docs/security/access-model.md`) |
 | `sync-checkpoints.sh` | Upload training checkpoints from `/data/checkpoints/` and the LoRAs in `/data/models/comfyui/loras/` to MinIO. Deletes nothing unless `--keep N` or `SYNC_CHECKPOINTS_KEEP` is set: then only the newest N checked copies of each source are kept, and **a file deleted locally is eventually deleted in MinIO too, once N newer copies exist**. `--dry-run` previews; MinIO full: `--keep 1 --prune-only`; see `--help`. Needs `mc` on the host (the script says how to copy it out of the MinIO image). Exits 1 when it uploads nothing and cannot list the bucket |
